@@ -191,7 +191,7 @@ def raster_page_ranges(indices):
             yield run[index] + 1, run[min(index + RASTER_BATCH - 1, len(run) - 1)] + 1
 
 
-def render_pptx(source, workspace, plan, deadline_seconds=RENDER_DEADLINE_SECONDS, on_state=None, raster_indices=None):
+def render_pptx(source, workspace, plan, deadline_seconds=RENDER_DEADLINE_SECONDS, on_state=None, raster_indices=None, scale=1600):
     """Rasterize every planned state; pdftoppm runs in batches of RASTER_BATCH
     pages under one total deadline. Temporary files stay inside ``workspace``."""
     started = time.monotonic()
@@ -221,7 +221,7 @@ def render_pptx(source, workspace, plan, deadline_seconds=RENDER_DEADLINE_SECOND
             ranges = [(first, midpoint)] + ([(midpoint + 1, last)] if midpoint < last else [])
             def rasterize(bounds):
                 start, end = bounds
-                subprocess.run(["pdftoppm", "-png", "-f", str(start), "-l", str(end), "-scale-to", "1600", str(result["path"]), str(prefix)],
+                subprocess.run(["pdftoppm", "-png", "-f", str(start), "-l", str(end), "-scale-to", str(scale), str(result["path"]), str(prefix)],
                                check=True, timeout=min(120, remaining()), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             with ThreadPoolExecutor(max_workers=2) as workers:
                 list(workers.map(rasterize, ranges))

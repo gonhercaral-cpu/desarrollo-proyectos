@@ -2,9 +2,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import ActiveClassroomIcon from "./ActiveClassroomIcon";
 import SlideThumbnail from "./SlideThumbnail";
 import SlideInteractionEditor from "./SlideInteractionEditor";
-import { getBuildPreview, getStudioDraft, inspectStudioSlide, loadStudioReviewers, reviewStudioDraft, saveStudioEdits } from "../services/unitEditorService";
+import { getBuildPreview, getStudioDraft, inspectStudioSlide, loadStudioReviewers, previewStudioSlide, reviewStudioDraft, saveStudioEdits } from "../services/unitEditorService";
 import { deviceService } from "../services/deviceService";
 import { planCanvasFit } from "../utils/studioBatch";
+import { dragStudioBox, studioSlideEdits } from "../utils/studioCanvas";
 import { documentProcessingLabel, isStudioPresentation } from "../utils/unitDraft";
 import "../styles/conversion-studio.css";
 
@@ -25,6 +26,10 @@ const warningLabels = {
 const geometryLabels = { x: "Posición X", y: "Posición Y", width: "Ancho", height: "Alto", fontSize: "Tamaño de fuente" };
 const pixels = 9525;
 const getPages = resource => resource?.processing?.pages || [];
+const resizeHandles = [
+  ["nw", "superior izquierda"], ["n", "superior"], ["ne", "superior derecha"], ["e", "derecha"],
+  ["se", "inferior derecha"], ["s", "inferior"], ["sw", "inferior izquierda"], ["w", "izquierda"],
+];
 
 function warnings(resource) {
   return getPages(resource).flatMap(page => (page.warnings || []).map(code => ({ page, code })));
@@ -68,13 +73,41 @@ function usePreview(unitId, resourceId, revision, pageId, step, baseline = false
   return loaded?.key === key ? loaded : null;
 }
 
-function Preview({ result, page, animated = false, children }) {
+function useDraftFrame(unitId, resourceId, page, revision, edits, enabled, attempt) {
+  const pageIndex = page?.index;
+  const frameId = enabled ? `${revision}:${page?.pageObjectId}` : "";
+  const payload = enabled ? JSON.stringify(edits) : "";
+  const [frame, setFrame] = useState(null);
+  const running = useRef(null);
+  useEffect(() => {
+    if (!frameId) return;
+    let active = true;
+    const timer = window.setTimeout(async () => {
+      if (running.current) await running.current;
+      if (!active) return;
+      const job = previewStudioSlide(unitId, resourceId, pageIndex, revision, JSON.parse(payload)).then(
+        ({ png }) => { if (active) setFrame({ frameId, payload, attempt, url: `data:image/png;base64,${png}` }); },
+        error => { if (active) setFrame(previous => ({ frameId, payload, attempt, url: previous?.frameId === frameId ? previous.url : undefined, error: error.message })); },
+      );
+      running.current = job;
+      await job;
+      if (running.current === job) running.current = null;
+    }, 400);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [frameId, payload, pageIndex, revision, resourceId, unitId, attempt]);
+  const settled = frame?.frameId === frameId && frame.payload === payload && frame.attempt === attempt;
+  return { url: enabled && frame?.frameId === frameId ? frame.url : undefined, pending: enabled && !settled, error: settled ? frame.error : null };
+}
+
+function Preview({ result, page, animated = false, children, onEmptyPointerDown }) {
   const aspectRatio = `${page?.width || 16} / ${page?.height || 9}`;
   const [broken, setBroken] = useState("");
   const asset = result?.asset;
   const layers = animated ? asset?.animation : null;
   const url = layers?.background?.url || asset?.url;
-  return <div className="ac-studio-canvas" style={{ aspectRatio }}>
+  return <div className="ac-studio-canvas" style={{ aspectRatio }} onPointerDown={event => {
+    if (!event.target.closest("button")) onEmptyPointerDown?.();
+  }}>
     {url && broken !== url
       ? <img alt="Diapositiva generada" draggable={false} src={url} onError={() => setBroken(url)} />
       : <p role={result?.error || broken === url ? "alert" : "status"}>{result?.error || (broken === url ? "No se pudo cargar la imagen." : "Cargando diapositiva…")}</p>}
@@ -201,6 +234,7 @@ function StudioPresentation({ unitId, resource, section, setSection, mainId, pub
   const [compare, setCompare] = useState("side");
   const [opacity, setOpacity] = useState(50);
   const [attempt, setAttempt] = useState(0);
+  const [frameAttempt, setFrameAttempt] = useState(0);
   const inFlight = useRef(false);
   const dirtyCallback = useRef(onDirtyChange);
   const drag = useRef(null);
@@ -271,7 +305,14 @@ function StudioPresentation({ unitId, resource, section, setSection, mainId, pub
   const currentElements = elements.map(element => ({ ...element, ...slideEdits.find(item => item.id === element.id) }));
   const selected = currentElements.find(element => element.id === selectedId);
   const canvas = inspected?.data;
-  const canModify = Boolean(canEdit && draft && !busy && !saving && !batchLoading);
+  const canModify = Boolean(canEdit && draft && !busy && !batchLoading);
+  const editingCanvas = mode === "converted" || (mode === "original" && sourceChanged);
+  const orderedEdits = studioSlideEdits(edits, page?.index);
+  const appliedEdits = studioSlideEdits(draft?.appliedEdits, page?.index);
+  const needsDraftFrame = JSON.stringify(orderedEdits) !== JSON.stringify(appliedEdits);
+  const draftFrame = useDraftFrame(unitId, resourceId, page, resource.processing?.revision, orderedEdits,
+    Boolean(section === "editor" && editingCanvas && canvas && preview?.asset && needsDraftFrame && !busy), frameAttempt);
+  const editablePreview = draftFrame.url ? { asset: { url: draftFrame.url } } : preview;
   const geometryAlerts = canvas ? currentElements.filter(element => element.x < 0 || element.y < 0 || element.x + element.width > canvas.width || element.y + element.height > canvas.height) : [];
   const overflowAlerts = currentElements.map(element => ({ element, width: estimateTextWidth(element) })).filter(({ element, width }) => width > element.width);
   const fontAlerts = currentElements.filter(element => element.fontAvailable === false);
@@ -292,6 +333,8 @@ function StudioPresentation({ unitId, resource, section, setSection, mainId, pub
   const changedFiles = [...new Set([...publishedById.keys(), ...comparedById.keys()])].filter(id => publishedById.get(id) !== comparedById.get(id));
 
   function openPage(next, elementId = "") {
+    drag.current = null;
+    setPosition(null);
     setPageId(next.pageObjectId);
     setSelectedId(elementId);
     setStep(0);
@@ -315,24 +358,42 @@ function StudioPresentation({ unitId, resource, section, setSection, mainId, pub
     changeEdits(Object.keys(next).length ? [...remaining, { slideIndex: page.index, id, ...next }] : remaining);
   }
 
-  function startDrag(event, element) {
-    if (!canModify || event.button !== 0) return;
+  function startDrag(event, element, handle = "move") {
+    if (!canModify || event.button !== 0 || drag.current) return;
+    event.preventDefault();
+    event.currentTarget.focus({ preventScroll: true });
     setSelectedId(element.id);
     event.currentTarget.setPointerCapture(event.pointerId);
-    const area = event.currentTarget.parentElement.getBoundingClientRect();
-    drag.current = { id: element.id, startX: event.clientX, startY: event.clientY, x: element.x, y: element.y, ratioX: canvas.width / area.width, ratioY: canvas.height / area.height };
+    const area = event.currentTarget.closest(".ac-studio-canvas");
+    drag.current = { box: element, handle, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, ratioX: canvas.width / area.clientWidth, ratioY: canvas.height / area.clientHeight };
+  }
+
+  function pointerChanges(event) {
+    const start = drag.current;
+    if (!start || event.pointerId !== start.pointerId) return null;
+    const dx = event.clientX - start.startX, dy = event.clientY - start.startY;
+    if (Math.abs(dx) + Math.abs(dy) < 2) return null;
+    return dragStudioBox(start.box, start.handle, dx * start.ratioX, dy * start.ratioY);
   }
 
   function moveDrag(event) {
-    const start = drag.current;
-    if (!start) return;
-    setPosition({ id: start.id, x: Math.round(start.x + (event.clientX - start.startX) * start.ratioX), y: Math.round(start.y + (event.clientY - start.startY) * start.ratioY) });
+    if (drag.current?.pointerId !== event.pointerId) return;
+    const changes = pointerChanges(event);
+    setPosition(changes ? { id: drag.current.box.id, ...changes } : null);
   }
 
-  function endDrag() {
-    if (position) patch(position.id, { x: position.x, y: position.y });
+  function cancelDrag(event) {
+    if (drag.current?.pointerId !== event.pointerId) return;
     drag.current = null;
     setPosition(null);
+  }
+
+  function endDrag(event) {
+    if (drag.current?.pointerId !== event.pointerId) return;
+    const id = drag.current.box.id;
+    const changes = pointerChanges(event);
+    cancelDrag(event);
+    if (changes) patch(id, changes);
   }
 
   async function convert() {
@@ -429,7 +490,7 @@ function StudioPresentation({ unitId, resource, section, setSection, mainId, pub
         {canProcess && <button className="ac-primary-button" disabled={busy || saving || sourceChanged || (pages.length > 0 && !dirty && !changed)} onClick={convert}>{pages.length ? "Regenerar conversión" : "Convertir presentación"}</button>}
       </div>
       {sourceChanged && <div className="ac-unit-feedback" role="status">
-        <p>Estás viendo la conversión guardada. Hay una versión más reciente en Nube AES. Actualiza el original para regenerar o publicar.</p>
+        <p>Nube AES registra otra revisión del archivo. La revisión puede cambiar aunque la diapositiva se vea igual. Para regenerar o publicar, actualiza desde Nube AES.</p>
         {onRefreshSource && <button className="ac-outline-button" disabled={busy || saving || dirty} onClick={() => {
           if (edits?.length && !window.confirm("¿Cargar la versión reciente? Las correcciones pertenecen a la conversión anterior y deberás volver a aplicarlas.")) return;
           setMode("converted");
@@ -439,7 +500,7 @@ function StudioPresentation({ unitId, resource, section, setSection, mainId, pub
           void onRefreshSource(resource);
         }}>Actualizar desde Nube AES</button>}
       </div>}
-      <p role="status">{saving ? "Guardando borrador…" : dirty ? "Cambios pendientes de guardado." : changed ? "Borrador guardado. Regenera para comprobar los cambios." : processingLabel(resource)}</p>
+      <p role="status">{saving ? "Guardando borrador…" : dirty ? "Cambios pendientes de guardado." : changed ? "Borrador guardado. Regenera para aplicar los cambios a la conversión." : processingLabel(resource)}</p>
       {resource.processing?.error && <p role="alert">{resource.processing.error}</p>}
       {page && <div className="ac-studio-editor-grid">
         <aside className="ac-unit-card ac-studio-slide-list"><h4>Diapositivas ({pages.length})</h4>
@@ -460,21 +521,29 @@ function StudioPresentation({ unitId, resource, section, setSection, mainId, pub
             <button className="ac-outline-button" onClick={event => event.currentTarget.closest(".ac-studio-stage").requestFullscreen?.().catch(() => {})}>Pantalla completa</button>
           </div>
           <div className="ac-studio-zoom"><div style={{ width: `${zoom}%` }}>
-          <Preview result={mode === "baseline" ? baseline : mode === "original" && !sourceChanged ? original : preview} page={page} animated={mode === "play" && showGifs}>
-            {(mode === "converted" || mode === "original" && sourceChanged) && canvas && currentElements.map(element => {
+          <Preview result={editingCanvas ? editablePreview : mode === "baseline" ? baseline : mode === "original" ? original : preview} page={page} animated={mode === "play" && showGifs} onEmptyPointerDown={() => setSelectedId("")}>
+            {editingCanvas && canvas && currentElements.map(element => {
               const box = position?.id === element.id ? { ...element, ...position } : element;
-              return <button key={element.id} type="button" className="ac-studio-element" aria-pressed={selectedId === element.id} aria-label={element.text || `Elemento ${element.id}`} onClick={() => setSelectedId(element.id)}
-                onPointerDown={event => startDrag(event, element)} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={() => { drag.current = null; setPosition(null); }}
+              const active = selectedId === element.id;
+              return <div className="ac-studio-box" key={element.id} data-selected={active} style={{
+                left: `${box.x / canvas.width * 100}%`, top: `${box.y / canvas.height * 100}%`, width: `${box.width / canvas.width * 100}%`, height: `${box.height / canvas.height * 100}%`,
+              }}>
+              <button type="button" className="ac-studio-element" aria-pressed={active} aria-label={element.text || `Elemento ${element.id}`} onClick={() => setSelectedId(element.id)}
+                onPointerDown={event => startDrag(event, element)} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={cancelDrag} onLostPointerCapture={cancelDrag}
                 onKeyDown={event => {
                   if (!canModify || !["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
                   event.preventDefault();
                   const delta = (event.shiftKey ? 10 : 1) * pixels;
                   if (["ArrowLeft", "ArrowRight"].includes(event.key)) patch(element.id, { x: element.x + (event.key === "ArrowLeft" ? -delta : delta) });
                   else patch(element.id, { y: element.y + (event.key === "ArrowUp" ? -delta : delta) });
-                }}
-                style={{ left: `${box.x / canvas.width * 100}%`, top: `${box.y / canvas.height * 100}%`, width: `${box.width / canvas.width * 100}%`, height: `${box.height / canvas.height * 100}%` }} />;
+                }} />
+              {active && canEdit && resizeHandles.map(([handle, label]) => <button key={handle} type="button" tabIndex={-1} className={`ac-studio-handle ac-studio-handle-${handle}`} aria-label={`Redimensionar por la parte ${label}`}
+                onPointerDown={event => startDrag(event, element, handle)} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={cancelDrag} onLostPointerCapture={cancelDrag} />)}
+              </div>;
             })}
           </Preview></div></div>
+          {draftFrame.pending && <p role="status">Actualizando vista previa del borrador…</p>}
+          {draftFrame.error && <p role="alert">{draftFrame.error} <button className="ac-clear-filters" onClick={() => setFrameAttempt(frameAttempt + 1)}>Reintentar vista previa</button></p>}
           {mode === "play" && <div className="ac-unit-actions" onKeyDown={event => {
             if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
             event.preventDefault();
@@ -500,10 +569,14 @@ function StudioPresentation({ unitId, resource, section, setSection, mainId, pub
           {inspected?.data?.truncated && <p>Se muestran los primeros 300 elementos compatibles.</p>}
           {inspected?.error ? <p role="alert">{inspected.error}</p> : canEdit && !inspected ? <p role="status">Cargando elementos…</p> : null}
           {elements.length > 0 && <select aria-label="Elemento de la diapositiva" value={selectedId} onChange={event => setSelectedId(event.target.value)}>
-            <option value="">Seleccionar elemento</option>{elements.map(item => <option key={item.id} value={item.id}>{item.text.slice(0, 70) || `Imagen ${item.id}`}</option>)}
+            <option value="">Seleccionar elemento</option>{elements.map(item => <option key={item.id} value={item.id}>{item.text.slice(0, 70) || `${item.shape ? "Forma" : "Imagen"} ${item.id}`}</option>)}
           </select>}
           {selected ? <>
-            {Boolean(selected.text || selected.editable) && <label>Texto<textarea maxLength={3000} value={selected.text} disabled={!canModify || !selected.editable} onChange={event => patch(selected.id, { text: event.target.value.replace(/[\r\n]/g, " ") })} /></label>}
+            {Boolean(selected.text || selected.editable) && <label>Texto<textarea maxLength={3000} value={selected.joinLines ? selected.text.replace(/\n/g, " ") : selected.text} disabled={!canModify || !selected.editable} onChange={event => patch(selected.id, { text: event.target.value.replace(/[\r\n]/g, " ") })} /></label>}
+            {selected.text.includes("\n") && !selected.joinLines && <>
+              <p>Este texto contiene saltos de línea del original. Ampliar el cuadro conserva esos saltos.</p>
+              {selected.canJoinLines && <button className="ac-outline-button" disabled={!canModify} onClick={() => patch(selected.id, { joinLines: true })}>Quitar saltos de línea</button>}
+            </>}
             {selected.fontFamily && <p>Fuente original: {selected.fontFamily}{selected.fontAvailable === false ? " (sin coincidencia exacta en el conversor)" : ""}</p>}
             {selected.editable && selected.fontFamily && <label>Sustituir fuente
               <input key={`${selected.id}:${selected.fontFamily}`} defaultValue={selected.fontFamily} maxLength={120} disabled={!canModify} onBlur={event => {

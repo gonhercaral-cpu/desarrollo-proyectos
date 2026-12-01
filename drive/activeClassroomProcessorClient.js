@@ -22,7 +22,7 @@ function reusableSlides(plan, previous, edited, animationPlan) {
 }
 
 function createProcessorClient({ bucket, getUrl, getClient, clock = Date.now }) {
-  async function send(data, { onStage = async () => {}, nativeSlidesFallback = false, slideIndex, previous, editedSlides } = {}) {
+  async function send(data, { onStage = async () => {}, nativeSlidesFallback = false, slideIndex, preview = false, previous, editedSlides } = {}) {
     // The processor's request validation rejects originals above its cap (HTTP 422) before it downloads anything;
     // the snapshot itself was already downloaded upstream by Functions. Check the measured size first so
     // no capability is signed and no processor call is made.
@@ -37,6 +37,11 @@ function createProcessorClient({ bucket, getUrl, getClient, clock = Date.now }) 
     await onStage("storage-sign");
     // Capabilities stay inside the private backend. Converter has no cloud data roles.
     const [sourceUrl] = await bucket.file(data.original.path).getSignedUrl({ version: "v4", action: "read", expires, queryParams: { generation: data.original.generation } });
+    if (preview) {
+      const { data: result } = await client.request({ url: `${url}/studio/preview`, method: "POST", data: { ...data, sourceUrl, slideIndex }, timeout: 90000 });
+      if (typeof result?.png !== "string" || result.png.length > 4 * 1024 * 1024 || !result.png.startsWith("iVBORw0KGgo")) throw new HttpsError("data-loss", "Vista previa del procesador inválida.");
+      return result;
+    }
     const [uploadUrl] = await target.getSignedUrl({ version: "v4", action: "write", expires, contentType: "application/pdf", extensionHeaders: { "x-goog-if-generation-match": "0" } });
     if (slideIndex !== undefined) {
       const response = await client.request({ url: `${url}/studio/inspect`, method: "POST", data: { ...data, sourceUrl, uploadUrl, slideIndex }, timeout: 90000 });
@@ -119,6 +124,10 @@ function createProcessorClient({ bucket, getUrl, getClient, clock = Date.now }) 
   send.inspect = async (original, slideIndex) => send(
     { original, revision: require("node:crypto").randomUUID(), processorVersion: PPTX_PROCESSOR_VERSION, extension: "pptx" },
     { slideIndex },
+  );
+  send.preview = async (original, slideIndex, edits) => send(
+    { original, revision: require("node:crypto").randomUUID(), processorVersion: PPTX_PROCESSOR_VERSION, extension: "pptx", ...(edits.length ? { studioEdits: edits } : {}) },
+    { slideIndex, preview: true },
   );
   return send;
 }

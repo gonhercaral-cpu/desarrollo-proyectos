@@ -1427,12 +1427,13 @@ const classroomProcessing = createDocumentProcessing({
 const classroomStudio = createStudioHandlers({
   db: admin.firestore(), getProfile: getClassroomProfile, prepareResource: classroomFiles.prepareResource,
   previewSource: classroomFiles.previewSource, readDriveSnapshot: classroomFiles.readDriveSnapshot, verifyDownload: classroomFiles.verifyDownload,
-  inspect: classroomConvert.inspect, timestamp: () => admin.firestore.FieldValue.serverTimestamp(),
+  inspect: classroomConvert.inspect, renderPreview: classroomConvert.preview, timestamp: () => admin.firestore.FieldValue.serverTimestamp(),
 });
 exports.getActiveClassroomStudioDraft = onCall(classroomStudio.get);
 exports.saveActiveClassroomStudioDraft = onCall(classroomStudio.save);
 exports.reviewActiveClassroomStudioDraft = onCall(classroomStudio.review);
 exports.inspectActiveClassroomStudioSlide = onCall({ timeoutSeconds: 120, memory: "1GiB" }, classroomStudio.inspect);
+exports.previewActiveClassroomStudioSlide = onCall({ timeoutSeconds: 120, memory: "1GiB" }, classroomStudio.preview);
 exports.processActiveClassroomDocument = onCall({ timeoutSeconds: 540, memory: "1GiB" }, classroomProcessing.process);
 exports.getActiveClassroomBuildPreview = onCall({ timeoutSeconds: 120, memory: "1GiB" }, require("./activeClassroomBuildPreview").createBuildPreview({
   db: admin.firestore(), bucket: admin.storage().bucket(), getProfile: getClassroomProfile, prepareResource: classroomProcessing.prepareDelivery,

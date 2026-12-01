@@ -1,4 +1,5 @@
 """Private Cloud Run service. Only Functions' service identity may invoke it."""
+import base64
 import hashlib
 import os
 from pathlib import Path
@@ -77,7 +78,7 @@ def selective_raster_safe(source):
     return True
 
 
-def validate_request(data):
+def validate_request(data, require_upload=True):
     if not isinstance(data, dict) or data.get("processorVersion") not in {PROCESSOR_VERSION, "pptx-builds-png-v1", "pptx-builds-png-v2"}:
         raise ValueError("invalid-processor-version")
     revision = data.get("revision", "")
@@ -93,8 +94,11 @@ def validate_request(data):
     if type(size) is not int or size < 1 or not re.fullmatch(r"[a-f0-9]{64}", original.get("checksums", {}).get("sha256", "")):
         raise ValueError("invalid-source-integrity")
     bucket = os.environ["STORAGE_BUCKET"]
-    target_path = "active-classroom/publications/files/" + hashlib.sha256(f"{revision}:pdf".encode()).hexdigest()
-    for key, path in [("sourceUrl", original["path"]), ("uploadUrl", target_path)]:
+    capabilities = [("sourceUrl", original["path"])]
+    if require_upload:
+        target_path = "active-classroom/publications/files/" + hashlib.sha256(f"{revision}:pdf".encode()).hexdigest()
+        capabilities.append(("uploadUrl", target_path))
+    for key, path in capabilities:
         url = urlparse(data.get(key, ""))
         query = parse_qs(url.query)
         if url.scheme != "https" or url.netloc != "storage.googleapis.com" or unquote(url.path) != f"/{bucket}/{path}" or not query.get("X-Goog-Signature"):
@@ -143,6 +147,37 @@ def studio_inspect():
     except Exception as error:
         code = public_conversion_error(error)
         app.logger.error("Studio inspection failed: error=%s code=%s", type(error).__name__, code)
+        return jsonify({"error": code}), 422
+
+
+@app.post("/studio/preview")
+def studio_preview():
+    try:
+        data = request.get_json()
+        original = validate_request(data, require_upload=False)
+        index = data.get("slideIndex")
+        edits = parse_studio_edits(data.get("studioEdits")) or []
+        if data["extension"] != "pptx" or data["processorVersion"] != "pptx-builds-png-v2" or type(index) is not int or not 0 <= index < 200 or any(edit["slideIndex"] != index for edit in edits):
+            raise ValueError("invalid-studio-edits")
+        with tempfile.TemporaryDirectory(prefix="classroom-preview-") as workspace:
+            source = studio_source(data, download_source(data, original, workspace), workspace)
+            plan = analyze_pptx(source)
+            if index >= len(plan["slides"]):
+                raise ValueError("invalid-studio-render-slides")
+            # The base state matches the editing canvas. Keep preceding pages in
+            # the vector pass only when a master or field depends on page order.
+            if selective_raster_safe(source):
+                plan = {"slides": [plan["slides"][index]], "stateCount": len(plan["slides"][index]["steps"]) + 1}
+                first = 0
+            else:
+                first = sum(len(slide["steps"]) + 1 for slide in plan["slides"][:index])
+            [frame] = render_pptx(source, workspace, plan, deadline_seconds=70, raster_indices=[first], scale=960)
+            if frame["sizeBytes"] > 3 * 1024 * 1024:
+                raise ValueError("file-too-large")
+            return jsonify({"png": base64.b64encode(frame["path"].read_bytes()).decode("ascii")})
+    except Exception as error:
+        code = public_conversion_error(error)
+        app.logger.error("Studio preview failed: error=%s code=%s", type(error).__name__, code)
         return jsonify({"error": code}), 422
 
 
