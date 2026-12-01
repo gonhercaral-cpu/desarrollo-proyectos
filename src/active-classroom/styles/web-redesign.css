@@ -507,13 +507,9 @@
 .ac-console .ac-inspector-more > summary { cursor: pointer; color: var(--ac-action); padding-block: 8px; }
 .ac-console .ac-inspector-more > .ac-inspector-actions { margin-top: 4px; }
 
-html[data-theme="dark"] .main-content .ac-console .ac-navigation button {
+html[data-theme="dark"] .main-content.active-classroom-shell .ac-module.ac-console > .ac-navigation .ac-navigation-scroll button {
   background: transparent !important;
   color: var(--ac-muted) !important;
-}
-html[data-theme="dark"] .main-content .ac-console .ac-navigation button.is-active {
-  color: var(--ac-accent) !important;
-  border-bottom-color: var(--ac-accent) !important;
 }
 html[data-theme="dark"] .main-content .ac-console .ac-console-toolbar input {
   background: transparent !important;
@@ -522,7 +518,7 @@ html[data-theme="dark"] .main-content .ac-console .ac-console-toolbar input {
 html[data-theme="dark"] .main-content .ac-console .ac-console-actions {
   background: transparent !important;
 }
-html[data-theme="dark"] .main-content .ac-console .ac-hero-outline {
+html[data-theme="dark"] .main-content.active-classroom-shell .ac-module.ac-console > .printshop-topbar .ac-console-actions .ac-hero-outline {
   color: white !important;
   background: #ffffff10 !important;
   border-color: #b6d3ff !important;
@@ -680,7 +676,7 @@ html[data-theme="dark"] .main-content .ac-console .ac-hero-outline {
 .ac-console .ac-console-table td small { margin-top: 3px; }
 .ac-console .ac-console-table .ac-publication-activity { font-size: 11px; }
 
-html[data-theme="dark"] .main-content .ac-module.ac-console > .ac-navigation .ac-navigation-scroll button.is-active {
+html[data-theme="dark"] .main-content.active-classroom-shell .ac-module.ac-console > .ac-navigation .ac-navigation-scroll button.is-active {
   color: var(--ac-accent) !important;
   border-bottom: 3px solid var(--ac-accent) !important;
 }
@@ -692,7 +688,7 @@ html[data-theme="dark"] .main-content .ac-module.ac-console .ac-metric-icon.is-o
   background: var(--ac-warning-surface) !important;
   color: var(--ac-warning-text) !important;
 }
-html[data-theme="dark"] .main-content .ac-module.ac-console .ac-branch-choice[aria-pressed="true"] {
+html[data-theme="dark"] .main-content.active-classroom-shell .ac-module.ac-console .ac-branch-panel .ac-branch-filters .ac-branch-choice[aria-pressed="true"] {
   border-color: var(--ac-accent) !important;
   color: var(--ac-accent) !important;
   background: var(--ac-selected) !important;

@@ -8,6 +8,11 @@ const wait = async predicate => { for (let i = 0; i < 100; i++) { if (predicate(
 const observations = [];
 async function run() {
   await wait(() => document.querySelector(".ac-console-unit"));
+  const activeTab = document.querySelector(".ac-navigation button.is-active");
+  const inactiveTab = document.querySelector(".ac-navigation button:not(.is-active)");
+  document.documentElement.dataset.theme = "dark";
+  if (getComputedStyle(activeTab).color === getComputedStyle(inactiveTab).color) throw new Error("La pestaña activa pierde su indicador en modo oscuro");
+  document.documentElement.dataset.theme = "light";
   for (const section of ["Biblioteca", "Niveles", "Publicaciones", "Equipos", "Ajustes"]) {
     const button = [...document.querySelectorAll(".ac-navigation button")].find(item => item.textContent === section); button.click();
     await new Promise(resolve => setTimeout(resolve, 150));
