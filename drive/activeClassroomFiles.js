@@ -16,9 +16,15 @@ function checkSize(size) {
   if (size > MAX_BYTES) throw new HttpsError("resource-exhausted", "El archivo supera el límite operativo de publicación de 10 GiB.");
 }
 function unavailable() { throw new HttpsError("failed-precondition", "Hay una versión más reciente de este archivo en Nube AES. Actualiza a la última versión antes de publicar."); }
-function checkOriginal(resource, file) {
+function checkOriginalAccess(file) {
   if (file.trashed || file.capabilities?.canDownload === false) throw new HttpsError("failed-precondition", "El archivo original ya no está disponible en Nube AES");
+}
+function checkOriginal(resource, file) {
+  checkOriginalAccess(file);
   if (driveChanged(resource, file)) unavailable();
+}
+function driveSnapshotSource(file, deliveryOverride) {
+  return { provider: "drive", id: file.id, version: String(file.version || ""), modifiedTime: file.modifiedTime || "", md5: file.md5Checksum || "", mimeType: file.mimeType, name: file.name, ...(deliveryOverride ? { exportMimeType: deliveryOverride.deliveredMimeType } : {}) };
 }
 function descriptor(path, metadata) {
   checkSize(Number(metadata.size));
@@ -80,7 +86,7 @@ function createPublicationFiles({ db, bucket, resolveFile, openDrive, now = () =
       const file = await resolveFile(profile, resource.driveFileId);
       checkOriginal(resource, file);
       delivery = deliveryOverride || getDriveContentDescriptor(file);
-      source = { provider: "drive", id: file.id, version: String(file.version || ""), modifiedTime: file.modifiedTime || "", md5: file.md5Checksum || "", mimeType: file.mimeType, name: file.name, ...(deliveryOverride ? { exportMimeType: delivery.deliveredMimeType } : {}) };
+      source = driveSnapshotSource(file, deliveryOverride);
       // A stable source token is required even for native Google exports.
       if (!source.version && !source.modifiedTime && !source.md5) unavailable();
       open = () => openDrive(file, delivery);
@@ -163,7 +169,23 @@ function createPublicationFiles({ db, bucket, resolveFile, openDrive, now = () =
     const signal = options.signal || AbortSignal.timeout(transferTimeoutSeconds * 1000);
     return prepareVideo(await prepareOriginal(profile, resource, { ...options, signal }), signal);
   }
-  return { prepareResource, verifyDownload };
+  async function previewSource(profile, resource) {
+    if (resource.source !== "drive") return false;
+    const file = await resolveFile(profile, resource.driveFileId);
+    checkOriginalAccess(file);
+    return driveChanged(resource, file);
+  }
+
+  async function readDriveSnapshot(resource, deliveryOverride) {
+    const source = driveSnapshotSource({
+      id: resource.driveFileId, version: resource.driveVersion, modifiedTime: resource.driveModifiedTime,
+      md5Checksum: resource.driveMd5Checksum, mimeType: resource.mimeType, name: resource.sourceName || resource.name,
+    }, deliveryOverride);
+    const snapshot = (await db.collection("activeClassroomFileSnapshots").doc(contentHash(source)).get()).data();
+    return snapshot ? verifyDownload(snapshot.download) : null;
+  }
+
+  return { prepareResource, verifyDownload, previewSource, readDriveSnapshot };
 }
 
 module.exports = { createPublicationFiles, checkOriginal, descriptor };

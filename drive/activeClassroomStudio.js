@@ -47,7 +47,7 @@ function studioRef(db, resourceId) {
   return db.collection("activeClassroomStudioDrafts").doc(resourceId);
 }
 
-function createStudioHandlers({ db, getProfile, prepareResource, inspect, timestamp, clock = Date.now }) {
+function createStudioHandlers({ db, getProfile, prepareResource, previewSource, readDriveSnapshot, verifyDownload, inspect, timestamp, clock = Date.now }) {
   async function authorize(request, action) {
     const uid = request.auth?.uid;
     if (!uid) throw new HttpsError("unauthenticated", "Debes iniciar sesión.");
@@ -93,9 +93,22 @@ function createStudioHandlers({ db, getProfile, prepareResource, inspect, timest
       const resource = { id: resourceId, ...(await resourceRef.get()).data() };
       verifyResource(resource, unitId);
       if (!readyProcessing(resource) || !resource.processing.pages?.[slideIndex]) throw new HttpsError("failed-precondition", "Convierte la presentación antes de editar sus elementos.");
-      const original = await prepareStudioSource(prepareResource, profile, resource);
-      if (!isGoogleSlides(resource) && original.generation !== resource.processing.original.generation) conflict("El archivo original cambió. Actualiza la conversión.");
-      try { return await inspect(original, slideIndex); }
+      const google = isGoogleSlides(resource);
+      const sourceChanged = resource.source === "drive" && await previewSource(profile, resource);
+      let original;
+      if (!google && resource.source === "drive") {
+        original = await verifyDownload(resource.processing.original);
+      } else if (google) {
+        original = await readDriveSnapshot(resource, exportPptx);
+        if (!original) {
+          if (sourceChanged) throw new HttpsError("failed-precondition", "Esta conversión solo conserva imágenes. Actualiza desde Nube AES para obtener los elementos editables.");
+          original = await prepareStudioSource(prepareResource, profile, resource);
+        }
+      } else {
+        original = await prepareResource(profile, resource);
+        if (original.generation !== resource.processing.original?.generation) conflict("El archivo original cambió. Actualiza la conversión.");
+      }
+      try { return { ...await inspect(original, slideIndex), ...(sourceChanged ? { sourceChanged: true } : {}) }; }
       catch (error) {
         if (error instanceof HttpsError) throw error;
         throw new HttpsError("failed-precondition", "El procesador no pudo leer los elementos editables de esta diapositiva.");

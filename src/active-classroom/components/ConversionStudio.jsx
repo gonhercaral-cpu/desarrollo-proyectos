@@ -170,7 +170,7 @@ export default function ConversionStudio(props) {
   </section>;
 }
 
-function StudioPresentation({ unitId, resource, section, setSection, mainId, publications, busy, canProcess, canEdit, canAssignReviewers, canSeeDevices, canPublish, onConvert, onMakeMain, onValidate, onPublish, onSchedule, scheduled, onCancelSchedule, onOpenHistory, onRestore, onDirtyChange, testDeviceId, onRestrictTestUnit, unitSlides, resources, onEditInteraction, onSaveInteraction }) {
+function StudioPresentation({ unitId, resource, section, setSection, mainId, publications, busy, canProcess, canEdit, canAssignReviewers, canSeeDevices, canPublish, onConvert, onRefreshSource, onMakeMain, onValidate, onPublish, onSchedule, scheduled, onCancelSchedule, onOpenHistory, onRestore, onDirtyChange, testDeviceId, onRestrictTestUnit, unitSlides, resources, onEditInteraction, onSaveInteraction }) {
   const { id: resourceId } = resource;
   const pages = getPages(resource);
   const [pageId, setPageId] = useState("");
@@ -215,6 +215,7 @@ function StudioPresentation({ unitId, resource, section, setSection, mainId, pub
   const isGoogle = resource.mimeType === "application/vnd.google-apps.presentation";
   const comparison = section === "alerts" || (section === "editor" && mode === "baseline");
   const preview = usePreview(unitId, resourceId, resource.processing?.revision, ["editor", "alerts"].includes(section) ? page?.pageObjectId : null, section === "editor" && mode === "play" ? step : 0);
+  const sourceChanged = preview?.asset?.sourceChanged || inspected?.data?.sourceChanged;
   const original = usePreview(unitId, resourceId, resource.processing?.revision, isGoogle && (section === "alerts" || section === "editor" && mode === "original") ? page?.pageObjectId : null, 0, false, true);
   const baseline = usePreview(unitId, resourceId, resource.processing?.revision, comparison && draft?.appliedRevision ? page?.pageObjectId : null, 0, true);
 
@@ -425,8 +426,19 @@ function StudioPresentation({ unitId, resource, section, setSection, mainId, pub
           <button className="ac-outline-button" disabled={!canModify || !redo.length} onClick={() => { setUndo([...undo, edits]); setLocalEdits(redo[0]); setRedo(redo.slice(1)); }}>Rehacer</button>
           <button className="ac-outline-button" disabled={!dirty || busy || saving} onClick={persist}>Guardar borrador</button>
         </>}
-        {canProcess && <button className="ac-primary-button" disabled={busy || saving || (pages.length > 0 && !dirty && !changed)} onClick={convert}>{pages.length ? "Regenerar conversión" : "Convertir presentación"}</button>}
+        {canProcess && <button className="ac-primary-button" disabled={busy || saving || sourceChanged || (pages.length > 0 && !dirty && !changed)} onClick={convert}>{pages.length ? "Regenerar conversión" : "Convertir presentación"}</button>}
       </div>
+      {sourceChanged && <div className="ac-unit-feedback" role="status">
+        <p>Estás viendo la conversión guardada. Hay una versión más reciente en Nube AES. Actualiza el original para regenerar o publicar.</p>
+        {onRefreshSource && <button className="ac-outline-button" disabled={busy || saving || dirty} onClick={() => {
+          if (edits?.length && !window.confirm("¿Cargar la versión reciente? Las correcciones pertenecen a la conversión anterior y deberás volver a aplicarlas.")) return;
+          setMode("converted");
+          setLocalEdits(null);
+          setUndo([]);
+          setRedo([]);
+          void onRefreshSource(resource);
+        }}>Actualizar desde Nube AES</button>}
+      </div>}
       <p role="status">{saving ? "Guardando borrador…" : dirty ? "Cambios pendientes de guardado." : changed ? "Borrador guardado. Regenera para comprobar los cambios." : processingLabel(resource)}</p>
       {resource.processing?.error && <p role="alert">{resource.processing.error}</p>}
       {page && <div className="ac-studio-editor-grid">
@@ -438,7 +450,7 @@ function StudioPresentation({ unitId, resource, section, setSection, mainId, pub
         </aside>
         <div className="ac-unit-card ac-studio-stage">
           <div className="ac-unit-actions">
-            {isGoogle && <button className="ac-outline-button" aria-pressed={mode === "original"} onClick={() => setMode("original")}>Original</button>}
+            {isGoogle && <button className="ac-outline-button" aria-pressed={mode === "original" && !sourceChanged} disabled={sourceChanged} onClick={() => setMode("original")}>Original</button>}
             <button className="ac-outline-button" aria-pressed={mode === "converted"} onClick={() => setMode("converted")}>Convertida</button>
             {draft?.appliedRevision > 0 && <button className="ac-outline-button" aria-pressed={mode === "baseline"} onClick={() => setMode("baseline")}>Conversión inicial</button>}
             <button className="ac-outline-button" aria-pressed={mode === "play"} onClick={() => { setStep(0); setMode("play"); }}>Reproducción</button>
@@ -448,8 +460,8 @@ function StudioPresentation({ unitId, resource, section, setSection, mainId, pub
             <button className="ac-outline-button" onClick={event => event.currentTarget.closest(".ac-studio-stage").requestFullscreen?.().catch(() => {})}>Pantalla completa</button>
           </div>
           <div className="ac-studio-zoom"><div style={{ width: `${zoom}%` }}>
-          <Preview result={mode === "baseline" ? baseline : mode === "original" ? original : preview} page={page} animated={mode === "play" && showGifs}>
-            {mode === "converted" && canvas && currentElements.map(element => {
+          <Preview result={mode === "baseline" ? baseline : mode === "original" && !sourceChanged ? original : preview} page={page} animated={mode === "play" && showGifs}>
+            {(mode === "converted" || mode === "original" && sourceChanged) && canvas && currentElements.map(element => {
               const box = position?.id === element.id ? { ...element, ...position } : element;
               return <button key={element.id} type="button" className="ac-studio-element" aria-pressed={selectedId === element.id} aria-label={element.text || `Elemento ${element.id}`} onClick={() => setSelectedId(element.id)}
                 onPointerDown={event => startDrag(event, element)} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={() => { drag.current = null; setPosition(null); }}
