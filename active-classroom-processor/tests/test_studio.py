@@ -479,6 +479,22 @@ if __name__ == "__main__":
 
 
 class StudioRasterTests(unittest.TestCase):
+    def test_vista_temporal_compila_solo_el_estado_inicial_y_conserva_numeracion(self):
+        from builds import analyze_pptx, state_pptx, NS as XML
+        from test_builds import interactive_fixture
+
+        with tempfile.TemporaryDirectory() as folder:
+            workspace = Path(folder)
+            source = interactive_fixture(workspace)
+            plan = analyze_pptx(source)
+            selected = {"slides": [plan["slides"][0]], "stateCount": 1}
+            target = workspace / "preview.pptx"
+            state_pptx(source, target, selected, base_only=True, first_slide_offset=4)
+            with zipfile.ZipFile(target) as archive:
+                presentation = ET.fromstring(archive.read("ppt/presentation.xml"))
+                self.assertEqual(len(presentation.findall("p:sldIdLst/p:sldId", XML)), 1)
+                self.assertEqual(presentation.get("firstSlideNum"), "5")
+
     def test_insertar_reemplazar_y_quitar_imagen_preserva_gif_animado(self):
         from builds import analyze_pptx_gifs, render_pptx, analyze_pptx
         from test_builds import interactive_fixture

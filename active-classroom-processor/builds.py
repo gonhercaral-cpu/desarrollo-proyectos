@@ -140,11 +140,14 @@ def analyze_pptx(source):
     return {"slides": slides, "stateCount": states}
 
 
-def state_pptx(source, target, plan, hide_shape=None):
+def state_pptx(source, target, plan, hide_shape=None, base_only=False, first_slide_offset=0):
     with zipfile.ZipFile(source) as archive, zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as output:
         names = set(archive.namelist())
         parts = slide_parts(archive)
         presentation = ET.fromstring(read_part(archive, "ppt/presentation.xml"))
+        if first_slide_offset:
+            current = _int(presentation.get("firstSlideNum", "1"))
+            presentation.set("firstSlideNum", str((1 if current is None else current) + first_slide_offset))
         rels = ET.fromstring(read_part(archive, "ppt/_rels/presentation.xml.rels"))
         types = ET.fromstring(read_part(archive, "[Content_Types].xml"))
         ids = presentation.find("p:sldIdLst", NS)
@@ -156,7 +159,7 @@ def state_pptx(source, target, plan, hide_shape=None):
             original = ET.fromstring(raw)
             original_rels = posixpath.dirname(part) + "/_rels/" + posixpath.basename(part) + ".rels"
             rels_data = read_part(archive, original_rels) if original_rels in names else None
-            for state in range(len(slide["steps"]) + 1):
+            for state in range(1 if base_only else len(slide["steps"]) + 1):
                 number += 1
                 root = copy.deepcopy(original)
                 timing = root.find("p:timing", NS)
@@ -193,7 +196,7 @@ def raster_page_ranges(indices):
             yield run[index] + 1, run[min(index + RASTER_BATCH - 1, len(run) - 1)] + 1
 
 
-def render_pptx(source, workspace, plan, deadline_seconds=RENDER_DEADLINE_SECONDS, on_state=None, raster_indices=None, scale=1600, hide_shape=None):
+def render_pptx(source, workspace, plan, deadline_seconds=RENDER_DEADLINE_SECONDS, on_state=None, raster_indices=None, scale=1600, hide_shape=None, base_only=False, first_slide_offset=0):
     """Rasterize every planned state; pdftoppm runs in batches of RASTER_BATCH
     pages under one total deadline. Temporary files stay inside ``workspace``."""
     started = time.monotonic()
@@ -206,7 +209,7 @@ def render_pptx(source, workspace, plan, deadline_seconds=RENDER_DEADLINE_SECOND
 
     workspace = Path(workspace)
     states = workspace / "states.pptx"
-    state_pptx(source, states, plan, hide_shape)
+    state_pptx(source, states, plan, hide_shape, base_only, first_slide_offset)
     result = None
     try:
         result = convert_office(states, "pptx", workspace, timeout=min(180, remaining()))
