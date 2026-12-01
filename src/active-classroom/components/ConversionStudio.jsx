@@ -30,6 +30,7 @@ const resizeHandles = [
   ["nw", "superior izquierda"], ["n", "superior"], ["ne", "superior derecha"], ["e", "derecha"],
   ["se", "inferior derecha"], ["s", "inferior"], ["sw", "inferior izquierda"], ["w", "izquierda"],
 ];
+const studioImageTypes = ["image/png", "image/jpeg", "image/gif"];
 
 function warnings(resource) {
   return getPages(resource).flatMap(page => (page.warnings || []).map(code => ({ page, code })));
@@ -73,9 +74,9 @@ function usePreview(unitId, resourceId, revision, pageId, step, baseline = false
   return loaded?.key === key ? loaded : null;
 }
 
-function useDraftFrame(unitId, resourceId, page, revision, edits, enabled, attempt) {
+function useDraftFrame(unitId, resourceId, page, revision, edits, enabled, attempt, hideId) {
   const pageIndex = page?.index;
-  const frameId = enabled ? `${revision}:${page?.pageObjectId}` : "";
+  const frameId = enabled ? `${revision}:${page?.pageObjectId}:${hideId || ""}` : "";
   const payload = enabled ? JSON.stringify(edits) : "";
   const [frame, setFrame] = useState(null);
   const running = useRef(null);
@@ -85,18 +86,31 @@ function useDraftFrame(unitId, resourceId, page, revision, edits, enabled, attem
     const timer = window.setTimeout(async () => {
       if (running.current) await running.current;
       if (!active) return;
-      const job = previewStudioSlide(unitId, resourceId, pageIndex, revision, JSON.parse(payload)).then(
+      const job = previewStudioSlide(unitId, resourceId, pageIndex, revision, JSON.parse(payload), hideId).then(
         ({ png }) => { if (active) setFrame({ frameId, payload, attempt, url: `data:image/png;base64,${png}` }); },
         error => { if (active) setFrame(previous => ({ frameId, payload, attempt, url: previous?.frameId === frameId ? previous.url : undefined, error: error.message })); },
       );
       running.current = job;
       await job;
       if (running.current === job) running.current = null;
-    }, 400);
+    }, hideId ? 0 : 400);
     return () => { active = false; window.clearTimeout(timer); };
-  }, [frameId, payload, pageIndex, revision, resourceId, unitId, attempt]);
+  }, [frameId, payload, pageIndex, revision, resourceId, unitId, attempt, hideId]);
   const settled = frame?.frameId === frameId && frame.payload === payload && frame.attempt === attempt;
-  return { url: enabled && frame?.frameId === frameId ? frame.url : undefined, pending: enabled && !settled, error: settled ? frame.error : null };
+  return { url: enabled && frame?.frameId === frameId && (!hideId || settled) ? frame.url : undefined, pending: enabled && !settled, error: settled ? frame.error : null };
+}
+
+function LiveText({ box, canvas, hint }) {
+  const length = value => `${value / canvas.width * 100}cqw`;
+  return <div className={`ac-studio-live-text${hint ? " is-hint" : ""}`} aria-hidden="true" style={{
+    left: `${box.x / canvas.width * 100}%`, top: `${box.y / canvas.height * 100}%`,
+    width: `${box.width / canvas.width * 100}%`, height: `${box.height / canvas.height * 100}%`,
+    fontSize: length(box.fontSize * 127), fontFamily: box.fontFamily, color: box.color || "#182741",
+    fontWeight: box.bold ? "bold" : "normal", fontStyle: box.italic ? "italic" : "normal",
+    lineHeight: box.lineSpacing ? box.lineSpacing / 100 : 1.13, textAlign: box.alignment || "left",
+    verticalAlign: "top", alignContent: box.verticalAlign || "start",
+    padding: [box.insetTop, box.insetRight, box.insetBottom, box.insetLeft].map(value => length(value ?? 91440)).join(" "),
+  }}>{box.text}</div>;
 }
 
 function Preview({ result, page, animated = false, children, onEmptyPointerDown }) {
@@ -203,7 +217,7 @@ export default function ConversionStudio(props) {
   </section>;
 }
 
-function StudioPresentation({ unitId, resource, section, setSection, mainId, publications, busy, canProcess, canEdit, canAssignReviewers, canSeeDevices, canPublish, onConvert, onRefreshSource, onMakeMain, onValidate, onPublish, onSchedule, scheduled, onCancelSchedule, onOpenHistory, onRestore, onDirtyChange, testDeviceId, onRestrictTestUnit, unitSlides, resources, onEditInteraction, onSaveInteraction }) {
+function StudioPresentation({ unitId, resource, section, setSection, mainId, publications, busy, canProcess, canEdit, canAssignReviewers, canSeeDevices, canPublish, onConvert, onRefreshSource, onUploadImage, onMakeMain, onValidate, onPublish, onSchedule, scheduled, onCancelSchedule, onOpenHistory, onRestore, onDirtyChange, testDeviceId, onRestrictTestUnit, unitSlides, resources, onEditInteraction, onSaveInteraction }) {
   const { id: resourceId } = resource;
   const pages = getPages(resource);
   const [pageId, setPageId] = useState("");
@@ -235,6 +249,7 @@ function StudioPresentation({ unitId, resource, section, setSection, mainId, pub
   const [opacity, setOpacity] = useState(50);
   const [attempt, setAttempt] = useState(0);
   const [frameAttempt, setFrameAttempt] = useState(0);
+  const [imageBusy, setImageBusy] = useState(false);
   const inFlight = useRef(false);
   const dirtyCallback = useRef(onDirtyChange);
   const drag = useRef(null);
@@ -302,17 +317,28 @@ function StudioPresentation({ unitId, resource, section, setSection, mainId, pub
 
   const elements = inspected?.data?.elements || [];
   const slideEdits = (edits || []).filter(item => item.slideIndex === page?.index);
-  const currentElements = elements.map(element => ({ ...element, ...slideEdits.find(item => item.id === element.id) }));
+  const currentElements = [
+    ...elements.map(element => ({ ...element, ...slideEdits.find(item => item.id === element.id) })).filter(element => !element.removeImage),
+    ...slideEdits.filter(edit => edit.addImage).map(edit => ({ ...edit, image: true, text: "" })),
+  ];
   const selected = currentElements.find(element => element.id === selectedId);
   const canvas = inspected?.data;
-  const canModify = Boolean(canEdit && draft && !busy && !batchLoading);
+  const canModify = Boolean(canEdit && draft && !busy && !batchLoading && !imageBusy);
   const editingCanvas = mode === "converted" || (mode === "original" && sourceChanged);
   const orderedEdits = studioSlideEdits(edits, page?.index);
   const appliedEdits = studioSlideEdits(draft?.appliedEdits, page?.index);
   const needsDraftFrame = JSON.stringify(orderedEdits) !== JSON.stringify(appliedEdits);
   const draftFrame = useDraftFrame(unitId, resourceId, page, resource.processing?.revision, orderedEdits,
     Boolean(section === "editor" && editingCanvas && canvas && preview?.asset && needsDraftFrame && !busy), frameAttempt);
-  const editablePreview = draftFrame.url ? { asset: { url: draftFrame.url } } : preview;
+  const liveElement = selected?.editable && selected.fontSize ? selected : null;
+  const otherEdits = liveElement ? orderedEdits.filter(edit => edit.id !== liveElement.id) : [];
+  const backdrop = useDraftFrame(unitId, resourceId, page, resource.processing?.revision, otherEdits,
+    Boolean(section === "editor" && editingCanvas && liveElement && preview?.asset && !busy), frameAttempt, liveElement?.id);
+  const movingText = liveElement && position?.id === liveElement.id;
+  const showLiveText = Boolean(movingText || (liveElement && draftFrame.pending && orderedEdits.some(edit => edit.id === liveElement.id)));
+  const liveBox = movingText ? { ...liveElement, ...position } : liveElement;
+  const editedFrameUrl = showLiveText && backdrop.url ? backdrop.url : draftFrame.url;
+  const editablePreview = editedFrameUrl ? { asset: { url: editedFrameUrl } } : preview;
   const geometryAlerts = canvas ? currentElements.filter(element => element.x < 0 || element.y < 0 || element.x + element.width > canvas.width || element.y + element.height > canvas.height) : [];
   const overflowAlerts = currentElements.map(element => ({ element, width: estimateTextWidth(element) })).filter(({ element, width }) => width > element.width);
   const fontAlerts = currentElements.filter(element => element.fontAvailable === false);
@@ -349,17 +375,71 @@ function StudioPresentation({ unitId, resource, section, setSection, mainId, pub
 
   function patch(id, changes) {
     if (Object.values(changes).some(value => typeof value === "number" && !Number.isFinite(value))) return;
-    const original = elements.find(element => element.id === id);
-    if (!original) return;
     const previous = slideEdits.find(item => item.id === id);
+    const original = elements.find(element => element.id === id) || (previous?.addImage ? {} : null);
+    if (!original) return;
     const next = { ...Object.fromEntries(Object.entries(previous || {}).filter(([field]) => !["slideIndex", "id"].includes(field))), ...changes };
     for (const field of Object.keys(next)) if (next[field] === original[field]) delete next[field];
     const remaining = edits.filter(item => item.slideIndex !== page.index || item.id !== id);
     changeEdits(Object.keys(next).length ? [...remaining, { slideIndex: page.index, id, ...next }] : remaining);
   }
 
-  function startDrag(event, element, handle = "move") {
+  async function editImage(file, element) {
+    if (!file || !onUploadImage || !canModify || !canvas) return;
+    setError("");
+    if (!studioImageTypes.includes(file.type) || !file.size || file.size > 15 * 1024 * 1024) {
+      setError("Selecciona una imagen PNG, JPG o GIF de hasta 15 MiB.");
+      return;
+    }
+    if (!element && edits.length >= 100) {
+      setError("El borrador ya tiene 100 correcciones.");
+      return;
+    }
+    setImageBusy(true);
+    try {
+      const url = URL.createObjectURL(file);
+      const image = new Image();
+      try { image.src = url; await image.decode(); }
+      finally { URL.revokeObjectURL(url); }
+      const { naturalWidth: width, naturalHeight: height } = image;
+      if (!width || !height || width * height > 32000000) throw new Error("La imagen supera el tamaño de imagen admitido.");
+      const size = Math.min(Math.min(element?.width || canvas.width / 3, canvas.width) / width, Math.min(element?.height || canvas.height / 3, canvas.height) / height);
+      const fitted = { width: Math.max(1, Math.round(width * size)), height: Math.max(1, Math.round(height * size)) };
+      const uploaded = await onUploadImage(file);
+      if (element) {
+        const position = file.type === "image/gif" ? {
+          x: Math.max(0, Math.min(element.x, canvas.width - fitted.width)),
+          y: Math.max(0, Math.min(element.y, canvas.height - fitted.height)),
+        } : {};
+        patch(element.id, { ...fitted, ...position, mediaId: uploaded.id });
+      } else {
+        let id;
+        do { id = String(2147483648 + crypto.getRandomValues(new Uint32Array(1))[0] % 2147483648); }
+        while (currentElements.some(item => item.id === id) || slideEdits.some(item => item.id === id));
+        changeEdits([...edits, {
+          id, slideIndex: page.index, addImage: true, mediaId: uploaded.id, ...fitted,
+          x: Math.round((canvas.width - fitted.width) / 2), y: Math.round((canvas.height - fitted.height) / 2),
+        }]);
+        setSelectedId(id);
+      }
+    } catch (failure) {
+      setError(failure.message || "No se pudo incorporar la imagen.");
+    } finally {
+      setImageBusy(false);
+    }
+  }
+
+  function removeImage(element) {
+    const remaining = edits.filter(item => item.slideIndex !== page.index || item.id !== element.id);
+    changeEdits(element.addImage ? remaining : [...remaining, { id: element.id, slideIndex: page.index, removeImage: true }]);
+    setSelectedId("");
+  }
+
+  function startDrag(event) {
     if (!canModify || event.button !== 0 || drag.current) return;
+    const { elementId, handle = "move" } = event.currentTarget.dataset;
+    const element = currentElements.find(item => item.id === elementId);
+    if (!element) return;
     event.preventDefault();
     event.currentTarget.focus({ preventScroll: true });
     setSelectedId(element.id);
@@ -505,7 +585,7 @@ function StudioPresentation({ unitId, resource, section, setSection, mainId, pub
       {page && <div className="ac-studio-editor-grid">
         <aside className="ac-unit-card ac-studio-slide-list"><h4>Diapositivas ({pages.length})</h4>
           <label><input type="checkbox" checked={onlyWarnings} onChange={event => setOnlyWarnings(event.target.checked)} /> Solo con alertas</label>
-          {pages.filter(item => !onlyWarnings || item.warnings?.length).map(item => <button key={item.pageObjectId} aria-pressed={page.pageObjectId === item.pageObjectId} onClick={() => openPage(item)}>
+          {pages.filter(item => !onlyWarnings || item.warnings?.length).map(item => <button key={item.pageObjectId} disabled={imageBusy} aria-pressed={page.pageObjectId === item.pageObjectId} onClick={() => openPage(item)}>
             <span>{item.index + 1}</span><Thumbnail unitId={unitId} resource={resource} page={item} />{item.warnings?.length > 0 && <ActiveClassroomIcon name="alert-circle" />}
           </button>)}
         </aside>
@@ -522,6 +602,7 @@ function StudioPresentation({ unitId, resource, section, setSection, mainId, pub
           </div>
           <div className="ac-studio-zoom"><div style={{ width: `${zoom}%` }}>
           <Preview result={editingCanvas ? editablePreview : mode === "baseline" ? baseline : mode === "original" ? original : preview} page={page} animated={mode === "play" && showGifs} onEmptyPointerDown={() => setSelectedId("")}>
+            {editingCanvas && showLiveText && <LiveText box={liveBox} canvas={canvas} hint={!backdrop.url} />}
             {editingCanvas && canvas && currentElements.map(element => {
               const box = position?.id === element.id ? { ...element, ...position } : element;
               const active = selectedId === element.id;
@@ -529,7 +610,7 @@ function StudioPresentation({ unitId, resource, section, setSection, mainId, pub
                 left: `${box.x / canvas.width * 100}%`, top: `${box.y / canvas.height * 100}%`, width: `${box.width / canvas.width * 100}%`, height: `${box.height / canvas.height * 100}%`,
               }}>
               <button type="button" className="ac-studio-element" aria-pressed={active} aria-label={element.text || `Elemento ${element.id}`} onClick={() => setSelectedId(element.id)}
-                onPointerDown={event => startDrag(event, element)} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={cancelDrag} onLostPointerCapture={cancelDrag}
+                data-element-id={element.id} onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={cancelDrag} onLostPointerCapture={cancelDrag}
                 onKeyDown={event => {
                   if (!canModify || !["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
                   event.preventDefault();
@@ -538,7 +619,7 @@ function StudioPresentation({ unitId, resource, section, setSection, mainId, pub
                   else patch(element.id, { y: element.y + (event.key === "ArrowUp" ? -delta : delta) });
                 }} />
               {active && canEdit && resizeHandles.map(([handle, label]) => <button key={handle} type="button" tabIndex={-1} className={`ac-studio-handle ac-studio-handle-${handle}`} aria-label={`Redimensionar por la parte ${label}`}
-                onPointerDown={event => startDrag(event, element, handle)} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={cancelDrag} onLostPointerCapture={cancelDrag} />)}
+                data-element-id={element.id} data-handle={handle} onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={cancelDrag} onLostPointerCapture={cancelDrag} />)}
               </div>;
             })}
           </Preview></div></div>
@@ -568,10 +649,24 @@ function StudioPresentation({ unitId, resource, section, setSection, mainId, pub
         <aside className="ac-unit-card ac-studio-inspector"><h4>Propiedades del elemento</h4>
           {inspected?.data?.truncated && <p>Se muestran los primeros 300 elementos compatibles.</p>}
           {inspected?.error ? <p role="alert">{inspected.error}</p> : canEdit && !inspected ? <p role="status">Cargando elementos…</p> : null}
-          {elements.length > 0 && <select aria-label="Elemento de la diapositiva" value={selectedId} onChange={event => setSelectedId(event.target.value)}>
-            <option value="">Seleccionar elemento</option>{elements.map(item => <option key={item.id} value={item.id}>{item.text.slice(0, 70) || `${item.shape ? "Forma" : "Imagen"} ${item.id}`}</option>)}
+          {editingCanvas && canvas && onUploadImage && <label className="ac-studio-media">
+            Añadir imagen o GIF
+            <input type="file" accept={studioImageTypes.join(",")} disabled={!canModify} onChange={event => {
+              const file = event.target.files[0]; event.target.value = ""; void editImage(file);
+            }} />
+          </label>}
+          {imageBusy && <p role="status">Subiendo imagen al borrador…</p>}
+          {currentElements.length > 0 && <select aria-label="Elemento de la diapositiva" value={selectedId} onChange={event => setSelectedId(event.target.value)}>
+            <option value="">Seleccionar elemento</option>{currentElements.map(item => <option key={item.id} value={item.id}>{item.text.slice(0, 70) || `${item.shape ? "Forma" : "Imagen"} ${item.id}`}</option>)}
           </select>}
           {selected ? <>
+            {selected.image && editingCanvas && <div className="ac-studio-media">
+              {onUploadImage && <label>Reemplazar imagen <input type="file" accept={studioImageTypes.join(",")} disabled={!canModify} onChange={event => {
+                const file = event.target.files[0]; event.target.value = ""; void editImage(file, selected);
+              }} /></label>}
+              <button className="ac-outline-button" disabled={!canModify || selected.hasReveal} onClick={() => removeImage(selected)}>Quitar imagen</button>
+              {selected.hasReveal && <small>Esta imagen forma parte de un revelado. Puedes reemplazarla para conservar el paso.</small>}
+            </div>}
             {Boolean(selected.text || selected.editable) && <label>Texto<textarea maxLength={3000} value={selected.joinLines ? selected.text.replace(/\n/g, " ") : selected.text} disabled={!canModify || !selected.editable} onChange={event => patch(selected.id, { text: event.target.value.replace(/[\r\n]/g, " ") })} /></label>}
             {selected.text.includes("\n") && !selected.joinLines && <>
               <p>Este texto contiene saltos de línea del original. Ampliar el cuadro conserva esos saltos.</p>

@@ -108,9 +108,8 @@ def validate_request(data, require_upload=True):
     return original
 
 
-def download_source(data, original, workspace):
-    source = Path(workspace) / f"document.{data['extension']}"
-    with urlopen(data["sourceUrl"], timeout=60) as remote, source.open("wb") as output:
+def download_verified(url, original, source):
+    with urlopen(url, timeout=60) as remote, source.open("wb") as output:
         received = 0
         for chunk in iter(lambda: remote.read(65536), b""):
             received += len(chunk)
@@ -123,6 +122,44 @@ def download_source(data, original, workspace):
     return source
 
 
+def download_source(data, original, workspace):
+    return download_verified(data["sourceUrl"], original, Path(workspace) / f"document.{data['extension']}")
+
+
+def studio_media(data, edits, workspace):
+    ids = {edit["mediaId"] for edit in edits if "mediaId" in edit}
+    assets = data.get("studioMedia", {})
+    if not isinstance(assets, dict) or set(assets) != ids or len(ids) > 12:
+        raise ValueError("invalid-studio-edits")
+    files = {}
+    total = 0
+    mime_extensions = {"image/png": "png", "image/jpeg": "jpeg", "image/gif": "gif"}
+    for index, (asset_id, asset) in enumerate(assets.items()):
+        original = asset["file"]
+        url = urlparse(asset["url"])
+        size = original.get("sizeBytes")
+        path, generation = original.get("path", ""), original.get("generation", "")
+        extension = mime_extensions.get(original.get("mimeType"))
+        query = parse_qs(url.query)
+        if (not extension or type(size) is not int or not 1 <= size <= 15 * 1024 * 1024
+                or not re.fullmatch(r"active-classroom/publications/files/[a-f0-9]{64}", path)
+                or not re.fullmatch(r"\d+", generation) or query.get("generation") != [generation]
+                or not re.fullmatch(r"[a-f0-9]{64}", original.get("checksums", {}).get("sha256", ""))
+                or url.scheme != "https" or url.netloc != "storage.googleapis.com"
+                or unquote(url.path) != f"/{os.environ['STORAGE_BUCKET']}/{path}" or not query.get("X-Goog-Signature")):
+            raise ValueError("invalid-studio-edits")
+        total += size
+        if total > 60 * 1024 * 1024:
+            raise ValueError("file-too-large")
+        target = download_verified(asset["url"], original, Path(workspace) / f"media-{index}.{extension}")
+        with target.open("rb") as stream:
+            header = stream.read(8)
+        if not header.startswith({"png": b"\x89PNG\r\n\x1a\n", "jpeg": b"\xff\xd8\xff", "gif": b"GIF8"}[extension]):
+            raise ValueError("invalid-studio-edits")
+        files[asset_id] = target
+    return files
+
+
 def studio_source(data, source, workspace):
     """Apply optional studioEdits to a temporary copy; the downloaded original is untouched."""
     edits = parse_studio_edits(data.get("studioEdits"))
@@ -131,7 +168,7 @@ def studio_source(data, source, workspace):
     if data["extension"] != "pptx" or data["processorVersion"] not in {"pptx-builds-png-v1", "pptx-builds-png-v2"}:
         raise ValueError("invalid-studio-edits")
     edited = Path(workspace) / "studio.pptx"
-    apply_studio_edits(source, edited, edits)
+    apply_studio_edits(source, edited, edits, studio_media(data, edits, workspace))
     return edited
 
 
@@ -156,11 +193,16 @@ def studio_preview():
         data = request.get_json()
         original = validate_request(data, require_upload=False)
         index = data.get("slideIndex")
+        hide_id = data.get("hideId")
         edits = parse_studio_edits(data.get("studioEdits")) or []
         if data["extension"] != "pptx" or data["processorVersion"] != "pptx-builds-png-v2" or type(index) is not int or not 0 <= index < 200 or any(edit["slideIndex"] != index for edit in edits):
             raise ValueError("invalid-studio-edits")
+        if hide_id is not None and (not isinstance(hide_id, str) or not re.fullmatch(r"\d{1,10}", hide_id)):
+            raise ValueError("invalid-studio-edits")
         with tempfile.TemporaryDirectory(prefix="classroom-preview-") as workspace:
             source = studio_source(data, download_source(data, original, workspace), workspace)
+            if hide_id is not None and not any(element["id"] == hide_id and element["editable"] for element in inspect_slide(source, index)["elements"]):
+                raise ValueError("studio-element-not-found")
             plan = analyze_pptx(source)
             if index >= len(plan["slides"]):
                 raise ValueError("invalid-studio-render-slides")
@@ -171,7 +213,7 @@ def studio_preview():
                 first = 0
             else:
                 first = sum(len(slide["steps"]) + 1 for slide in plan["slides"][:index])
-            [frame] = render_pptx(source, workspace, plan, deadline_seconds=70, raster_indices=[first], scale=960)
+            [frame] = render_pptx(source, workspace, plan, deadline_seconds=70, raster_indices=[first], scale=960, hide_shape=(index, hide_id) if hide_id else None)
             if frame["sizeBytes"] > 3 * 1024 * 1024:
                 raise ValueError("file-too-large")
             return jsonify({"png": base64.b64encode(frame["path"].read_bytes()).decode("ascii")})

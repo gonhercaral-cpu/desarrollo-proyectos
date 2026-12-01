@@ -1,4 +1,4 @@
-const { studioRef } = require("./activeClassroomStudio");
+const { prepareStudioImages, studioRef } = require("./activeClassroomStudio");
 const { canClassroom } = require("./activeClassroomPermissions");
 const { createHash, randomUUID } = require("node:crypto");
 const { HttpsError } = require("firebase-functions/v2/https");
@@ -220,7 +220,7 @@ function createDocumentProcessing({ db, bucket, getProfile, prepareResource, pre
         });
         lastStage = stage;
       };
-      const edits = studio && review.edits.length ? { studioEdits: review.edits } : {};
+      const edits = studio && review.edits.length ? { studioEdits: review.edits, studioMedia: await prepareStudioImages(db, unitId, review.edits, profile, prepareResource) } : {};
       const reuse = studio ? { previous: previousProcessing, editedSlides: editedSlideIndices(review, previousProcessing) } : {};
       const result = nativeSlides
         ? await googleSlides.render({ profile, resource, revision: attemptId, onStage, ...reuse, ...edits })

@@ -121,6 +121,7 @@
 .ac-studio-properties input { width: 100%; }
 .ac-studio-canvas {
   position: relative;
+  container-type: inline-size;
   display: grid;
   place-items: center;
   overflow: hidden;
@@ -135,6 +136,17 @@
 .ac-studio-canvas p { text-align: center; padding: 12px; }
 .ac-studio-canvas > img { width: 100%; height: 100%; object-fit: contain; }
 .ac-studio-overlay { position: absolute; pointer-events: none; }
+.ac-studio-live-text {
+  box-sizing: border-box;
+  position: absolute;
+  pointer-events: none;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.ac-studio-live-text.is-hint { outline: 1px solid #1657ec; }
+.ac-studio-media { display: grid; gap: 6px; margin: 8px 0; min-width: 0; }
+.ac-studio-media input { width: 100%; min-width: 0; }
 .ac-studio-box {
   position: absolute;
   pointer-events: none;
@@ -157,7 +169,7 @@ button.ac-studio-element:is(:hover, :active, :focus) {
   cursor: move;
   transform: none;
 }
-button.ac-studio-element[aria-pressed="true"] { border: 2px solid #1657ec; }
+.ac-studio button.ac-studio-element[aria-pressed="true"] { border: 2px solid #1657ec; background: transparent; }
 button.ac-studio-element:focus-visible { outline: 2px solid #1657ec; outline-offset: 2px; }
 .ac-studio-box[data-selected="true"] { z-index: 1; }
 button.ac-studio-handle,
