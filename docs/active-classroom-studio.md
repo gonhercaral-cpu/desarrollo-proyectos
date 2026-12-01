@@ -3,10 +3,11 @@
 En Active Classroom, abre el nivel y la unidad. Entra en **Studio** o usa **Abrir Studio** desde las acciones de un PPTX o Google Slides.
 
 1. Importa desde Nube AES, sube un PPTX o selecciona una presentación de la unidad. Convierte la presentación para generar su borrador.
-2. En **Editor**, selecciona un cuadro de texto o imagen compatible. Arrastra, mueve con las flechas o cambia los valores del inspector. El guardado automático conserva los cambios mientras el PNG muestra la última conversión.
-3. Pulsa **Regenerar conversión**. Revisa el resultado y usa **Reproducción** para comprobar los recursos animados y los estados de revelado compatibles.
-4. Abre **Alertas** para comparar. La vista de Google Slides consulta su miniatura original. Para PPTX, la referencia se conserva al generar la primera corrección.
-5. En **Revisiones**, guarda el comentario y la prioridad. Un administrador de permisos puede asignar un revisor. Desde **Publicación**, un usuario autorizado puede aprobar, validar y publicar, o programar el borrador de la unidad. Restaurar publica los recursos verificados de una versión histórica con un número nuevo.
+2. En **Editor**, selecciona un elemento compatible. Arrastra para moverlo, usa los tiradores para cambiar el tamaño o edita los valores del inspector. Los cuadros de texto simples muestran el ajuste durante el arrastre. Al soltar, Studio renderiza una vista del borrador.
+3. En el inspector, puedes añadir, reemplazar o quitar imágenes compatibles. Puedes subir PNG, JPG o GIF de hasta 15 MiB. Si una imagen forma parte de un revelado, puedes reemplazarla conservando el paso. Los GIF siguen las reglas de reproducción de la conversión.
+4. Pulsa **Regenerar conversión**. Revisa el resultado y usa **Reproducción** para comprobar los recursos animados y los estados de revelado compatibles.
+5. Abre **Alertas** para comparar. La vista de Google Slides consulta su miniatura original. Para PPTX, la referencia se conserva al generar la primera corrección.
+6. En **Revisiones**, guarda el comentario y la prioridad. Un administrador de permisos puede asignar un revisor. Desde **Publicación**, un usuario autorizado puede aprobar, validar y publicar, o programar el borrador de la unidad. Restaurar publica los recursos verificados de una versión histórica con un número nuevo.
 
 Para una aceptación aislada, crea una unidad nueva y usa **Publicación → Limitar esta unidad a un equipo de prueba** antes de la primera publicación. El operador necesita permisos de publicación y gestión de equipos. La asignación es permanente y restringe el catálogo, manifiesto, descarga y confirmación de sincronización al equipo elegido. Usa un archivo de prueba en Nube AES. Confirma recepción y reproducción en Desktop y verifica el estado de sincronización de la versión en Studio.
 

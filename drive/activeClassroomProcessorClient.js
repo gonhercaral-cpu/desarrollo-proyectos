@@ -37,6 +37,13 @@ function createProcessorClient({ bucket, getUrl, getClient, clock = Date.now }) 
     await onStage("storage-sign");
     // Capabilities stay inside the private backend. Converter has no cloud data roles.
     const [sourceUrl] = await bucket.file(data.original.path).getSignedUrl({ version: "v4", action: "read", expires, queryParams: { generation: data.original.generation } });
+    if (data.studioMedia && Object.keys(data.studioMedia).length) {
+      const studioMedia = Object.fromEntries(await Promise.all(Object.entries(data.studioMedia).map(async ([id, file]) => {
+        const [url] = await bucket.file(file.path).getSignedUrl({ version: "v4", action: "read", expires, queryParams: { generation: file.generation } });
+        return [id, { file, url }];
+      })));
+      data = { ...data, studioMedia };
+    }
     if (preview) {
       const { data: result } = await client.request({ url: `${url}/studio/preview`, method: "POST", data: { ...data, sourceUrl, slideIndex }, timeout: 90000 });
       if (typeof result?.png !== "string" || result.png.length > 4 * 1024 * 1024 || !result.png.startsWith("iVBORw0KGgo")) throw new HttpsError("data-loss", "Vista previa del procesador inválida.");
@@ -125,8 +132,8 @@ function createProcessorClient({ bucket, getUrl, getClient, clock = Date.now }) 
     { original, revision: require("node:crypto").randomUUID(), processorVersion: PPTX_PROCESSOR_VERSION, extension: "pptx" },
     { slideIndex },
   );
-  send.preview = async (original, slideIndex, edits) => send(
-    { original, revision: require("node:crypto").randomUUID(), processorVersion: PPTX_PROCESSOR_VERSION, extension: "pptx", ...(edits.length ? { studioEdits: edits } : {}) },
+  send.preview = async (original, slideIndex, edits, { hideId, studioMedia } = {}) => send(
+    { original, revision: require("node:crypto").randomUUID(), processorVersion: PPTX_PROCESSOR_VERSION, extension: "pptx", ...(edits.length ? { studioEdits: edits, studioMedia } : {}), ...(hideId ? { hideId } : {}) },
     { slideIndex, preview: true },
   );
   return send;

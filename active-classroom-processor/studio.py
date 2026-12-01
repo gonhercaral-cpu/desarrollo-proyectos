@@ -9,12 +9,14 @@ member (media included) is copied byte for byte with the existing ZIP helpers.
 """
 from collections import Counter
 from functools import lru_cache
+from hashlib import sha256
 from pathlib import Path
+import posixpath
 import subprocess
 import re
 import zipfile
 from xml.etree import ElementTree as ET
-from builds import MAX_SLIDE_EMU, NS, P, A, R, read_part, serialize_part, slide_parts
+from builds import CT, PKG, MAX_SLIDE_EMU, NS, P, A, R, read_part, serialize_part, slide_parts
 from converter import validate_office
 from gifs import clone_zipinfo, copy_member
 
@@ -27,7 +29,9 @@ MAX_FONT_FAMILY_CHARS = 120
 MIN_LINE_SPACING = 50  # percent
 MAX_LINE_SPACING = 300  # percent
 STYLE_FIELDS = {"color", "fontFamily", "alignment", "lineSpacing"}
-EDIT_FIELDS = {"slideIndex", "id", "x", "y", "width", "height", "text", "fontSize", "joinLines"} | STYLE_FIELDS
+IMAGE_FIELDS = {"addImage", "removeImage", "mediaId"}
+GEOMETRY_FIELDS = {"x", "y", "width", "height"}
+EDIT_FIELDS = {"slideIndex", "id", "text", "fontSize", "joinLines"} | GEOMETRY_FIELDS | IMAGE_FIELDS | STYLE_FIELDS
 CHANGE_FIELDS = EDIT_FIELDS - {"slideIndex", "id"}
 HEX_COLOR = re.compile(r"#[0-9a-fA-F]{6}")
 ALIGNMENTS = {"left": "l", "center": "ctr", "right": "r", "justify": "just"}
@@ -101,6 +105,15 @@ def parse_studio_edits(value):
         if "lineSpacing" in item and (not _is_int(item["lineSpacing"]) or not MIN_LINE_SPACING <= item["lineSpacing"] <= MAX_LINE_SPACING):
             raise ValueError("invalid-studio-edits")
         if "joinLines" in item and item["joinLines"] is not True:
+            raise ValueError("invalid-studio-edits")
+        if any(field in item and item[field] is not True for field in ("addImage", "removeImage")):
+            raise ValueError("invalid-studio-edits")
+        if "mediaId" in item and (not isinstance(item["mediaId"], str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,200}", item["mediaId"])
+                                  or set(item) - {"slideIndex", "id", "mediaId", "addImage"} - GEOMETRY_FIELDS):
+            raise ValueError("invalid-studio-edits")
+        if item.get("removeImage") and len(item) != 3:
+            raise ValueError("invalid-studio-edits")
+        if item.get("addImage") and ("mediaId" not in item or not GEOMETRY_FIELDS <= set(item) or not 0 < int(shape_id) <= 4294967295):
             raise ValueError("invalid-studio-edits")
         edits.append(dict(item))
     return edits
@@ -233,6 +246,20 @@ def _spacing_state(shape):
 
 def _style_props(shape, run):
     result = {}
+    properties = run.find("a:rPr", NS)
+    if properties is not None:
+        for attr, field in (("b", "bold"), ("i", "italic")):
+            if properties.get(attr) in {"1", "true"}:
+                result[field] = True
+    body = shape.find("p:txBody/a:bodyPr", NS)
+    if body is not None:
+        for attr, field in (("lIns", "insetLeft"), ("rIns", "insetRight"), ("tIns", "insetTop"), ("bIns", "insetBottom")):
+            inset = _integer(body.get(attr))
+            if inset is not None and 0 <= inset <= MAX_SLIDE_EMU:
+                result[field] = inset
+        anchor = {"ctr": "center", "b": "end"}.get(body.get("anchor"))
+        if anchor:
+            result["verticalAlign"] = anchor
     color = _run_color(run) if _fill_editable(run) else None
     if color:
         result["color"] = color
@@ -282,8 +309,17 @@ def _elements(root):
             item["canJoinLines"] = True
         if shape.tag == _p("sp") and not text[0] and text[1] is None:
             item["shape"] = True
+        if shape.tag == _p("pic"):
+            item["image"] = True
+            if _timing_targets(root, shape_id):
+                item["hasReveal"] = True
         found.append((item, (off, ext), text[1], shape))
     return found
+
+
+def _timing_targets(root, shape_id):
+    timing = root.find("p:timing", NS)
+    return timing is not None and any(node.get("spid") == shape_id for node in timing.iter(_p("spTgt")))
 
 
 def _joinable_paragraph(shape):
@@ -428,12 +464,95 @@ def _apply_edit(edit, found):
             paragraph.insert(index, separator)
 
 
-def apply_studio_edits(source, target, edits):
+def _image_element(shape_id, edit):
+    image = ET.Element(_p("pic"))
+    properties = ET.SubElement(image, _p("nvPicPr"))
+    ET.SubElement(properties, _p("cNvPr"), {"id": shape_id, "name": "Studio image"})
+    ET.SubElement(properties, _p("cNvPicPr"))
+    ET.SubElement(properties, _p("nvPr"))
+    fill = ET.SubElement(image, _p("blipFill"))
+    ET.SubElement(fill, _a("blip"))
+    ET.SubElement(ET.SubElement(fill, _a("stretch")), _a("fillRect"))
+    shape = ET.SubElement(image, _p("spPr"))
+    transform = ET.SubElement(shape, _a("xfrm"))
+    ET.SubElement(transform, _a("off"), {"x": str(edit["x"]), "y": str(edit["y"])})
+    ET.SubElement(transform, _a("ext"), {"cx": str(edit["width"]), "cy": str(edit["height"])})
+    ET.SubElement(ET.SubElement(shape, _a("prstGeom"), prst="rect"), _a("avLst"))
+    return image
+
+
+def _place_gif_safe(tree, image, is_gif, relationships):
+    targets = {node.get("Id"): node.get("Target", "") for node in relationships}
+    if is_gif:
+        tree.append(image)
+        return
+    # Keep existing GIFs over the static background where Desktop composites them.
+    for index, item in reversed(list(enumerate(tree))):
+        blip = item.find("p:blipFill/a:blip", NS)
+        if blip is None or not targets.get(blip.get(f"{{{R}}}embed"), "").lower().endswith(".gif"):
+            tree.insert(index + 1, image)
+            return
+    tree.insert(0, image)
+
+
+def _apply_image_edits(archive, part, root, edits, media_names):
+    tree = root.find("p:cSld/p:spTree", NS)
+    relationships_path = posixpath.join(posixpath.dirname(part), "_rels", posixpath.basename(part) + ".rels")
+    relationships_raw = read_part(archive, relationships_path) if relationships_path in archive.namelist() else None
+    relationships = _parse(relationships_raw) if relationships_raw else ET.Element(f"{{{PKG}}}Relationships")
+    found = _elements(root)
+    used = {item.get("Id") for item in relationships}
+    for edit in edits:
+        if not IMAGE_FIELDS & set(edit):
+            _apply_edit(edit, found)
+            continue
+        shape_id = edit["id"]
+        old = next((entry for entry in found if entry[0]["id"] == shape_id), None)
+        if edit.get("addImage"):
+            if any(node.get("id") == shape_id for node in root.iter(_p("cNvPr"))):
+                raise ValueError("studio-edit-unsupported")
+            image = _image_element(shape_id, edit)
+        else:
+            if not old or not old[0].get("image"):
+                raise ValueError("studio-edit-unsupported")
+            image = old[3]
+            if edit.get("removeImage"):
+                if _timing_targets(root, shape_id):
+                    raise ValueError("studio-edit-unsupported")
+                tree.remove(image)
+                continue
+            _apply_edit(edit, found)
+        filename = media_names[edit["mediaId"]]
+        previous_blip = image.find("p:blipFill/a:blip", NS)
+        previous_rid = previous_blip.get(f"{{{R}}}embed") if previous_blip is not None else None
+        was_gif = any(node.get("Id") == previous_rid and node.get("Target", "").lower().endswith(".gif") for node in relationships)
+        rid = "rIdStudio" + sha256(f"{shape_id}:{filename}".encode()).hexdigest()
+        if rid in used:
+            raise ValueError("studio-edit-unsupported")
+        used.add(rid)
+        ET.SubElement(relationships, f"{{{PKG}}}Relationship", {
+            "Id": rid, "Type": R + "/image", "Target": posixpath.relpath(filename, posixpath.dirname(part)),
+        })
+        fill = image.find("p:blipFill", NS)
+        fill.clear()
+        ET.SubElement(fill, _a("blip"), {f"{{{R}}}embed": rid})
+        ET.SubElement(ET.SubElement(fill, _a("stretch")), _a("fillRect"))
+        if edit.get("addImage") or filename.endswith(".gif") or was_gif:
+            if image in list(tree):
+                tree.remove(image)
+            _place_gif_safe(tree, image, filename.endswith(".gif"), relationships)
+    return relationships_path, serialize_part(relationships, relationships_raw) if relationships_raw else ET.tostring(relationships, encoding="utf-8", xml_declaration=True)
+
+
+def apply_studio_edits(source, target, edits, media=None):
     """Write ``target`` = ``source`` with validated ``edits`` applied; ``source`` is untouched."""
     edits = parse_studio_edits(edits)
     if edits is None:
         raise ValueError("invalid-studio-edits")
     validate_office(source, "pptx")
+    media = media or {}
+    if set(media) != {edit["mediaId"] for edit in edits if "mediaId" in edit}:
+        raise ValueError("invalid-studio-edits")
     try:
         with zipfile.ZipFile(source) as archive:
             parts = slide_parts(archive)
@@ -447,17 +566,38 @@ def apply_studio_edits(source, target, edits):
             names = {item.filename for item in archive.infolist()}
             if not set(by_part) <= names:
                 raise ValueError("invalid-office-file")
+            media_names = {key: f"ppt/media/classroomStudio{sha256(key.encode()).hexdigest()}{path.suffix}" for key, path in media.items()}
+            if names.intersection(media_names.values()):
+                raise ValueError("studio-edit-unsupported")
+            replacements = {}
+            if media:
+                original_types = read_part(archive, "[Content_Types].xml")
+                types = _parse(original_types)
+                mime = {".png": "image/png", ".jpeg": "image/jpeg", ".gif": "image/gif"}
+                for filename in media_names.values():
+                    ET.SubElement(types, f"{{{CT}}}Override", {"PartName": "/" + filename, "ContentType": mime[posixpath.splitext(filename)[1]]})
+                replacements["[Content_Types].xml"] = serialize_part(types, original_types)
+            for part, part_edits in by_part.items():
+                raw = read_part(archive, part)
+                root = _parse(raw)
+                if any(IMAGE_FIELDS & set(edit) for edit in part_edits):
+                    rel_path, rel_data = _apply_image_edits(archive, part, root, part_edits, media_names)
+                    replacements[rel_path] = rel_data
+                else:
+                    found = _elements(root)
+                    for edit in part_edits:
+                        _apply_edit(edit, found)
+                replacements[part] = serialize_part(root, raw)
             with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as output:
                 for item in archive.infolist():
-                    if item.filename not in by_part:
+                    if item.filename in replacements:
+                        output.writestr(clone_zipinfo(item), replacements.pop(item.filename))
+                    else:
                         copy_member(archive, item, output)
-                        continue
-                    raw = read_part(archive, item.filename)
-                    root = _parse(raw)
-                    found = _elements(root)
-                    for edit in by_part[item.filename]:
-                        _apply_edit(edit, found)
-                    output.writestr(clone_zipinfo(item), serialize_part(root, raw))
+                for name, data in replacements.items():
+                    output.writestr(name, data)
+                for key, path in media.items():
+                    output.write(path, media_names[key])
     except BaseException:
         Path(target).unlink(missing_ok=True)
         raise

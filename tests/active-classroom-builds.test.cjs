@@ -5,7 +5,7 @@ const { normalizeDraft, contentHash, resourceIds } = require("../drive/activeCla
 const { pdfSlides, PPTX_PROCESSOR_VERSION, processingFingerprint, slideResourceId } = require("../drive/activeClassroomProcessingModel");
 const { createBuildPreview } = require("../drive/activeClassroomBuildPreview");
 const { createPublicationFiles } = require("../drive/activeClassroomFiles");
-const { createStudioHandlers } = require("../drive/activeClassroomStudio");
+const { createStudioHandlers, normalizeStudioEdits, prepareStudioImages } = require("../drive/activeClassroomStudio");
 const { createProcessorClient } = require("../drive/activeClassroomProcessorClient");
 const { rasterTargetPath } = require("../drive/activeClassroomProcessingModel");
 const layer = { type: "answer", text: "Respuesta", x: 10, y: 20, width: 40, height: 10, color: "#102954", fontSize: 3 };
@@ -107,6 +107,24 @@ test("una revisión de Nube AES posterior permite abrir la copia de Studio sin h
   await assert.rejects(preview(query), { code: "permission-denied" });
   await assert.rejects(studio.inspect(query), { code: "permission-denied" });
   assert.equal(signatures, 1);
+});
+
+test("Studio exporta imágenes subidas de la misma unidad y no acepta rutas ni mezcla operaciones", async () => {
+  const resource = { folderId: "unit", storagePath: "active-classroom/resources/picture/reveal.gif", mimeType: "image/gif", sizeBytes: 256 };
+  const db = {
+    collection: name => ({ doc: id => { assert.equal(name, "activeClassroomResources"); return id; } }),
+    getAll: async (...ids) => ids.map(id => ({ data: () => ({ ...resource, folderId: id === "outside" ? "another" : resource.folderId }) })),
+  };
+  const patch = { slideIndex: 0, id: "3211111111", addImage: true, x: 10, y: 20, width: 25, height: 25, mediaId: "picture" };
+  const source = { path: "private", mimeType: "image/gif", sizeBytes: 256 };
+  assert.deepEqual(await prepareStudioImages(db, "unit", normalizeStudioEdits([patch]), {}, async (_profile, image) => {
+    assert.equal(image.id, "picture");
+    return source;
+  }), { picture: source });
+  await assert.rejects(prepareStudioImages(db, "unit", [{ ...patch, mediaId: "outside" }], {}, () => assert.fail("No debe leer otra unidad")), { code: "invalid-argument" });
+  for (const edit of [{ ...patch, mediaId: "../image" }, { ...patch, removeImage: true }, { ...patch, text: "inválido" }]) {
+    assert.throws(() => normalizeStudioEdits([edit]), { code: "invalid-argument" });
+  }
 });
 
 for (const failed of [false, true]) test(`cliente privado firma estados exactos y limpia fallo parcial: ${failed}`, async () => {

@@ -84,8 +84,8 @@ export async function inspectStudioSlide(unitId, resourceId, slideIndex) {
   return (await inspectStudio({ unitId, resourceId, slideIndex })).data;
 }
 
-export async function previewStudioSlide(unitId, resourceId, slideIndex, processingRevision, edits) {
-  return (await previewStudio({ unitId, resourceId, slideIndex, processingRevision, edits })).data;
+export async function previewStudioSlide(unitId, resourceId, slideIndex, processingRevision, edits, hideId) {
+  return (await previewStudio({ unitId, resourceId, slideIndex, processingRevision, edits, ...(hideId ? { hideId } : {}) })).data;
 }
 
 export async function restoreStudioVersion(unitId, sourceVersion, expectedVersion, expectedRevision) {

@@ -479,6 +479,38 @@ if __name__ == "__main__":
 
 
 class StudioRasterTests(unittest.TestCase):
+    def test_insertar_reemplazar_y_quitar_imagen_preserva_gif_animado(self):
+        from builds import analyze_pptx_gifs, render_pptx, analyze_pptx
+        from test_builds import interactive_fixture
+        from test_gifs import make_gif
+
+        with tempfile.TemporaryDirectory() as folder:
+            workspace = Path(folder)
+            original = interactive_fixture(workspace)
+            image = workspace / "media.gif"
+            image.write_bytes(make_gif(width=4, height=4, frames=3))
+            id = "3211111111"
+            target = workspace / "added.pptx"
+            edit = {"slideIndex": 1, "id": id, "addImage": True, "mediaId": "gif",
+                    "x": 1800000, "y": 4100000, "width": 900000, "height": 900000}
+            apply_studio_edits(original, target, [edit], {"gif": image})
+            [gif] = analyze_pptx_gifs(target)["images"]
+            self.assertEqual((gif["shapeId"], gif["frameCount"], gif["sha256"]), (id, 3, hashlib.sha256(image.read_bytes()).hexdigest()))
+            replacement = workspace / "media-replacement.gif"
+            replacement.write_bytes(make_gif(width=4, height=4, frames=2))
+            replaced = workspace / "replaced.pptx"
+            apply_studio_edits(target, replaced, [{"slideIndex": 1, "id": id, "mediaId": "replacement"}], {"replacement": replacement})
+            [gif] = analyze_pptx_gifs(replaced)["images"]
+            self.assertEqual((gif["shapeId"], gif["frameCount"]), (id, 2))
+            page = workspace / "page"
+            page.mkdir()
+            [frame] = render_pptx(replaced, page, analyze_pptx(replaced), raster_indices=[3])
+            self.assertTrue(frame["path"].read_bytes().startswith(b"\x89PNG"))
+            removed = workspace / "removed.pptx"
+            apply_studio_edits(replaced, removed, [{"slideIndex": 1, "id": id, "removeImage": True}])
+            self.assertFalse(analyze_pptx_gifs(removed)["images"])
+            self.assertTrue(analyze_pptx_gifs(target)["images"])
+
     def test_vista_previa_aplica_posicion_y_ancho_a_la_imagen_sin_escritura(self):
         from test_builds import interactive_fixture
 
@@ -497,6 +529,9 @@ class StudioRasterTests(unittest.TestCase):
                 self.assertEqual((base.status_code, edited.status_code), (200, 200))
                 self.assertTrue(base64.b64decode(edited.json["png"]).startswith(b"\x89PNG\r\n\x1a\n"))
                 self.assertNotEqual(base.json["png"], edited.json["png"])
+                backdrop = client.post("/studio/preview", json={**options, "hideId": title["id"]})
+                self.assertEqual(backdrop.status_code, 200)
+                self.assertNotEqual(base.json["png"], backdrop.json["png"])
                 self.assertFalse(validate.call_args.kwargs["require_upload"])
             self.assertEqual(hashlib.sha256(original.read_bytes()).hexdigest(), original_hash)
 

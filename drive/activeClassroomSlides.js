@@ -41,7 +41,7 @@ function createGoogleSlidesProcessor({ bucket, resolveFile, getSlides, download 
     if (resource.source !== "drive" || file.mimeType !== "application/vnd.google-apps.presentation" || (!file.version && !file.modifiedTime)) throw new HttpsError("failed-precondition", "Referencia Google Slides inválida.");
     return { provider: "drive", fileId: file.id, name: file.name, mimeType: file.mimeType, version: String(file.version || ""), modifiedTime: file.modifiedTime || "" };
   }
-  async function render({ profile, resource, revision, studioEdits, previous, editedSlides, onStage = async () => {} }) {
+  async function render({ profile, resource, revision, studioEdits, studioMedia, previous, editedSlides, onStage = async () => {} }) {
     await onStage("planning");
     await onStage("original-check");
     await original(profile, resource); // Existing Nube AES ACL, no new auth system.
@@ -67,7 +67,7 @@ function createGoogleSlidesProcessor({ bucket, resolveFile, getSlides, download 
       if (rasterize) {
         let result;
         await onStage("export-download");
-        try { result = await rasterize({ profile, resource, revision, studioEdits, previous, editedSlides, onStage }); }
+        try { result = await rasterize({ profile, resource, revision, studioEdits, studioMedia, previous, editedSlides, onStage }); }
         catch (error) {
           // Only an unsupported export, an export measured above the processor cap or a typed raster-state
           // preflight budget may use static thumbnails. 401/403/404, outages, transfer/conversion/integrity errors must fail, never

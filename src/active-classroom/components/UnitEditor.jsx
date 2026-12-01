@@ -520,6 +520,12 @@ export function UnitEditorForm({ unit, folders, resources, initial, onBack, onIm
       initialResourceId={studioResourceId}
       onImport={() => setImportMode("studio")}
       onUpload={file => run(() => uploadStudioFile(file))}
+      onUploadImage={canOrder && canClassroom(profile, "uploadMaterial") ? async file => {
+        const [image] = await onUpload([file]);
+        if (!image) throw new Error("No se pudo subir la imagen.");
+        setResourceOverrides(current => ({ ...current, [image.id]: image }));
+        return image;
+      } : undefined}
       onConvert={(resource, studioRevision) => run(() => processResource(resource, studioRevision))}
       onRefreshSource={canImportMaterial && canClassroom(profile, "processMaterial") ? resource => run(() => updateResources([resource.id])) : undefined}
       onMakeMain={resource => run(() => setStudioMain(resource))}
