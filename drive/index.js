@@ -1447,6 +1447,7 @@ const classroomUnits = createUnitHandlers({
   timestamp: () => admin.firestore.FieldValue.serverTimestamp(),
 });
 exports.saveActiveClassroomUnit = onCall(classroomUnits.save);
+exports.deleteActiveClassroomUnit = onCall(classroomUnits.remove);
 exports.manageActiveClassroomLevel = onCall(require("./activeClassroomLevels").createLevelHandler({ db: admin.firestore(), bucket: admin.storage().bucket(), getProfile: getClassroomProfile, timestamp: () => admin.firestore.FieldValue.serverTimestamp() }));
 exports.restoreActiveClassroomPublication = onCall({ timeoutSeconds: 540 }, classroomUnits.restore);
 exports.validateActiveClassroomPublication = onCall({ timeoutSeconds: 540 }, classroomUnits.validatePublication);
