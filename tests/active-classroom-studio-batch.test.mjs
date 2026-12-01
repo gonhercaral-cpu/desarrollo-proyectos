@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { planCanvasFit } from "../src/active-classroom/utils/studioBatch.js";
-import { dragStudioBox, studioSlideEdits } from "../src/active-classroom/utils/studioCanvas.js";
+import { dragStudioBox, studioBounds, studioDragVisual, studioSlideEdits } from "../src/active-classroom/utils/studioCanvas.js";
 
 test("Studio propone ajustes en varias diapositivas conservando el texto y las correcciones previas", () => {
   const layouts = [
@@ -33,4 +33,20 @@ test("la vista previa compara cambios de una sola diapositiva sin depender del o
   const same = [{ id: "1", x: 7, slideIndex: 1 }, { x: 6, id: "2", slideIndex: 1 }];
   assert.equal(JSON.stringify(studioSlideEdits(edits, 1)), JSON.stringify(studioSlideEdits(same, 1)));
   assert.deepEqual(studioSlideEdits(edits, 2), []);
+});
+
+test("el recorte arrastra los píxeles de la imagen anterior y el destino usa la posición nueva", () => {
+  const canvas = { width: 1000, height: 500 };
+  const original = { x: 100, y: 100, width: 250, height: 50 };
+  const visual = studioDragVisual({ url: "slide.png" }, original, { x: 200 }, canvas);
+  assert.deepEqual(visual, { url: "slide.png", crop: { left: "-80%", top: "-200%", width: "400%", height: "1000%" } });
+  assert.deepEqual(studioBounds({ ...original, x: 400 }, canvas), { left: "40%", top: "20%", width: "25%", height: "10%" });
+  assert.equal(studioDragVisual({ url: "slide.png" }, undefined, undefined, canvas), null);
+});
+
+test("una imagen GIF visible usa su propia animación en lugar del recorte estático", () => {
+  const canvas = { width: 1000, height: 500 };
+  const box = { x: 200, y: 50, width: 400, height: 100 };
+  const image = { url: "original.gif", x: 0.2, y: 0.1, width: 0.4, height: 0.2 };
+  assert.deepEqual(studioDragVisual({ url: "slide.png", animation: { images: [image] } }, box, undefined, canvas), { url: "original.gif" });
 });

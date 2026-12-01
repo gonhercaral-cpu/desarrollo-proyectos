@@ -97,6 +97,14 @@ class InspectTests(StudioCase):
         self.assertEqual((item["text"], item["editable"]), ("Uno dos", False))
         self.assertNotIn("fontSize", item)
 
+    def test_vista_en_vivo_expone_fuente_heredada_y_texto_sin_cambiar_permisos_de_edicion(self):
+        deck = self.deck(box(2, ['<a:pPr><a:defRPr sz="2400"/></a:pPr>' + run("Dos ") + run("fragmentos")]))
+        item = self.elements(deck)["2"]
+        self.assertEqual(item["text"], "Dos fragmentos")
+        self.assertFalse(item["editable"])
+        self.assertNotIn("fontSize", item)
+        self.assertEqual(item["liveTextStyle"]["fontSize"], 2400)
+
     def test_quita_saltos_internos_conservando_estilos_de_los_fragmentos(self):
         original = self.deck(box(2, [run("Uno", bold=True) + "<a:br/>" + run("dos")]))
         target = self.root / "unido.pptx"

@@ -144,7 +144,19 @@
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
-.ac-studio-live-text.is-hint { outline: 1px solid #1657ec; }
+.ac-studio-live-object {
+  position: absolute;
+  pointer-events: none;
+  overflow: hidden;
+}
+.ac-studio-live-object > img {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  object-fit: fill;
+}
 .ac-studio-media { display: grid; gap: 6px; margin: 8px 0; min-width: 0; }
 .ac-studio-media input { width: 100%; min-width: 0; }
 .ac-studio-box {

@@ -140,11 +140,13 @@ def _xfrm(shape):
     return off, ext, values
 
 
-def _text_info(shape):
+def _text_info(shape, geometry_only=False):
     """Return (text, editable run or None, explicit font size or None), or None if not a flat text box."""
     properties = shape.find("p:nvSpPr/p:cNvSpPr", NS)
     body = shape.find("p:txBody", NS)
-    if properties is None or properties.get("txBox") not in {"1", "true"} or body is None or shape.find("p:nvSpPr/p:nvPr/p:ph", NS) is not None:
+    if properties is None or body is None or shape.find("p:nvSpPr/p:nvPr/p:ph", NS) is not None:
+        return None
+    if not geometry_only and properties.get("txBox") not in {"1", "true"}:
         return None
     if any(child.tag not in TEXT_BODY_CHILDREN for child in body):
         return None
@@ -165,7 +167,7 @@ def _text_info(shape):
                 pieces.append("\n")
         paragraphs.append("".join(pieces))
     text = "\n".join(paragraphs)
-    run = runs[0] if len(runs) == 1 and len(paragraphs) == 1 and not breaks else None
+    run = runs[0] if not geometry_only and len(runs) == 1 and len(paragraphs) == 1 and not breaks else None
     size = None
     if run is not None:
         properties = run.find("a:rPr", NS)
@@ -287,7 +289,7 @@ def _elements(root):
                     continue
                 if shape.find("p:txBody/a:p/a:fld", NS) is not None:
                     continue
-                text = ("", None, None)
+                text = _text_info(shape, geometry_only=True) or ("", None, None)
         elif shape.tag == _p("pic"):
             cnv, text = shape.find("p:nvPicPr/p:cNvPr", NS), ("", None, None)
             blip = shape.find("p:blipFill/a:blip", NS)
@@ -332,6 +334,23 @@ def _joinable_paragraph(shape):
     return paragraph
 
 
+def _live_text_style(shape):
+    paragraph = shape.find("p:txBody/a:p", NS)
+    if paragraph is None:
+        return {}
+    run = paragraph.find("a:r", NS)
+    if run is None:
+        return {}
+    style = {**_style_props(shape, run), **_explicit_font(shape, run)}
+    for path in ("a:r/a:rPr", "a:pPr/a:defRPr", "a:endParaRPr"):
+        props = paragraph.find(path, NS)
+        size = _integer(props.get("sz")) if props is not None else None
+        if size is not None and MIN_FONT_SIZE <= size <= MAX_FONT_SIZE:
+            style["fontSize"] = size
+            break
+    return style
+
+
 def inspect_slide(source, slide_index):
     """Return {width, height, elements} (EMU) for the 0-based ``slide_index``."""
     if not _is_int(slide_index) or slide_index < 0:
@@ -354,6 +373,8 @@ def inspect_slide(source, slide_index):
             run = None
             for key in ("fontSize", *STYLE_FIELDS):
                 item.pop(key, None)
+        elif item["text"] and not item.get("fontSize"):
+            item["liveTextStyle"] = _live_text_style(shape)
         remaining_text -= len(item["text"])
         response.append({**item, **_explicit_font(shape, run)})
     return {"width": width, "height": height, "elements": response, "truncated": len(elements) > MAX_VISIBLE_ELEMENTS}
