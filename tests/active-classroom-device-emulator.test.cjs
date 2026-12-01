@@ -129,3 +129,30 @@ test("Firestore: listado privado, renombrado, telemetría y rechazo usan registr
   await handlers.reject({ data: { deviceId: rejected.deviceId } });
   assert.equal((await handlers.session({ ...request, data: rejected })).status, "revoked");
 });
+
+test("Firestore: asignar y quitar ubicación conserva la autorización del equipo", async () => {
+  const deviceId = randomBytes(16).toString("hex");
+  const roomId = randomBytes(8).toString("hex");
+  const device = db.collection("activeClassroomDevices").doc(deviceId);
+  const room = db.collection("technicalLocations").doc(roomId);
+  await Promise.all([
+    device.set({ status: "authorized", displayName: "Equipo existente", generation: 7 }),
+    room.set({ name: "Salón de pruebas", campus: "Sucursal de pruebas", internal: "No se expone en el catálogo" }),
+  ]);
+
+  const { locations } = await handlers.listLocations({});
+  assert.deepEqual(locations.find(location => location.id === roomId), {
+    id: roomId, campus: "Sucursal de pruebas", name: "Salón de pruebas", area: "", type: "",
+  });
+  const getDevice = async () => (await handlers.list({ data: {} })).devices.find(item => item.deviceId === deviceId);
+  assert.equal((await getDevice()).branch, null);
+  await handlers.assignLocation({ data: { deviceId, locationId: roomId } });
+  assert.equal((await getDevice()).room, "Salón de pruebas");
+  await handlers.assignLocation({ data: { deviceId, branch: "Sucursal de pruebas" } });
+  assert.equal((await getDevice()).room, null);
+  await handlers.assignLocation({ data: { deviceId, locationId: null } });
+  assert.equal((await getDevice()).branch, null);
+  const stored = (await device.get()).data();
+  assert.equal(stored.generation, 7);
+  assert.equal(stored.status, "authorized");
+});

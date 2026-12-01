@@ -7,7 +7,8 @@ import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 const fixture = `
 const stamp = { toMillis: () => 1750000000000, toDate: () => new Date(1750000000000) };
-export const folders = [{ id: "level-a", kind: "level", name: "Inicial", active: true, position: 0 }, { id: "kids", kind: "level", name: "KIDS", active: true, position: 1 }, ...Array.from({ length: 30 }, (_, i) => ({ id: "unit-"+i, kind: "unit", name: "Unit "+String(i+1).padStart(2,"0"), parentId: i%2 ? "kids" : "level-a", active: true, updatedAt: stamp }))];
+const levels = ["Nivel 1", "Nivel 2", "Nivel 3", "Nivel 4", "Nivel 5", "KIDS"].map((name, position) => ({ id: "level-"+position, kind: "level", name, active: true, position }));
+export const folders = [...levels, ...Array.from({ length: 30 }, (_, i) => ({ id: "unit-"+i, kind: "unit", name: "Unit "+String(i+1).padStart(2,"0"), parentId: levels[i%5].id, active: true, updatedAt: stamp }))];
 export const documents = folders.filter(item => item.kind === "unit").map((unit,i) => ({ id: unit.id, publishedVersion: i%3 ? 2 : 0, publishedDraftRevision: 1, draftRevision: 2, lastPublishedAt: new Date(1750000000000).toISOString(), draft: { mainPresentationId: "image-"+i, generalResourceIds: [], slides: [], excludedResourceIds: [] } }));
 export const resources = documents.map((unit,i) => ({ id:"image-"+i, folderId:unit.id, name:"Portada "+i, kind:"image", mimeType:"image/png", storagePath:"fixture/"+i, published:false, archived:false }));
 export const users = [{ uid:"admin", name:"Administración", role:"admin", active:true, email:"admin@test.invalid", permissions:Object.fromEntries(["access","editUnits","uploadMaterial","orderMaterial","importDrive","processMaterial","publishVersions","manageLevels","manageDevices","managePermissions"].map(key=>[key,true])) }, { uid:"editor", name:"Organizadora", role:"collaborator", active:true, email:"editor@test.invalid", permissions:{ access:true, editUnits:true, uploadMaterial:true, orderMaterial:true, importDrive:true, processMaterial:true } }];
@@ -19,7 +20,22 @@ functions: `import { users } from "fixture-data"; let tracks=Array.from({length:
  firebase: 'export const db={};export const functions={};export const storage={};',
  library: `import { folders, resources, image } from "fixture-data"; export const subscribeActiveClassroomFolders=next=>{queueMicrotask(()=>next(folders));return()=>{};}; export const subscribeActiveClassroomResources=next=>{queueMicrotask(()=>next(resources));return()=>{};}; export const ensureActiveClassroomStructure=async()=>false; export const getActiveClassroomResourceUrl=async()=>image; ${["createActiveClassroomUnit","deleteActiveClassroomResource","deleteActiveClassroomUnit","renameActiveClassroomUnit","setActiveClassroomResourcePublished","uploadActiveClassroomResources","importActiveClassroomDriveResources","manageActiveClassroomLevel","setActiveClassroomLevelCover","listClassroomDriveFiles"].map(name=>`export const ${name}=async()=>({});`).join("\n")}`,
  editor: `import { image } from "fixture-data"; export const getBuildPreview=async()=>({url:image,mimeType:"image/png"}); export const loadUnitPublications=async()=>[]; ${["loadUnitEditor","loadUnitResources","saveUnitDraft","publishUnit","validateUnitPublication","checkUnitDriveChanges","refreshUnitDriveResource","processUnitDocument","getStudioDraft","inspectStudioSlide","previewStudioSlide","saveStudioEdits","reviewStudioDraft","restoreStudioVersion","cancelStudioPublication","loadStudioReviewers","restrictStudioTestUnit"].map(name=>`export const ${name}=async()=>({});`).join("\n")} export const subscribeUnitPublication=()=>()=>{}; export const subscribeUnitProcessing=()=>()=>{};`,
- devices: 'export const deviceService={ list:async()=>({devices:[{deviceId:"a".repeat(32),displayName:"Aula 1",deviceName:"classroom-host",status:"authorized",appVersion:"1.0.11",lastSeenAt:Date.now(),lastSyncAt:Date.now()}],nextCursor:null})};',
+ devices: `const locations = [{ id:"l1", campus:"Plaza Aranjuez", name:"Salón 5" }, { id:"l2", campus:"Plaza Bugambilias", name:"Salón 2" }];
+const devices = [
+  { deviceId:"a".repeat(32), displayName:"Aula 1", deviceName:"classroom-host", status:"authorized", appVersion:"1.0.11", lastSeenAt:Date.now(), lastSyncAt:Date.now(), branch:locations[0].campus, room:locations[0].name, locationId:"l1" },
+  { deviceId:"b".repeat(32), displayName:"Aula 2", deviceName:"offline-host", status:"authorized", appVersion:"1.0.10", lastSeenAt:Date.now()-86400000 },
+  { deviceId:"c".repeat(32), displayName:"Aula 3", deviceName:"pending-host", status:"pending" },
+];
+export const deviceService = {
+  list:async()=>({ devices, nextCursor:null }),
+  locations:async()=>({ locations }),
+  assignLocation:async({ deviceId, locationId, branch })=> {
+    const location = locations.find(item=>item.id===locationId);
+    const fields = { branch:location?.campus || branch || null, room:location?.name || null, locationId:location?.id || null };
+    Object.assign(devices.find(item=>item.deviceId===deviceId),fields);
+    return { deviceId, ...fields };
+  },
+};`,
 };
 const bundle = await build({ configFile:false, logLevel:"error", define: { "process.env.NODE_ENV": JSON.stringify("production") }, plugins:[react(), { name:"console-fixtures", enforce:"pre", resolveId(source) { if(source==="fixture-data") return "\0fixture-data"; if(source==="firebase/firestore")return "\0fixture-firestore"; if(source==="firebase/functions")return "\0fixture-functions"; return null; }, load(id) { if(id==="\0fixture-data")return fixture; if(id.startsWith("\0fixture-"))return modules[id.slice(9)]; const path=id.replaceAll("\\","/"); if(/services\/driveService\.js$/.test(path))return "export const getCloudFileContent=async()=>new Blob();"; if(/services\/firebase\.js$/.test(path))return modules.firebase; if(/activeClassroomService\.js$/.test(path))return modules.library; if(/unitEditorService\.js$/.test(path))return modules.editor; if(/deviceService\.js$/.test(path))return modules.devices; } }], build:{write:false,minify:false,lib:{entry:fileURLToPath(new URL("./active-classroom-console-webkit-browser.jsx",import.meta.url)),name:"ConsoleAcceptance",formats:["iife"]}} });
 const output=(Array.isArray(bundle)?bundle[0]:bundle).output; const css=output.filter(item=>item.type==="asset"&&item.fileName.endsWith(".css")).map(item=>item.source).join("\n"); const javascript=output.find(item=>item.type==="chunk").code;

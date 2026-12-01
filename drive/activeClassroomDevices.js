@@ -166,6 +166,7 @@ function createDeviceHandlers({ db, auth, assertAdmin, now = Date.now }) {
         lastSeenAt: device.lastSeenAt || null, lastSyncAt: device.lastSyncAt || null,
         lastSyncUnitId: device.lastSyncUnitId || null, lastSyncVersion: device.lastSyncVersion || null,
         appVersion: device.appVersion || null,
+        branch: device.branch || null, room: device.room || null, locationId: device.locationId || null,
       };
     });
     return { devices: result, nextCursor: snapshot.docs.length > 100 ? page.at(-1).id : null };
@@ -183,6 +184,40 @@ function createDeviceHandlers({ db, auth, assertAdmin, now = Date.now }) {
       transaction.update(ref, { displayName: visible, renamedAt: now(), renamedBy: profile.uid });
     });
     return { deviceId, displayName: visible };
+  }
+  // Reuses the institutional technicalLocations catalog; classroom admins cannot read it through rules.
+  async function listLocations(request) {
+    await administrator(request);
+    const snapshot = await db.collection("technicalLocations").orderBy("name").limit(500).get();
+    const locations = snapshot.docs.map((document) => ({ id: document.id, ...document.data() }))
+      .filter((location) => typeof location.campus === "string" && location.campus.trim() && typeof location.name === "string" && location.name.trim())
+      .map((location) => ({ id: location.id, campus: location.campus.trim(), name: location.name.trim(), area: location.area || "", type: location.type || "" }));
+    return { locations };
+  }
+  // Explicit assignment only: never inferred from names. Empty payload returns the device to "Sin asignar".
+  async function assignLocation(request) {
+    const profile = await administrator(request);
+    const { deviceId, locationId } = request.data || {};
+    if (!/^[a-f0-9]{32}$/.test(deviceId || "")) throw new HttpsError("invalid-argument", "Equipo inválido.");
+    if (locationId !== undefined && locationId !== null && (typeof locationId !== "string" || !/^[A-Za-z0-9_-]{1,200}$/.test(locationId))) throw new HttpsError("invalid-argument", "Ubicación inválida.");
+    const branchOnly = typeof request.data?.branch === "string" ? request.data.branch.trim() : "";
+    let assignment = { branch: null, room: null, locationId: null };
+    if (locationId) {
+      const location = (await db.collection("technicalLocations").doc(locationId).get()).data();
+      if (!location || !String(location.campus || "").trim() || !String(location.name || "").trim()) throw new HttpsError("not-found", "Ubicación no encontrada en el catálogo institucional.");
+      assignment = { branch: String(location.campus).trim(), room: String(location.name).trim(), locationId };
+    } else if (branchOnly) {
+      const known = await db.collection("technicalLocations").where("campus", "==", branchOnly).get();
+      if (!known.docs.length) throw new HttpsError("not-found", "Sucursal no encontrada en el catálogo institucional.");
+      assignment = { branch: branchOnly, room: null, locationId: null };
+    }
+    await db.runTransaction(async (transaction) => {
+      const ref = devices.doc(deviceId);
+      const device = (await transaction.get(ref)).data();
+      if (!device || device.status === "deleted") throw new HttpsError("not-found", "Equipo no encontrado.");
+      transaction.update(ref, { ...assignment, locationAssignedAt: now(), locationAssignedBy: profile.uid });
+    });
+    return { deviceId, ...assignment };
   }
   async function reportSync(request) {
     await authorizeDevice(request.auth);
@@ -210,6 +245,6 @@ function createDeviceHandlers({ db, auth, assertAdmin, now = Date.now }) {
     if (!device.lastSeenAt || now() - device.lastSeenAt >= 60000) await devices.doc(claims.deviceId).update({ lastSeenAt: now() });
     return { uid: decoded.uid, active: true, activeClassroomDevice: true, deviceId: claims.deviceId, ...names(device) };
   }
-  return { session, approve, revoke, reject, reauthorize, unlink, remove, detach, list, rename, reportSync, authorizeDevice };
+  return { session, approve, revoke, reject, reauthorize, unlink, remove, detach, list, rename, listLocations, assignLocation, reportSync, authorizeDevice };
 }
 module.exports = { createDeviceHandlers, isDevice, DEVICE_PREFIX };
