@@ -521,6 +521,7 @@ export function UnitEditorForm({ unit, folders, resources, initial, onBack, onIm
       onImport={() => setImportMode("studio")}
       onUpload={file => run(() => uploadStudioFile(file))}
       onConvert={(resource, studioRevision) => run(() => processResource(resource, studioRevision))}
+      onRefreshSource={canImportMaterial && canClassroom(profile, "processMaterial") ? resource => run(() => updateResources([resource.id])) : undefined}
       onMakeMain={resource => run(() => setStudioMain(resource))}
       unitSlides={draft.slides}
       onEditInteraction={(id, interaction) => edit(current => ({ ...current, slides: current.slides.map(slide => slide.slideId === id ? { ...slide, ...interaction } : slide) }))}

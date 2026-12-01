@@ -1419,12 +1419,14 @@ const classroomSlides = createGoogleSlidesProcessor({ bucket: admin.storage().bu
 const classroomProcessing = createDocumentProcessing({
   db: admin.firestore(), bucket: admin.storage().bucket(), getProfile: getClassroomProfile,
   prepareResource: classroomFiles.prepareResource,
+  previewSource: classroomFiles.previewSource,
   googleSlides: classroomSlides,
   timestamp: () => admin.firestore.FieldValue.serverTimestamp(),
   convert: classroomConvert,
 });
 const classroomStudio = createStudioHandlers({
   db: admin.firestore(), getProfile: getClassroomProfile, prepareResource: classroomFiles.prepareResource,
+  previewSource: classroomFiles.previewSource, readDriveSnapshot: classroomFiles.readDriveSnapshot, verifyDownload: classroomFiles.verifyDownload,
   inspect: classroomConvert.inspect, timestamp: () => admin.firestore.FieldValue.serverTimestamp(),
 });
 exports.getActiveClassroomStudioDraft = onCall(classroomStudio.get);

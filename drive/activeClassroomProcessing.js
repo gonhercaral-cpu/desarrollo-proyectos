@@ -60,7 +60,7 @@ function editedSlideIndices(review, previous) {
   return [...new Set([...before.keys(), ...after.keys()].filter(id => before.get(id) !== after.get(id)).map(id => Number(id.split(":")[0])))].sort((left, right) => left - right);
 }
 
-function createDocumentProcessing({ db, bucket, getProfile, prepareResource, convert, googleSlides, timestamp, clock = Date.now }) {
+function createDocumentProcessing({ db, bucket, getProfile, prepareResource, previewSource, convert, googleSlides, timestamp, clock = Date.now }) {
   const units = db.collection("activeClassroomUnits");
   const resources = db.collection("activeClassroomResources");
   const jobs = db.collection("activeClassroomProcessingJobs");
@@ -303,15 +303,12 @@ function createDocumentProcessing({ db, bucket, getProfile, prepareResource, con
     return processing.download;
   }
   async function preparePreviewSource(profile, resource) {
-    requireReady(resource);
-    if (isGoogleSlides(resource)) {
-      await googleSlides.original(profile, resource);
-      return;
-    }
+    if (resource.source === "drive") return previewSource(profile, resource);
     const original = await prepareResource(profile, resource);
     if (resource.processing.original.path !== original.path || resource.processing.original.generation !== original.generation || resource.processing.original.checksums.sha256 !== original.checksums.sha256) {
       fail("El original cambió. Procesa nuevamente el borrador.");
     }
+    return false;
   }
 
   return { process, prepareDelivery, preparePreviewSource, verifyDerivative };

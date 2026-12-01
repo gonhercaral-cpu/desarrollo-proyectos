@@ -21,11 +21,12 @@ function createBuildPreview({ db, bucket, getProfile, prepareResource, preparePr
         throw new HttpsError("unavailable", "Google Slides no pudo generar la vista previa original.");
       }
     }
-    // Includes Drive ACL/original version checks and immutable generation checks.
+    // Check current Drive access before signing an immutable conversion.
     let download;
     let animation;
+    let sourceChanged = false;
     if (isRasterSlides(resource)) {
-      if (preparePreviewSource) await preparePreviewSource(profile, resource);
+      if (preparePreviewSource) sourceChanged = await preparePreviewSource(profile, resource);
       else await prepareResource(profile, resource);
       const page = resource.processing.pages.find(item => item.pageObjectId === pageObjectId);
       if (baseline) {
@@ -52,7 +53,7 @@ function createBuildPreview({ db, bucket, getProfile, prepareResource, preparePr
         animated = { background: await sign(animation.background.download), images: await Promise.all(animation.images.map(async image => ({ ...await sign(image.download), x: image.x, y: image.y, width: image.width, height: image.height }))) };
       } catch { /* Preview keeps the complete static slide if optional assets cannot be signed. */ }
     }
-    return { url, mimeType: download.mimeType, sizeBytes: download.sizeBytes, sha256: download.checksums.sha256, ...(animated ? { animation: animated } : {}) };
+    return { url, mimeType: download.mimeType, sizeBytes: download.sizeBytes, sha256: download.checksums.sha256, ...(sourceChanged ? { sourceChanged: true } : {}), ...(animated ? { animation: animated } : {}) };
   };
 }
 module.exports = { createBuildPreview };

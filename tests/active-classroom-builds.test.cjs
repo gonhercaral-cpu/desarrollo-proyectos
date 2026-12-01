@@ -4,6 +4,8 @@ const { normalizeInteraction, interactionResourceIds } = require("../drive/activ
 const { normalizeDraft, contentHash, resourceIds } = require("../drive/activeClassroomUnit");
 const { pdfSlides, PPTX_PROCESSOR_VERSION, processingFingerprint, slideResourceId } = require("../drive/activeClassroomProcessingModel");
 const { createBuildPreview } = require("../drive/activeClassroomBuildPreview");
+const { createPublicationFiles } = require("../drive/activeClassroomFiles");
+const { createStudioHandlers } = require("../drive/activeClassroomStudio");
 const { createProcessorClient } = require("../drive/activeClassroomProcessorClient");
 const { rasterTargetPath } = require("../drive/activeClassroomProcessingModel");
 const layer = { type: "answer", text: "Respuesta", x: 10, y: 20, width: 40, height: 10, color: "#102954", fontSize: 3 };
@@ -48,6 +50,63 @@ test("preview exige admin y recurso de Unit; nunca acepta paths del cliente", as
   await assert.rejects(preview({ auth: { uid: "admin" }, data: { unitId: "other", resourceId: "asset" } }), { code: "not-found" });
   await assert.rejects(preview({ auth: { uid: "admin" }, data: { unitId: "unit", resourceId: "../../secret" } }), { code: "invalid-argument" });
   assert.equal((await preview({ auth: { uid: "admin" }, data: { unitId: "unit", resourceId: "asset", path: "arbitrary" } })).sha256, "a".repeat(64)); assert.equal(signed, 1);
+});
+
+test("una revisión de Nube AES posterior permite abrir la copia de Studio sin habilitar publicación", async () => {
+  const mimeType = "application/vnd.google-apps.presentation";
+  const editableMime = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+  const resource = { id: "deck", folderId: "unit", source: "drive", mimeType, driveFileId: "file", driveVersion: "1", name: "Original" };
+  const reference = (name, type) => ({
+    path: `active-classroom/publications/files/${name}`, generation: "7", mimeType: type, sizeBytes: 20, checksums: { sha256: "a".repeat(64) },
+  });
+  const download = reference("slide", "image/png");
+  const snapshot = reference("original", editableMime);
+  resource.processing = {
+    state: "ready", processorVersion: "google-slides-builds-png-v2", sourceFingerprint: processingFingerprint(resource),
+    pageCount: 1, download, pages: [{ pageObjectId: "p1", download }],
+  };
+  const snapshotKey = contentHash({ provider: "drive", id: "file", version: "1", modifiedTime: "", md5: "", mimeType, name: "Original", exportMimeType: editableMime });
+  let driveAllowed = true, retainedSnapshot = true, signatures = 0;
+  const bucket = { file(path, options) {
+    const stored = [download, snapshot].find(item => item.path === path);
+    assert.ok(stored);
+    return {
+      async getMetadata() {
+        assert.equal(options.generation, stored.generation);
+        return [{ size: stored.sizeBytes, generation: stored.generation, contentType: stored.mimeType, metadata: { sha256: stored.checksums.sha256 } }];
+      },
+      async getSignedUrl({ queryParams }) { assert.equal(queryParams.generation, download.generation); signatures++; return ["https://storage.googleapis.com/signed"]; },
+    };
+  } };
+  const db = { collection: name => ({ doc: key => ({ async get() {
+    if (name === "activeClassroomFileSnapshots") {
+      assert.equal(key, snapshotKey);
+      return { data: () => retainedSnapshot ? { download: snapshot } : undefined };
+    }
+    assert.equal(name, "activeClassroomResources");
+    return { data: () => resource };
+  } }) }) };
+  const files = createPublicationFiles({ db, bucket, async resolveFile() {
+    if (!driveAllowed) throw Object.assign(new Error("Sin acceso a Nube AES"), { code: "permission-denied" });
+    return { id: "file", name: "Renombrado", mimeType, version: "2" };
+  } });
+  const getProfile = async () => ({ role: "admin", active: true });
+  const preview = createBuildPreview({ db, bucket, getProfile, preparePreviewSource: files.previewSource, verifyDownload: files.verifyDownload });
+  const studio = createStudioHandlers({ db, getProfile, ...files, async inspect(original, index) {
+    assert.equal(original.path, snapshot.path);
+    assert.equal(index, 0);
+    return { elements: [{ id: "1", text: "Texto de la conversión guardada" }] };
+  } });
+  const query = { auth: { uid: "admin" }, data: { unitId: "unit", resourceId: "deck", pageObjectId: "p1", slideIndex: 0 } };
+  assert.equal((await preview(query)).sourceChanged, true);
+  assert.deepEqual(await studio.inspect(query), { elements: [{ id: "1", text: "Texto de la conversión guardada" }], sourceChanged: true });
+  await assert.rejects(files.prepareResource({}, resource), { code: "failed-precondition", message: /versión más reciente/ });
+  retainedSnapshot = false;
+  await assert.rejects(studio.inspect(query), { code: "failed-precondition", message: /solo conserva imágenes/ });
+  driveAllowed = false;
+  await assert.rejects(preview(query), { code: "permission-denied" });
+  await assert.rejects(studio.inspect(query), { code: "permission-denied" });
+  assert.equal(signatures, 1);
 });
 
 for (const failed of [false, true]) test(`cliente privado firma estados exactos y limpia fallo parcial: ${failed}`, async () => {
