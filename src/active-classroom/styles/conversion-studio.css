@@ -135,15 +135,55 @@
 .ac-studio-canvas p { text-align: center; padding: 12px; }
 .ac-studio-canvas > img { width: 100%; height: 100%; object-fit: contain; }
 .ac-studio-overlay { position: absolute; pointer-events: none; }
-.ac-studio-element {
+.ac-studio-box {
   position: absolute;
-  border: 1px dashed #486d9c;
-  background: transparent;
-  touch-action: none;
-  cursor: move;
-  padding: 0;
+  pointer-events: none;
 }
-.ac-studio-element[aria-pressed="true"] { border: 2px solid #1657ec; background: #1464bd1a; }
+button.ac-studio-element,
+button.ac-studio-element:is(:hover, :active, :focus) {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: 1px dashed #486d9c;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  touch-action: none;
+  pointer-events: auto;
+  cursor: move;
+  transform: none;
+}
+button.ac-studio-element[aria-pressed="true"] { border: 2px solid #1657ec; }
+button.ac-studio-element:focus-visible { outline: 2px solid #1657ec; outline-offset: 2px; }
+.ac-studio-box[data-selected="true"] { z-index: 1; }
+button.ac-studio-handle,
+button.ac-studio-handle:is(:hover, :active, :focus) {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: 1px solid #1657ec;
+  border-radius: 2px;
+  background: #fff;
+  box-shadow: none;
+  transform: translate(-50%, -50%);
+  touch-action: none;
+  pointer-events: auto;
+}
+.ac-studio-handle-nw { left: 0; top: 0; cursor: nwse-resize; }
+.ac-studio-handle-n { left: 50%; top: 0; cursor: ns-resize; }
+.ac-studio-handle-ne { left: 100%; top: 0; cursor: nesw-resize; }
+.ac-studio-handle-e { left: 100%; top: 50%; cursor: ew-resize; }
+.ac-studio-handle-se { left: 100%; top: 100%; cursor: nwse-resize; }
+.ac-studio-handle-s { left: 50%; top: 100%; cursor: ns-resize; }
+.ac-studio-handle-sw { left: 0; top: 100%; cursor: nesw-resize; }
+.ac-studio-handle-w { left: 0; top: 50%; cursor: ew-resize; }
 .ac-studio-stage:fullscreen { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; color: white; background: #0d1728; }
 .ac-studio-stage:fullscreen .ac-studio-canvas { max-width: 100%; width: auto; max-height: 100%; justify-self: center; }
 .ac-studio-warning { border-left: 3px solid #da8419; background: #fff7eb; padding: 8px 10px; margin: 6px 0; }

@@ -27,7 +27,7 @@ MAX_FONT_FAMILY_CHARS = 120
 MIN_LINE_SPACING = 50  # percent
 MAX_LINE_SPACING = 300  # percent
 STYLE_FIELDS = {"color", "fontFamily", "alignment", "lineSpacing"}
-EDIT_FIELDS = {"slideIndex", "id", "x", "y", "width", "height", "text", "fontSize"} | STYLE_FIELDS
+EDIT_FIELDS = {"slideIndex", "id", "x", "y", "width", "height", "text", "fontSize", "joinLines"} | STYLE_FIELDS
 CHANGE_FIELDS = EDIT_FIELDS - {"slideIndex", "id"}
 HEX_COLOR = re.compile(r"#[0-9a-fA-F]{6}")
 ALIGNMENTS = {"left": "l", "center": "ctr", "right": "r", "justify": "just"}
@@ -99,6 +99,8 @@ def parse_studio_edits(value):
         if "alignment" in item and (not isinstance(item["alignment"], str) or item["alignment"] not in ALIGNMENTS):
             raise ValueError("invalid-studio-edits")
         if "lineSpacing" in item and (not _is_int(item["lineSpacing"]) or not MIN_LINE_SPACING <= item["lineSpacing"] <= MAX_LINE_SPACING):
+            raise ValueError("invalid-studio-edits")
+        if "joinLines" in item and item["joinLines"] is not True:
             raise ValueError("invalid-studio-edits")
         edits.append(dict(item))
     return edits
@@ -254,7 +256,11 @@ def _elements(root):
         if shape.tag == _p("sp"):
             cnv, text = shape.find("p:nvSpPr/p:cNvPr", NS), _text_info(shape)
             if text is None:
-                continue
+                if shape.find("p:spPr/a:prstGeom", NS) is None or shape.find("p:nvSpPr/p:nvPr/p:ph", NS) is not None or shape.find("p:nvSpPr/p:cNvSpPr", NS) is None:
+                    continue
+                if shape.find("p:txBody/a:p/a:fld", NS) is not None:
+                    continue
+                text = ("", None, None)
         elif shape.tag == _p("pic"):
             cnv, text = shape.find("p:nvPicPr/p:cNvPr", NS), ("", None, None)
             blip = shape.find("p:blipFill/a:blip", NS)
@@ -272,8 +278,22 @@ def _elements(root):
             item["fontSize"] = text[2]
         if text[1] is not None:
             item.update(_style_props(shape, text[1]))
+        if "\n" in text[0] and _joinable_paragraph(shape) is not None:
+            item["canJoinLines"] = True
+        if shape.tag == _p("sp") and not text[0] and text[1] is None:
+            item["shape"] = True
         found.append((item, (off, ext), text[1], shape))
     return found
+
+
+def _joinable_paragraph(shape):
+    paragraphs = shape.findall("p:txBody/a:p", NS)
+    if len(paragraphs) != 1:
+        return None
+    paragraph = paragraphs[0]
+    if paragraph.find("a:br", NS) is None or not all(child.tag in PARAGRAPH_CHILDREN for child in paragraph):
+        return None
+    return paragraph
 
 
 def inspect_slide(source, slide_index):
@@ -369,6 +389,8 @@ def _apply_edit(edit, found):
         raise ValueError("studio-edit-unsupported")
     if "lineSpacing" in edit and not _spacing_state(shape)[0]:
         raise ValueError("studio-edit-unsupported")
+    if "joinLines" in edit and not item.get("canJoinLines"):
+        raise ValueError("studio-edit-unsupported")
     x, y = edit.get("x", item["x"]), edit.get("y", item["y"])
     width, height = edit.get("width", item["width"]), edit.get("height", item["height"])
     off.set("x", str(x))
@@ -392,6 +414,18 @@ def _apply_edit(edit, found):
             _paragraph_properties(shape).insert(0, spacing)
         spacing.clear()
         ET.SubElement(spacing, _a("spcPct"), val=str(edit["lineSpacing"] * 1000))
+    if "joinLines" in edit:
+        paragraph = _joinable_paragraph(shape)
+        for index, child in enumerate(list(paragraph)):
+            if child.tag != _a("br"):
+                continue
+            separator = ET.Element(_a("r"))
+            properties = child.find("a:rPr", NS)
+            if properties is not None:
+                separator.append(properties)
+            ET.SubElement(separator, _a("t"), {"{http://www.w3.org/XML/1998/namespace}space": "preserve"}).text = " "
+            paragraph.remove(child)
+            paragraph.insert(index, separator)
 
 
 def apply_studio_edits(source, target, edits):

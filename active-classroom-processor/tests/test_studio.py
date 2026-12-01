@@ -1,6 +1,7 @@
 """Studio inspection, editing and rasterization on synthetic PPTX files."""
 from pathlib import Path
 import hashlib
+import base64
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -95,6 +96,14 @@ class InspectTests(StudioCase):
         item = self.elements(self.deck())["3"]
         self.assertEqual((item["text"], item["editable"]), ("Uno dos", False))
         self.assertNotIn("fontSize", item)
+
+    def test_quita_saltos_internos_conservando_estilos_de_los_fragmentos(self):
+        original = self.deck(box(2, [run("Uno", bold=True) + "<a:br/>" + run("dos")]))
+        target = self.root / "unido.pptx"
+        self.assertTrue(self.elements(original)["2"]["canJoinLines"])
+        apply_studio_edits(original, target, [{"slideIndex": 0, "id": "2", "joinLines": True}])
+        self.assertEqual(self.elements(target)["2"]["text"], "Uno dos")
+        self.assertEqual(ET.fromstring(self.read(target)).find(f".//{A_NS}rPr").get("b"), "1")
 
     def test_sin_tamano_explicito_no_se_inventa_fontsize(self):
         deck = self.deck(box(2, [run("x")]))
@@ -470,6 +479,27 @@ if __name__ == "__main__":
 
 
 class StudioRasterTests(unittest.TestCase):
+    def test_vista_previa_aplica_posicion_y_ancho_a_la_imagen_sin_escritura(self):
+        from test_builds import interactive_fixture
+
+        with tempfile.TemporaryDirectory() as folder:
+            workspace = Path(folder)
+            original = interactive_fixture(workspace)
+            original_hash = hashlib.sha256(original.read_bytes()).hexdigest()
+            title = next(item for item in inspect_slide(original, 1)["elements"] if item["text"] == "Classroom slide 2")
+            options = {"extension": "pptx", "processorVersion": "pptx-builds-png-v2", "slideIndex": 1}
+            with patch.object(processor, "validate_request", return_value={}) as validate, patch.object(processor, "download_source", return_value=original):
+                client = processor.app.test_client()
+                base = client.post("/studio/preview", json=options)
+                edited = client.post("/studio/preview", json={
+                    **options, "studioEdits": [{"slideIndex": 1, "id": title["id"], "x": title["x"] + 900000, "width": title["width"] - 1700000}],
+                })
+                self.assertEqual((base.status_code, edited.status_code), (200, 200))
+                self.assertTrue(base64.b64decode(edited.json["png"]).startswith(b"\x89PNG\r\n\x1a\n"))
+                self.assertNotEqual(base.json["png"], edited.json["png"])
+                self.assertFalse(validate.call_args.kwargs["require_upload"])
+            self.assertEqual(hashlib.sha256(original.read_bytes()).hexdigest(), original_hash)
+
     def test_real_raster_keeps_other_slides_and_reveal_steps(self):
         from builds import analyze_pptx, render_pptx
         from test_builds import interactive_fixture

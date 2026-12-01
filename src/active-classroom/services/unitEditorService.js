@@ -66,6 +66,7 @@ const loadStudio = httpsCallable(functions, "getActiveClassroomStudioDraft");
 const saveStudio = httpsCallable(functions, "saveActiveClassroomStudioDraft");
 const reviewStudio = httpsCallable(functions, "reviewActiveClassroomStudioDraft");
 const inspectStudio = httpsCallable(functions, "inspectActiveClassroomStudioSlide", { timeout: 120000 });
+const previewStudio = httpsCallable(functions, "previewActiveClassroomStudioSlide", { timeout: 120000 });
 
 export async function getStudioDraft(unitId, resourceId) {
   return (await loadStudio({ unitId, resourceId })).data;
@@ -81,6 +82,10 @@ export async function reviewStudioDraft(unitId, resourceId, expectedRevision, ex
 
 export async function inspectStudioSlide(unitId, resourceId, slideIndex) {
   return (await inspectStudio({ unitId, resourceId, slideIndex })).data;
+}
+
+export async function previewStudioSlide(unitId, resourceId, slideIndex, processingRevision, edits) {
+  return (await previewStudio({ unitId, resourceId, slideIndex, processingRevision, edits })).data;
 }
 
 export async function restoreStudioVersion(unitId, sourceVersion, expectedVersion, expectedRevision) {

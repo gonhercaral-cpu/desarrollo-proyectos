@@ -31,6 +31,8 @@ function normalizeStudioEdits(value) {
         if (typeof entry !== "string" || entry.length > 3000 || /[\u0000-\u001f\u007f-\u009f\ud800-\udfff\ufffe\uffff]/u.test(entry)) invalid("Usa texto de un solo párrafo y hasta 3000 caracteres.");
         totalText += entry.length;
         if (totalText > 24000) invalid("El texto de las correcciones supera el límite del borrador.");
+      } else if (field === "joinLines") {
+        if (entry !== true) invalid("Salto de línea inválido.");
       } else if (Object.hasOwn(formatFields, field)) {
         if (!formatFields[field](entry)) invalid("Formato de texto inválido.");
       } else {
@@ -47,7 +49,7 @@ function studioRef(db, resourceId) {
   return db.collection("activeClassroomStudioDrafts").doc(resourceId);
 }
 
-function createStudioHandlers({ db, getProfile, prepareResource, previewSource, readDriveSnapshot, verifyDownload, inspect, timestamp, clock = Date.now }) {
+function createStudioHandlers({ db, getProfile, prepareResource, previewSource, readDriveSnapshot, verifyDownload, inspect, renderPreview, timestamp, clock = Date.now }) {
   async function authorize(request, action) {
     const uid = request.auth?.uid;
     if (!uid) throw new HttpsError("unauthenticated", "Debes iniciar sesión.");
@@ -71,6 +73,7 @@ function createStudioHandlers({ db, getProfile, prepareResource, previewSource, 
       reviewRevision: saved?.reviewRevision || 0,
       appliedRevision: saved?.sourceFingerprint === fingerprint ? saved.appliedRevision || 0 : 0,
       edits: saved?.sourceFingerprint === fingerprint ? saved.edits : [],
+      appliedEdits: saved?.sourceFingerprint === fingerprint ? saved.appliedEdits || [] : [],
       status: saved?.sourceFingerprint === fingerprint ? saved.status || "pending" : "pending",
       priority: saved?.sourceFingerprint === fingerprint ? saved.priority || "normal" : "normal",
       assigneeUid: saved?.sourceFingerprint === fingerprint ? saved.assigneeUid || "" : "",
@@ -80,6 +83,32 @@ function createStudioHandlers({ db, getProfile, prepareResource, previewSource, 
     };
   }
 
+  async function openSlide(request, expectedProcessingRevision) {
+    const { profile, unitId, resourceRef, resourceId } = await authorize(request, "orderMaterial");
+    const { slideIndex } = request.data;
+    if (!Number.isInteger(slideIndex) || slideIndex < 0 || slideIndex > 199) invalid("Diapositiva inválida.");
+    const resource = { id: resourceId, ...(await resourceRef.get()).data() };
+    verifyResource(resource, unitId);
+    if (!readyProcessing(resource) || !resource.processing.pages?.[slideIndex]) throw new HttpsError("failed-precondition", "Convierte la presentación antes de editar sus elementos.");
+    if (expectedProcessingRevision !== undefined && resource.processing.revision !== expectedProcessingRevision) conflict("La conversión cambió. Recarga el editor.");
+    const google = isGoogleSlides(resource);
+    const sourceChanged = resource.source === "drive" && await previewSource(profile, resource);
+    let original;
+    if (!google && resource.source === "drive") {
+      original = await verifyDownload(resource.processing.original);
+    } else if (google) {
+      original = await readDriveSnapshot(resource, exportPptx);
+      if (!original) {
+        if (sourceChanged) throw new HttpsError("failed-precondition", "Esta conversión solo conserva imágenes. Actualiza desde Nube AES para obtener los elementos editables.");
+        original = await prepareStudioSource(prepareResource, profile, resource);
+      }
+    } else {
+      original = await prepareResource(profile, resource);
+      if (original.generation !== resource.processing.original?.generation) conflict("El archivo original cambió. Actualiza la conversión.");
+    }
+    return { original, slideIndex, sourceChanged };
+  }
+
   return {
     async get(request) {
       const { unitId, resourceRef, draftRef } = await authorize(request, "access");
@@ -87,31 +116,23 @@ function createStudioHandlers({ db, getProfile, prepareResource, previewSource, 
       return visibleDraft(saved.data(), verifyResource(resource.data(), unitId));
     },
     async inspect(request) {
-      const { profile, unitId, resourceRef, resourceId } = await authorize(request, "orderMaterial");
-      const { slideIndex } = request.data;
-      if (!Number.isInteger(slideIndex) || slideIndex < 0 || slideIndex > 199) invalid("Diapositiva inválida.");
-      const resource = { id: resourceId, ...(await resourceRef.get()).data() };
-      verifyResource(resource, unitId);
-      if (!readyProcessing(resource) || !resource.processing.pages?.[slideIndex]) throw new HttpsError("failed-precondition", "Convierte la presentación antes de editar sus elementos.");
-      const google = isGoogleSlides(resource);
-      const sourceChanged = resource.source === "drive" && await previewSource(profile, resource);
-      let original;
-      if (!google && resource.source === "drive") {
-        original = await verifyDownload(resource.processing.original);
-      } else if (google) {
-        original = await readDriveSnapshot(resource, exportPptx);
-        if (!original) {
-          if (sourceChanged) throw new HttpsError("failed-precondition", "Esta conversión solo conserva imágenes. Actualiza desde Nube AES para obtener los elementos editables.");
-          original = await prepareStudioSource(prepareResource, profile, resource);
-        }
-      } else {
-        original = await prepareResource(profile, resource);
-        if (original.generation !== resource.processing.original?.generation) conflict("El archivo original cambió. Actualiza la conversión.");
-      }
+      const { original, slideIndex, sourceChanged } = await openSlide(request);
       try { return { ...await inspect(original, slideIndex), ...(sourceChanged ? { sourceChanged: true } : {}) }; }
       catch (error) {
         if (error instanceof HttpsError) throw error;
         throw new HttpsError("failed-precondition", "El procesador no pudo leer los elementos editables de esta diapositiva.");
+      }
+    },
+    async preview(request) {
+      const { processingRevision, slideIndex } = request.data || {};
+      if (!validId(processingRevision)) invalid("Revisión de la conversión inválida.");
+      const edits = normalizeStudioEdits(request.data.edits);
+      if (edits.some(edit => edit.slideIndex !== slideIndex)) invalid("La vista previa solo admite cambios en la diapositiva abierta.");
+      const { original } = await openSlide(request, processingRevision);
+      try { return await renderPreview(original, slideIndex, edits); }
+      catch (error) {
+        if (error instanceof HttpsError) throw error;
+        throw new HttpsError("failed-precondition", "No se pudo generar la vista previa del cambio.");
       }
     },
     async save(request) {
