@@ -206,14 +206,12 @@ def studio_preview():
             plan = analyze_pptx(source)
             if index >= len(plan["slides"]):
                 raise ValueError("invalid-studio-render-slides")
-            # The base state matches the editing canvas. Keep preceding pages in
-            # the vector pass only when a master or field depends on page order.
-            if selective_raster_safe(source):
-                plan = {"slides": [plan["slides"][index]], "stateCount": len(plan["slides"][index]["steps"]) + 1}
-                first = 0
-            else:
-                first = sum(len(slide["steps"]) + 1 for slide in plan["slides"][:index])
-            [frame] = render_pptx(source, workspace, plan, deadline_seconds=70, raster_indices=[first], scale=960, hide_shape=(index, hide_id) if hide_id else None)
+            # Keep the page number of the base state without rendering other
+            # slides or the selected slide's progressive reveal states.
+            first = sum(len(slide["steps"]) + 1 for slide in plan["slides"][:index])
+            preview_plan = {"slides": [plan["slides"][index]], "stateCount": 1}
+            [frame] = render_pptx(source, workspace, preview_plan, deadline_seconds=45, scale=960,
+                                  hide_shape=(index, hide_id) if hide_id else None, base_only=True, first_slide_offset=first)
             if frame["sizeBytes"] > 3 * 1024 * 1024:
                 raise ValueError("file-too-large")
             return jsonify({"png": base64.b64encode(frame["path"].read_bytes()).decode("ascii")})
