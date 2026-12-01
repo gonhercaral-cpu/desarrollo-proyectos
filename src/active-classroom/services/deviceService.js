@@ -7,6 +7,8 @@ export const deviceService = {
   approve: callable("approveActiveClassroomDevice"),
   reject: callable("rejectActiveClassroomDevice"),
   rename: callable("renameActiveClassroomDevice"),
+  locations: callable("listActiveClassroomLocations"),
+  assignLocation: callable("assignActiveClassroomDeviceLocation"),
   revoke: callable("revokeActiveClassroomDevice"),
   reauthorize: callable("reauthorizeActiveClassroomDevice"),
   unlink: callable("unlinkActiveClassroomDevice"),

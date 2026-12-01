@@ -11,11 +11,36 @@ async function run() {
   for (const section of ["Biblioteca", "Niveles", "Publicaciones", "Equipos", "Ajustes"]) {
     const button = [...document.querySelectorAll(".ac-navigation button")].find(item => item.textContent === section); button.click();
     await new Promise(resolve => setTimeout(resolve, 150));
+    if (section === "Niveles") {
+      await wait(() => document.querySelectorAll(".ac-section-levels .ac-console-unit").length === 6);
+      const cards = [...document.querySelectorAll(".ac-section-levels .ac-console-unit h3")];
+      if (!cards.some(item => item.textContent.includes("KIDS"))) throw new Error("Falta el nivel KIDS");
+    }
+    if (section === "Publicaciones") {
+      const drafts = [...document.querySelectorAll(".ac-console-metrics button")].find(item => item.textContent.includes("Borradores pendientes"));
+      if (!drafts) throw new Error("Falta el filtro de borradores");
+      drafts.click();
+      await wait(() => drafts.getAttribute("aria-pressed") === "true");
+      drafts.click();
+      const versions = [...document.querySelectorAll(".ac-inspector-tabs button")].find(item => item.textContent === "Versiones");
+      versions.click();
+      await wait(() => versions.getAttribute("aria-selected") === "true");
+    }
+    if (section === "Equipos") {
+      await wait(() => document.querySelectorAll(".ac-section-teams tbody tr").length === 3);
+      const branch = [...document.querySelectorAll(".ac-branch-choice")].find(item => item.textContent.includes("Aranjuez"));
+      branch.click();
+      await wait(() => document.querySelectorAll(".ac-section-teams tbody tr").length === 1);
+      if (!document.querySelector(".ac-section-teams tbody").textContent.includes("Aula 1")) throw new Error("Filtro de sucursal incorrecto");
+      const unassigned = [...document.querySelectorAll(".ac-branch-choice")].find(item => item.textContent.includes("Sin asignar"));
+      unassigned.click();
+      await wait(() => document.querySelectorAll(".ac-section-teams tbody tr").length === 2);
+    }
     if (section === "Ajustes") {
       await wait(() => document.querySelectorAll(".ac-ambient-library tbody tr").length === 8);
       const library = document.querySelector(".ac-ambient-library");
       if (!library.textContent.includes("Nube AES") || !library.textContent.includes("Calma 1")) throw new Error("Catálogo global no muestra datos reales de la respuesta");
-      [...library.querySelector("tbody tr").querySelectorAll("button")].find(item => item.textContent === "↓").click();
+      [...library.querySelector("tbody tr").querySelectorAll("button")].find(item => item.getAttribute("aria-label") === "Bajar Calma 1").click();
       await wait(() => library.querySelector("tbody tr strong").textContent === "Calma 2");
       const scroll = library.querySelector(".ac-console-table-scroll"); scroll.scrollLeft = scroll.scrollWidth;
       const last = library.querySelector("tbody tr td:last-child"); if (last.getBoundingClientRect().right > scroll.getBoundingClientRect().right + 1) throw new Error("Acciones de música inaccesibles");

@@ -13,7 +13,7 @@ function database() {
     return { get: async () => ({ docs: [...records.entries()].filter(([key, data]) => key.startsWith(`${path}/`) && key.slice(path.length + 1).indexOf("/") < 0 && data[field] === value).map(([key, data]) => ({ id: key.split("/").at(-1), data: () => structuredClone(data) })) }) };
   }, orderBy: () => {
     let maximum = Infinity; let cursor = "";
-    const query = { limit: (value) => { maximum = value; return query; }, startAfter: (value) => { cursor = value; return query; }, get: async () => ({ docs: path === "activeClassroomDevices" ? [...records.keys()].filter((key) => key.startsWith(`${path}/`) && key.split("/").at(-1) > cursor).sort().slice(0, maximum).map((key) => ({ id: key.split("/").at(-1), data: () => structuredClone(records.get(key)) })) : [{ id: example.unit.unitId, data: () => ({ publishedVersion: example.version }) }] }) };
+    const query = { limit: (value) => { maximum = value; return query; }, startAfter: (value) => { cursor = value; return query; }, get: async () => ({ docs: ["activeClassroomDevices", "technicalLocations"].includes(path) ? [...records.keys()].filter((key) => key.startsWith(`${path}/`) && key.split("/").at(-1) > cursor).sort().slice(0, maximum).map((key) => ({ id: key.split("/").at(-1), data: () => structuredClone(records.get(key)) })) : [{ id: example.unit.unitId, data: () => ({ publishedVersion: example.version }) }] }) };
     return query;
   } });
   return { records, doc, collection, runTransaction: async (operation) => {
@@ -230,4 +230,22 @@ test("paginación avanza aunque toda la página esté eliminada", async () => {
   for (let i = 0; i < 101; i++) f.db.records.set(`activeClassroomDevices/${i.toString(16).padStart(32, "0")}`, { status: "deleted" });
   const first = await f.devices.list(f.adminRequest({})); assert.equal(first.devices.length, 0); assert.ok(first.nextCursor);
   assert.equal((await f.devices.list(f.adminRequest({ cursor: first.nextCursor }))).nextCursor, null);
+});
+test("sucursales: catálogo reutilizado, asignación explícita y retrocompatible", async () => {
+  const f = setup(); await f.activate();
+  f.db.records.set("technicalLocations/l1", { campus: "Querétaro", name: "Laboratorio 1", area: "Planta baja", type: "Salón" });
+  f.db.records.set("technicalLocations/l2", { campus: "", name: "Sin plantel" });
+  assert.deepEqual((await f.devices.listLocations(f.adminRequest({}))).locations.map(item => item.id), ["l1"]);
+  await assert.rejects(f.devices.listLocations({ auth: { uid: "teacher" }, data: {} }), { code: "permission-denied" });
+  const before = (await f.devices.list(f.adminRequest({}))).devices[0]; assert.equal(before.branch, null); assert.equal(before.room, null);
+  await f.devices.assignLocation(f.adminRequest({ deviceId: f.proof.deviceId, locationId: "l1" }));
+  const assigned = (await f.devices.list(f.adminRequest({}))).devices[0]; assert.deepEqual([assigned.branch, assigned.room, assigned.locationId], ["Querétaro", "Laboratorio 1", "l1"]);
+  await assert.rejects(f.devices.assignLocation(f.adminRequest({ deviceId: f.proof.deviceId, locationId: "nope" })), { code: "not-found" });
+  await assert.rejects(f.devices.assignLocation(f.adminRequest({ deviceId: f.proof.deviceId, branch: "Inventada" })), { code: "not-found" });
+  await assert.rejects(f.devices.assignLocation({ auth: { uid: "teacher" }, data: { deviceId: f.proof.deviceId } }), { code: "permission-denied" });
+  await f.devices.assignLocation(f.adminRequest({ deviceId: f.proof.deviceId, branch: "Querétaro" }));
+  assert.equal((await f.devices.list(f.adminRequest({}))).devices[0].room, null);
+  await f.devices.assignLocation(f.adminRequest({ deviceId: f.proof.deviceId }));
+  assert.equal((await f.devices.list(f.adminRequest({}))).devices[0].branch, null);
+  assert.equal((await f.session()).status, "authorized");
 });
