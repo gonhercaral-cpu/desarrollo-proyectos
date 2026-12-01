@@ -180,6 +180,31 @@ function createUnitHandlers({ db, getProfile, resolveFile, prepareResource, veri
     });
   }
 
+  async function remove(request) {
+    const profile = await authorize(request, "editUnits");
+    const unitId = id(request.data?.unitId);
+    const libraryRef = folderRef(unitId);
+    const editorRef = unitRef(unitId);
+    return db.runTransaction(async (transaction) => {
+      const folder = await transaction.get(libraryRef);
+      const stored = (await transaction.get(editorRef)).data();
+      if (!folder.exists && stored?.deletedAt) return { deleted: true };
+      if (folder.data()?.kind !== "unit") fail("Unit no encontrada.", "not-found");
+      if (stored?.publishedVersion > 0) requireClassroom(profile, "publishVersions");
+      if (["pending", "publishing"].includes(stored?.publicationJob?.state)) {
+        fail("Cancela la publicación programada o espera a que termine antes de eliminar la unidad.", "failed-precondition");
+      }
+      // Keep immutable publications and their resources for audit. The tombstone
+      // withdraws the unit from Desktop and frees the active draft's level.
+      transaction.set(editorRef, {
+        deletedAt: timestamp(), deletedByUid: request.auth.uid,
+        deletedDraft: stored?.draft ?? null, draft: null, draftRevision: (stored?.draftRevision || 0) + 1,
+      }, { merge: true });
+      transaction.delete(libraryRef);
+      return { deleted: true };
+    });
+  }
+
   async function preparePublish(request) {
     await authorize(request, "publishVersions");
     const unitId = id(request.data?.unitId);
@@ -429,7 +454,7 @@ function createUnitHandlers({ db, getProfile, resolveFile, prepareResource, veri
     const checked = await checkDrive({ ...request, data: { ...request.data, resourceIds: driveIds } });
     return { ...checked, issues, ready: issues.length === 0 && checked.results.every(result => result.status === "current"), canPublishCurrent: false };
   }
-  return { save, publish, preparePublish, checkDrive, refreshDrive, validatePublication, restore };
+  return { save, remove, publish, preparePublish, checkDrive, refreshDrive, validatePublication, restore };
 }
 
 module.exports = { createUnitHandlers, normalizeDraft, resourceIds, isMainPresentation, snapshotResource, stableStringify, contentHash, driveChanged };

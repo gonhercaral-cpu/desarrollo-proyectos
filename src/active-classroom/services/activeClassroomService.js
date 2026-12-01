@@ -4,13 +4,10 @@ import {
   deleteDoc,
   doc,
   getDocs,
-  limit,
   onSnapshot,
-  query,
   serverTimestamp,
   setDoc,
   updateDoc,
-  where,
 } from "firebase/firestore";
 import {
   deleteObject,
@@ -160,17 +157,7 @@ export async function renameActiveClassroomUnit(folderId, name, user) {
 
 export async function deleteActiveClassroomUnit(folderId, user) {
   assertClassroom(user, "editUnits");
-  const resourcesSnapshot = await getDocs(query(
-    collection(db, ACTIVE_CLASSROOM_RESOURCES_COLLECTION),
-    where("folderId", "==", folderId),
-    limit(1)
-  ));
-
-  if (!resourcesSnapshot.empty) {
-    throw new Error("La Unit contiene archivos. Elimínalos antes de borrar la carpeta.");
-  }
-
-  await deleteDoc(doc(db, ACTIVE_CLASSROOM_FOLDERS_COLLECTION, folderId));
+  return (await httpsCallable(functions, "deleteActiveClassroomUnit")({ unitId: folderId })).data;
 }
 
 export async function uploadActiveClassroomResources(files, folderId, user) {

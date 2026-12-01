@@ -4,6 +4,7 @@ const { requireClassroom } = require("./activeClassroomPermissions");
 const validDevice = value => typeof value === "string" && /^[a-f0-9]{32}$/.test(value);
 
 function canReceiveUnit(unit, deviceId) {
+  if (unit?.deletedAt) return false;
   if (!Object.hasOwn(unit || {}, "studioTestDeviceId")) return true;
   return validDevice(deviceId) && unit.studioTestDeviceId === deviceId;
 }

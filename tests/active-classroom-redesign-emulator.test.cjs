@@ -92,3 +92,45 @@ test("portadas se validan, reemplazan con revisión y siguen manageLevels sin am
   const level = (await db.doc(`activeClassroomFolders/${levelId}`).get()).data();
   assert.equal(level.cover, null); assert.equal(level.icon, "📚");
 });
+
+test("eliminar una Unit con recursos retira el borrador y conserva sus originales", async () => {
+  const unitId = "redesign-unit-to-remove";
+  const folder = db.doc(`activeClassroomFolders/${unitId}`);
+  const editor = db.doc(`activeClassroomUnits/${unitId}`);
+  const resource = db.doc("activeClassroomResources/redesign-resource-to-retain");
+  const olderResource = db.doc("activeClassroomResources/redesign-archived-resource");
+  const activeDraft = { ...draft, mainPresentationId: null, generalResourceIds: [resource.id] };
+  await folder.set({ kind: "unit", parentId: levelId });
+  await editor.set({ draft: activeDraft, draftRevision: 1, publishedVersion: 0 });
+  await resource.set({ folderId: unitId, source: "drive", driveFileId: "original" });
+  await olderResource.set({ folderId: unitId, archived: true });
+  await assert.rejects(units.remove({ data: { unitId } }), { code: "unauthenticated" });
+  await assert.rejects(units.remove(request({ unitId }, "reader")), { code: "permission-denied" });
+  await assert.rejects(units.remove(request({ unitId: levelId })), { code: "not-found" });
+  assert.deepEqual(await units.remove(request({ unitId }, "editor")), { deleted: true });
+  assert.equal((await folder.get()).exists, false);
+  assert.equal((await resource.get()).data().driveFileId, "original");
+  assert.equal((await olderResource.get()).data().archived, true);
+  const removed = (await editor.get()).data();
+  assert.equal(removed.draft, null);
+  assert.deepEqual(removed.deletedDraft, activeDraft);
+  await assert.rejects(units.save(request({ unitId, draft: activeDraft, expectedRevision: 1 })), { code: "aborted" });
+  await assert.rejects(units.save(request({ unitId, draft: activeDraft, expectedRevision: removed.draftRevision })), { code: "not-found" });
+  assert.deepEqual(await units.remove(request({ unitId }, "editor")), { deleted: true });
+});
+
+test("eliminar una Unit publicada bloquea entregas pendientes y conserva la versión inmutable", async () => {
+  const before = (await desktop.get(request({ unitId }, "reader"))).manifest;
+  const ref = db.doc(`activeClassroomUnits/${unitId}`);
+  const publication = ref.collection("publications").doc(String(before.version));
+  await assert.rejects(units.remove(request({ unitId }, "editor")), { code: "permission-denied" });
+  await ref.update({ publicationJob: { state: "pending" } });
+  await assert.rejects(units.remove(request({ unitId })), { code: "failed-precondition" });
+  await ref.update({ "publicationJob.state": "cancelled" });
+  assert.deepEqual(await units.remove(request({ unitId })), { deleted: true });
+  assert.deepEqual((await publication.get()).data().manifest, before);
+  assert.equal((await db.doc("activeClassroomResources/redesign-main").get()).data().retainedByPublication, true);
+  await assert.rejects(desktop.get(request({ unitId, version: before.version }, "reader")), { code: "not-found" });
+  await assert.rejects(desktop.resolveDownload(profiles.reader, { unitId, version: before.version, resourceId: "redesign-main" }), { code: "not-found" });
+  assert.equal((await desktop.list(request({}, "reader"))).publications.some(item => item.unitId === unitId), false);
+});
