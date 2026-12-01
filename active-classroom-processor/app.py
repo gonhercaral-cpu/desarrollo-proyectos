@@ -201,7 +201,7 @@ def studio_preview():
             raise ValueError("invalid-studio-edits")
         with tempfile.TemporaryDirectory(prefix="classroom-preview-") as workspace:
             source = studio_source(data, download_source(data, original, workspace), workspace)
-            if hide_id is not None and not any(element["id"] == hide_id and element["editable"] for element in inspect_slide(source, index)["elements"]):
+            if hide_id is not None and not any(element["id"] == hide_id for element in inspect_slide(source, index)["elements"]):
                 raise ValueError("studio-element-not-found")
             plan = analyze_pptx(source)
             if index >= len(plan["slides"]):

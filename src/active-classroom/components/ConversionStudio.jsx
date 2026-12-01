@@ -3,9 +3,10 @@ import ActiveClassroomIcon from "./ActiveClassroomIcon";
 import SlideThumbnail from "./SlideThumbnail";
 import SlideInteractionEditor from "./SlideInteractionEditor";
 import { getBuildPreview, getStudioDraft, inspectStudioSlide, loadStudioReviewers, previewStudioSlide, reviewStudioDraft, saveStudioEdits } from "../services/unitEditorService";
+import { getActiveClassroomResourceUrl } from "../services/activeClassroomService";
 import { deviceService } from "../services/deviceService";
 import { planCanvasFit } from "../utils/studioBatch";
-import { dragStudioBox, studioSlideEdits } from "../utils/studioCanvas";
+import { dragStudioBox, studioBounds, studioDragVisual, studioSlideEdits } from "../utils/studioCanvas";
 import { documentProcessingLabel, isStudioPresentation } from "../utils/unitDraft";
 import "../styles/conversion-studio.css";
 
@@ -97,20 +98,46 @@ function useDraftFrame(unitId, resourceId, page, revision, edits, enabled, attem
     return () => { active = false; window.clearTimeout(timer); };
   }, [frameId, payload, pageIndex, revision, resourceId, unitId, attempt, hideId]);
   const settled = frame?.frameId === frameId && frame.payload === payload && frame.attempt === attempt;
-  return { url: enabled && frame?.frameId === frameId && (!hideId || settled) ? frame.url : undefined, pending: enabled && !settled, error: settled ? frame.error : null };
+  return {
+    url: enabled && frame?.frameId === frameId && (!hideId || settled) ? frame.url : undefined,
+    representedEdits: frame?.frameId === frameId ? frame.payload : undefined,
+    pending: enabled && !settled, error: settled ? frame.error : null,
+  };
 }
 
-function LiveText({ box, canvas, hint }) {
+function useStudioImage(image) {
+  const [loaded, setLoaded] = useState(null);
+  const path = image?.storagePath;
+  useEffect(() => {
+    if (!path) return;
+    let active = true;
+    getActiveClassroomResourceUrl({ storagePath: path }).then(
+      url => { if (active) setLoaded({ path, url }); },
+      () => {},
+    );
+    return () => { active = false; };
+  }, [path]);
+  return loaded?.path === path ? loaded?.url : undefined;
+}
+
+function LiveText({ box, canvas }) {
+  const style = { ...box.liveTextStyle, ...box };
+  const fontSize = style.fontSize || Math.min(2200, Math.max(700, Math.floor(box.height / 127 / 2)));
   const length = value => `${value / canvas.width * 100}cqw`;
-  return <div className={`ac-studio-live-text${hint ? " is-hint" : ""}`} aria-hidden="true" style={{
-    left: `${box.x / canvas.width * 100}%`, top: `${box.y / canvas.height * 100}%`,
-    width: `${box.width / canvas.width * 100}%`, height: `${box.height / canvas.height * 100}%`,
-    fontSize: length(box.fontSize * 127), fontFamily: box.fontFamily, color: box.color || "#182741",
-    fontWeight: box.bold ? "bold" : "normal", fontStyle: box.italic ? "italic" : "normal",
-    lineHeight: box.lineSpacing ? box.lineSpacing / 100 : 1.13, textAlign: box.alignment || "left",
-    verticalAlign: "top", alignContent: box.verticalAlign || "start",
-    padding: [box.insetTop, box.insetRight, box.insetBottom, box.insetLeft].map(value => length(value ?? 91440)).join(" "),
-  }}>{box.text}</div>;
+  return <div className="ac-studio-live-text" aria-hidden="true" style={{
+    ...studioBounds(box, canvas),
+    fontSize: length(fontSize * 127), fontFamily: style.fontFamily, color: style.color || "#182741",
+    fontWeight: style.bold ? "bold" : "normal", fontStyle: style.italic ? "italic" : "normal",
+    lineHeight: style.lineSpacing ? style.lineSpacing / 100 : 1.13, textAlign: style.alignment || "left",
+    alignContent: style.verticalAlign || "start",
+    padding: [style.insetTop, style.insetRight, style.insetBottom, style.insetLeft].map(value => length(value ?? 91440)).join(" "),
+  }}>{box.joinLines ? box.text.replace(/\n/g, " ") : box.text}</div>;
+}
+
+function LiveObject({ box, canvas, visual }) {
+  return <div className="ac-studio-live-object" aria-hidden="true" style={studioBounds(box, canvas)}>
+    <img alt="" draggable={false} src={visual.url} style={visual.crop} />
+  </div>;
 }
 
 function Preview({ result, page, animated = false, children, onEmptyPointerDown }) {
@@ -254,6 +281,7 @@ function StudioPresentation({ unitId, resource, section, setSection, mainId, pub
   const dirtyCallback = useRef(onDirtyChange);
   const drag = useRef(null);
   const [position, setPosition] = useState(null);
+  const [settlingGesture, setSettlingGesture] = useState(null);
   const page = pages.find(item => item.pageObjectId === pageId) || pages[0];
   const unitSlide = mainId === resourceId && unitSlides?.find(item => item.metadata?.pageObjectId === page?.pageObjectId);
   const key = page ? `${page.pageObjectId}:${resource.processing?.sourceFingerprint}:${attempt}` : "";
@@ -330,14 +358,18 @@ function StudioPresentation({ unitId, resource, section, setSection, mainId, pub
   const needsDraftFrame = JSON.stringify(orderedEdits) !== JSON.stringify(appliedEdits);
   const draftFrame = useDraftFrame(unitId, resourceId, page, resource.processing?.revision, orderedEdits,
     Boolean(section === "editor" && editingCanvas && canvas && preview?.asset && needsDraftFrame && !busy), frameAttempt);
-  const liveElement = selected?.editable && selected.fontSize ? selected : null;
-  const otherEdits = liveElement ? orderedEdits.filter(edit => edit.id !== liveElement.id) : [];
-  const backdrop = useDraftFrame(unitId, resourceId, page, resource.processing?.revision, otherEdits,
-    Boolean(section === "editor" && editingCanvas && liveElement && preview?.asset && !busy), frameAttempt, liveElement?.id);
-  const movingText = liveElement && position?.id === liveElement.id;
-  const showLiveText = Boolean(movingText || (liveElement && draftFrame.pending && orderedEdits.some(edit => edit.id === liveElement.id)));
-  const liveBox = movingText ? { ...liveElement, ...position } : liveElement;
-  const editedFrameUrl = showLiveText && backdrop.url ? backdrop.url : draftFrame.url;
+  const selectedImageUrl = useStudioImage(resources?.find(item => item.id === selected?.mediaId));
+  const backdropEdits = selected ? orderedEdits.filter(edit => edit.id !== selected.id || edit.addImage) : [];
+  const backdrop = useDraftFrame(unitId, resourceId, page, resource.processing?.revision, backdropEdits,
+    Boolean(section === "editor" && editingCanvas && selected && preview?.asset && !busy), frameAttempt, selected?.id);
+  const activeGesture = position?.id === selectedId ? position
+    : draftFrame.pending && settlingGesture?.id === selectedId && Object.entries(settlingGesture.changes).every(([field, value]) => selected?.[field] === value) ? settlingGesture
+    : null;
+  const liveBox = activeGesture && selected ? { ...selected, ...activeGesture.changes } : null;
+  const visual = activeGesture?.visual || (selectedImageUrl ? { url: selectedImageUrl } : null);
+  const showLiveText = Boolean(liveBox?.text && (activeGesture.handle !== "move" || !visual));
+  const showLiveObject = Boolean(liveBox && visual && !showLiveText);
+  const editedFrameUrl = (showLiveText || showLiveObject) && backdrop.url ? backdrop.url : draftFrame.url;
   const editablePreview = editedFrameUrl ? { asset: { url: editedFrameUrl } } : preview;
   const geometryAlerts = canvas ? currentElements.filter(element => element.x < 0 || element.y < 0 || element.x + element.width > canvas.width || element.y + element.height > canvas.height) : [];
   const overflowAlerts = currentElements.map(element => ({ element, width: estimateTextWidth(element) })).filter(({ element, width }) => width > element.width);
@@ -361,6 +393,7 @@ function StudioPresentation({ unitId, resource, section, setSection, mainId, pub
   function openPage(next, elementId = "") {
     drag.current = null;
     setPosition(null);
+    setSettlingGesture(null);
     setPageId(next.pageObjectId);
     setSelectedId(elementId);
     setStep(0);
@@ -445,7 +478,14 @@ function StudioPresentation({ unitId, resource, section, setSection, mainId, pub
     setSelectedId(element.id);
     event.currentTarget.setPointerCapture(event.pointerId);
     const area = event.currentTarget.closest(".ac-studio-canvas");
-    drag.current = { box: element, handle, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, ratioX: canvas.width / area.clientWidth, ratioY: canvas.height / area.clientHeight };
+    const frameEdits = draftFrame.url && draftFrame.representedEdits ? JSON.parse(draftFrame.representedEdits) : appliedEdits;
+    const frame = draftFrame.url ? { url: draftFrame.url } : preview?.asset;
+    const original = elements.find(item => item.id === element.id);
+    const visual = element.image && element.id === selectedId && selectedImageUrl
+      ? { url: selectedImageUrl }
+      : studioDragVisual(frame, original, frameEdits.find(edit => edit.id === element.id), canvas);
+    setSettlingGesture(null);
+    drag.current = { box: element, handle, visual, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, ratioX: canvas.width / area.clientWidth, ratioY: canvas.height / area.clientHeight };
   }
 
   function pointerChanges(event) {
@@ -459,7 +499,8 @@ function StudioPresentation({ unitId, resource, section, setSection, mainId, pub
   function moveDrag(event) {
     if (drag.current?.pointerId !== event.pointerId) return;
     const changes = pointerChanges(event);
-    setPosition(changes ? { id: drag.current.box.id, ...changes } : null);
+    const { box, handle, visual } = drag.current;
+    setPosition(changes ? { id: box.id, changes, handle, visual } : null);
   }
 
   function cancelDrag(event) {
@@ -470,10 +511,13 @@ function StudioPresentation({ unitId, resource, section, setSection, mainId, pub
 
   function endDrag(event) {
     if (drag.current?.pointerId !== event.pointerId) return;
-    const id = drag.current.box.id;
+    const { box, handle, visual } = drag.current;
     const changes = pointerChanges(event);
     cancelDrag(event);
-    if (changes) patch(id, changes);
+    if (changes) {
+      setSettlingGesture({ id: box.id, changes, handle, visual });
+      patch(box.id, changes);
+    }
   }
 
   async function convert() {
@@ -602,9 +646,10 @@ function StudioPresentation({ unitId, resource, section, setSection, mainId, pub
           </div>
           <div className="ac-studio-zoom"><div style={{ width: `${zoom}%` }}>
           <Preview result={editingCanvas ? editablePreview : mode === "baseline" ? baseline : mode === "original" ? original : preview} page={page} animated={mode === "play" && showGifs} onEmptyPointerDown={() => setSelectedId("")}>
-            {editingCanvas && showLiveText && <LiveText box={liveBox} canvas={canvas} hint={!backdrop.url} />}
+            {editingCanvas && showLiveText && <LiveText box={liveBox} canvas={canvas} />}
+            {editingCanvas && showLiveObject && <LiveObject box={liveBox} canvas={canvas} visual={visual} />}
             {editingCanvas && canvas && currentElements.map(element => {
-              const box = position?.id === element.id ? { ...element, ...position } : element;
+              const box = position?.id === element.id ? { ...element, ...position.changes } : element;
               const active = selectedId === element.id;
               return <div className="ac-studio-box" key={element.id} data-selected={active} style={{
                 left: `${box.x / canvas.width * 100}%`, top: `${box.y / canvas.height * 100}%`, width: `${box.width / canvas.width * 100}%`, height: `${box.height / canvas.height * 100}%`,

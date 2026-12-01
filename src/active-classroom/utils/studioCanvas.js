@@ -28,3 +28,28 @@ export function studioSlideEdits(edits, index) {
     Object.fromEntries(Object.entries(edit).sort(([a], [b]) => a.localeCompare(b))),
   ).sort((a, b) => a.id.localeCompare(b.id));
 }
+
+export function studioBounds(box, canvas) {
+  return {
+    left: `${box.x / canvas.width * 100}%`, top: `${box.y / canvas.height * 100}%`,
+    width: `${box.width / canvas.width * 100}%`, height: `${box.height / canvas.height * 100}%`,
+  };
+}
+
+export function studioCroppedSlide(box, canvas) {
+  return {
+    left: `${-box.x / box.width * 100}%`, top: `${-box.y / box.height * 100}%`,
+    width: `${canvas.width / box.width * 100}%`, height: `${canvas.height / box.height * 100}%`,
+  };
+}
+
+export function studioDragVisual(frame, original, edit, canvas) {
+  if (!frame) return null;
+  const box = { ...original, ...edit };
+  if (!box.width || !box.height || box.removeImage) return null;
+  const animated = frame.animation?.images?.find(image => {
+    const fractions = [box.x / canvas.width, box.y / canvas.height, box.width / canvas.width, box.height / canvas.height];
+    return [image.x, image.y, image.width, image.height].every((value, index) => Math.abs(value - fractions[index]) < 0.001);
+  });
+  return animated ? { url: animated.url } : { url: frame.url, crop: studioCroppedSlide(box, canvas) };
+}
