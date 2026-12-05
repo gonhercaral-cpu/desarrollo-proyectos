@@ -52,10 +52,16 @@ import {
 import {
   CERTIFICATE_PAGE,
   CERTIFICATE_PAGE_VERSION,
-  CERTIFICATE_STAGE_STYLE,
-  isLetterPortraitPdf,
+  CERTIFICATE_SHEET_FORMATS,
+  getCertificatePage,
+  getCertificatePageDataAttributes,
+  getCertificatePageFromElement,
+  getCertificatePageFromPdfMetadata,
+  getCertificateStageStyle,
+  isCertificatePdfPage,
+  isValidCertificateSheet,
+  normalizeCertificateSheet,
 } from "../utils/certificatePage";
-import { CERTIFICATE_SHEET_FORMATS, getCertificatePage, isValidCertificateSheet, normalizeCertificateSheet } from "../utils/certificatePage";
 import "../styles/app/modules/certificate-template-studio.css";
 import { findMatchingCertificateTemplateInList } from "../utils/certificateTemplateMatching";
 import {
@@ -509,6 +515,10 @@ const templateFormInitialState = {
   storagePath: "",
   positions: getDefaultCertificateTemplatePositions(),
   positionsVersion: 2,
+  sheet: normalizeCertificateSheet(null),
+  layerOrder: [],
+  layerLocks: {},
+  backgroundVisible: true,
 };
 
 const credentialTemplateFormInitialState = {
@@ -591,6 +601,9 @@ const requestFormInitialState = {
   certificateTemplateImageDataUrl: "",
   certificateTemplateStoragePath: "",
   certificateTemplatePositions: getDefaultCertificateTemplatePositions(),
+  certificateTemplateSheet: null,
+  certificateTemplateLayerOrder: [],
+  certificateTemplateBackgroundVisible: true,
   notes: "",
   level: "No aplica",
   group: "",
@@ -1151,6 +1164,35 @@ function getCertificateSignatureWidthFromHeight(height) {
   return Number((safeHeight * CERTIFICATE_SIGNATURE_ASPECT_RATIO).toFixed(2));
 }
 
+function normalizeCertificateTextAppearance(value) {
+  const appearance = {};
+  if (typeof value.fontFamily === "string" && value.fontFamily.trim()) {
+    appearance.fontFamily = value.fontFamily.trim().slice(0, 120);
+  }
+  if (typeof value.color === "string" && /^#[0-9a-f]{3,8}$/i.test(value.color)) {
+    appearance.color = value.color;
+  }
+  if (["left", "center", "right"].includes(value.textAlign)) {
+    appearance.textAlign = value.textAlign;
+  }
+  for (const property of ["bold", "italic", "underline"]) {
+    if (typeof value[property] === "boolean") appearance[property] = value[property];
+  }
+  return appearance;
+}
+
+function getCertificateTextAppearanceStyle(value) {
+  const { fontFamily, color, textAlign, bold, italic, underline } = value;
+  return {
+    ...(fontFamily ? { fontFamily } : {}),
+    ...(color ? { color } : {}),
+    ...(textAlign ? { textAlign } : {}),
+    ...(typeof bold === "boolean" ? { fontWeight: bold ? 700 : 400 } : {}),
+    ...(typeof italic === "boolean" ? { fontStyle: italic ? "italic" : "normal" } : {}),
+    ...(typeof underline === "boolean" ? { textDecoration: underline ? "underline" : "none" } : {}),
+  };
+}
+
 function normalizeTemplatePosition(position, fallback) {
   const current = position && typeof position === "object" ? position : {};
   const safeFallback = fallback || {};
@@ -1162,6 +1204,7 @@ function normalizeTemplatePosition(position, fallback) {
     height: Number.isFinite(Number(current.height)) ? Number(current.height) : Number(safeFallback.height || 0),
     size: Number.isFinite(Number(current.size)) ? Number(current.size) : Number(safeFallback.size || safeFallback.width || 10),
     fontSize: Number.isFinite(Number(current.fontSize)) ? Number(current.fontSize) : Number(safeFallback.fontSize || 12),
+    ...normalizeCertificateTextAppearance(current),
     active: current.active === false ? false : safeFallback.active !== false,
   };
 }
@@ -1285,6 +1328,7 @@ function getTemplateTextStyle(position, extra = {}) {
   const normalized = normalizeTemplatePosition(position, {});
   return getTemplateElementStyle(normalized, {
     fontSize: `${normalized.fontSize}px`,
+    ...getCertificateTextAppearanceStyle(normalized),
     ...extra,
   });
 }
@@ -1396,6 +1440,7 @@ function normalizeTemplateCustomText(customText, index = 0) {
     textAlign: ["left", "center", "right"].includes(source.textAlign)
       ? source.textAlign
       : fallback.textAlign,
+    ...normalizeCertificateTextAppearance(source),
     active: source.active === false ? false : true,
     segments: normalizeCertificateBodySegments(source.segments, source.text || "Texto adicional"),
   };
@@ -1439,6 +1484,7 @@ function getTemplateCustomTextStyle(customText) {
     textAlign: normalized.textAlign,
     fontSize: `${normalized.fontSize}px`,
     color: normalized.color,
+    ...getCertificateTextAppearanceStyle(normalized),
   };
 }
 function createTemplateCustomImageId() {
@@ -1601,6 +1647,81 @@ function splitBodyTextForRendering(text) {
   };
 }
 
+// Las plantillas anteriores no tienen hoja: se conserva null (carta vertical implícita) hasta que se edite el formato.
+function normalizeCertificateTemplateSheet(sheet) {
+  return sheet && typeof sheet === "object" && !Array.isArray(sheet)
+    ? normalizeCertificateSheet(sheet)
+    : null;
+}
+
+function normalizeCertificateLayerLocks(locks) {
+  if (!locks || typeof locks !== "object" || Array.isArray(locks)) return {};
+
+  return Object.fromEntries(Object.entries(locks).filter(([key, locked]) =>
+    locked === true && /^[a-z][a-z0-9:-]{0,120}$/i.test(key)
+  ));
+}
+
+function normalizeCertificateLayerOrder(layerOrder) {
+  if (!Array.isArray(layerOrder)) return [];
+
+  return [...new Set(layerOrder.filter((key) => typeof key === "string" && key.trim()))];
+}
+
+// Campos de formato de una plantilla; se omiten cuando no existen para no alterar plantillas anteriores.
+function getCertificateTemplateFormatFields(source) {
+  const sheet = normalizeCertificateTemplateSheet(source?.sheet);
+  const layerOrder = normalizeCertificateLayerOrder(source?.layerOrder);
+
+  return {
+    ...(sheet ? { sheet } : {}),
+    ...(layerOrder.length ? { layerOrder } : {}),
+  };
+}
+
+// Mismos campos con el prefijo con el que se guardan en la solicitud (snapshot).
+function getCertificateTemplateSnapshotFormat(source) {
+  const { sheet, layerOrder } = getCertificateTemplateFormatFields(source);
+
+  return {
+    ...(sheet ? { certificateTemplateSheet: sheet } : {}),
+    ...(layerOrder ? { certificateTemplateLayerOrder: layerOrder } : {}),
+    ...(typeof source?.backgroundVisible === "boolean"
+      ? { certificateTemplateBackgroundVisible: source.backgroundVisible }
+      : {}),
+  };
+}
+
+// Hoja con la que se dibuja un certificado: la de la plantilla vigente o, sin ella, la copiada en la solicitud.
+function resolveCertificateTemplateSheet(certificateTemplate, request) {
+  return normalizeCertificateTemplateSheet(
+    certificateTemplate ? certificateTemplate.sheet : request?.certificateTemplateSheet
+  );
+}
+
+function resolveCertificateTemplateLayerOrder(certificateTemplate, request) {
+  return normalizeCertificateLayerOrder(
+    certificateTemplate ? certificateTemplate.layerOrder : request?.certificateTemplateLayerOrder
+  );
+}
+
+function isCertificateTemplateBackgroundVisible(certificateTemplate, request) {
+  return (certificateTemplate ? certificateTemplate.backgroundVisible : request?.certificateTemplateBackgroundVisible) !== false;
+}
+
+function getCertificateRenderPage(certificateTemplate, request) {
+  return getCertificatePage(resolveCertificateTemplateSheet(certificateTemplate, request));
+}
+
+function getCertificatePdfPageFields(page) {
+  return {
+    pdfPageVersion: CERTIFICATE_PAGE_VERSION,
+    pdfPageWidthPt: page.widthPt,
+    pdfPageHeightPt: page.heightPt,
+    pdfPageOrientation: page.orientation,
+  };
+}
+
 function normalizeCertificateTemplate(template) {
   return {
     id: template?.id || "",
@@ -1627,6 +1748,10 @@ function normalizeCertificateTemplate(template) {
       template?.positionsVersion === 2 ? template?.positions : null
     ),
     positionsVersion: Number(template?.positionsVersion || 0),
+    sheet: normalizeCertificateTemplateSheet(template?.sheet),
+    layerOrder: normalizeCertificateLayerOrder(template?.layerOrder),
+    layerLocks: normalizeCertificateLayerLocks(template?.layerLocks),
+    backgroundVisible: template?.backgroundVisible !== false,
     createdAt: template?.createdAt || "",
     updatedAt: template?.updatedAt || "",
   };
@@ -1898,7 +2023,12 @@ async function readSignatureFileData(file) {
 }
 
 
-async function readTemplateFileAsDataUrl(file) {
+const TEMPLATE_IMAGE_MAX_SIDE_PX = 1200;
+
+// Con hoja explícita la imagen conserva su proporción original (sin recortar ni girar):
+// el ajuste a la hoja se resuelve al dibujar con backgroundFit. Sin hoja se mantiene el
+// recorte a carta vertical de las plantillas anteriores.
+async function readTemplateFileAsDataUrl(file, sheet = null) {
   if (!file) return "";
 
   const objectUrl = URL.createObjectURL(file);
@@ -1914,8 +2044,16 @@ async function readTemplateFileAsDataUrl(file) {
     });
 
     const canvas = document.createElement("canvas");
-    const targetWidth = CERTIFICATE_PAGE.widthPx;
-    const targetHeight = CERTIFICATE_PAGE.heightPx;
+    const preserveRatio = Boolean(sheet);
+    const scaleToMaxSide = preserveRatio
+      ? Math.min(1, TEMPLATE_IMAGE_MAX_SIDE_PX / Math.max(image.naturalWidth, image.naturalHeight))
+      : 1;
+    const targetWidth = preserveRatio
+      ? Math.max(1, Math.round(image.naturalWidth * scaleToMaxSide))
+      : CERTIFICATE_PAGE.widthPx;
+    const targetHeight = preserveRatio
+      ? Math.max(1, Math.round(image.naturalHeight * scaleToMaxSide))
+      : CERTIFICATE_PAGE.heightPx;
 
     canvas.width = targetWidth;
     canvas.height = targetHeight;
@@ -5985,6 +6123,9 @@ export default function PrintShop({ operationalNotifications = [] }) {
           certificateTemplateImageDataUrl: selectedTemplate?.templateImageDataUrl || "",
           certificateTemplateStoragePath: selectedTemplate?.storagePath || "",
           certificateTemplatePositions: normalizeCertificateTemplatePositions(selectedTemplate?.positions),
+          certificateTemplateSheet: normalizeCertificateTemplateSheet(selectedTemplate?.sheet),
+          certificateTemplateLayerOrder: normalizeCertificateLayerOrder(selectedTemplate?.layerOrder),
+          certificateTemplateBackgroundVisible: selectedTemplate?.backgroundVisible !== false,
           level: selectedTemplate?.level || current.level,
         };
       }
@@ -6446,6 +6587,75 @@ export default function PrintShop({ operationalNotifications = [] }) {
     }));
   }
 
+  // Crea una plantilla independiente a partir de otra; la copia queda inactiva para no competir
+  // con la original al elegir plantilla en las solicitudes. Devuelve el id nuevo o null.
+  async function duplicateCertificateTemplate(template) {
+    setTemplateMessage("");
+
+    if (!isAdmin) {
+      setTemplateMessage("Solo los administradores pueden administrar plantillas.");
+      return null;
+    }
+
+    const source = template?.id ? normalizeCertificateTemplate(template) : null;
+
+    if (!source || !source.templateImageUrl || !source.templateImageDataUrl || !source.storagePath) {
+      setTemplateMessage("No se pudo duplicar: la plantilla no tiene imagen base guardada.");
+      return null;
+    }
+
+    try {
+      const auditUser = getAuditUser();
+      const name = `${source.name || "Plantilla"} (copia)`;
+      const newTemplateRef = await addDoc(collection(db, "certificateTemplates"), {
+        name,
+        level: source.level || "No aplica",
+        programName: source.programName,
+        audience: source.audience,
+        certificateType: source.certificateType,
+        bodyText: source.bodyText,
+        bodySegments: source.bodySegments,
+        customTexts: source.customTexts,
+        customImages: normalizeTemplateCustomImages(source.customImages),
+        active: false,
+        notes: source.notes,
+        templateImageUrl: source.templateImageUrl,
+        templateImageDataUrl: source.templateImageDataUrl,
+        storagePath: source.storagePath,
+        positions: source.positions,
+        positionsVersion: 2,
+        layerOrder: source.layerOrder,
+        layerLocks: source.layerLocks,
+        backgroundVisible: source.backgroundVisible,
+        ...getCertificateTemplateFormatFields(source),
+        createdAt: serverTimestamp(),
+        createdByUid: auditUser.uid,
+        createdByName: auditUser.name,
+        createdByEmail: auditUser.email,
+        updatedAt: serverTimestamp(),
+        updatedByUid: auditUser.uid,
+        updatedByName: auditUser.name,
+        updatedByEmail: auditUser.email,
+      });
+      await createPrintshopLog({
+        type: "TEMPLATE_CREATED",
+        module: "templates",
+        title: "Plantilla duplicada",
+        description: `Se duplicó la plantilla ${source.name} como ${name}.`,
+        referenceType: "template",
+        referenceId: newTemplateRef.id,
+        productName: name,
+        level: source.level || "",
+      });
+      setTemplateMessage("Plantilla duplicada. La copia quedó inactiva.");
+      return newTemplateRef.id;
+    } catch (error) {
+      console.error("No se pudo duplicar la plantilla:", error);
+      setTemplateMessage("No se pudo duplicar la plantilla. Revisa reglas de Firestore.");
+      return null;
+    }
+  }
+
   function resetTemplateForm() {
     setSelectedTemplateId(null);
     setTemplateForm(templateFormInitialState);
@@ -6474,6 +6684,10 @@ export default function PrintShop({ operationalNotifications = [] }) {
       storagePath: template.storagePath || "",
       positions: normalizeCertificateTemplatePositions(template.positions),
       positionsVersion: 2,
+      layerLocks: normalizeCertificateLayerLocks(template.layerLocks),
+      backgroundVisible: template.backgroundVisible !== false,
+      sheet: normalizeCertificateTemplateSheet(template.sheet),
+      layerOrder: normalizeCertificateLayerOrder(template.layerOrder),
     });
   }
 
@@ -6483,7 +6697,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
 
     if (!isAdmin) {
       setTemplateMessage("Solo los administradores pueden administrar plantillas.");
-      return;
+      return false;
     }
 
     const auditUser = getAuditUser();
@@ -6492,22 +6706,27 @@ export default function PrintShop({ operationalNotifications = [] }) {
 
     if (!name) {
       setTemplateMessage("Indica el nombre de la plantilla.");
-      return;
+      return false;
     }
 
     if (!programName) {
       setTemplateMessage("Indica el nombre del programa o curso.");
-      return;
+      return false;
     }
 
     if (!selectedTemplateId && !templateFile) {
       setTemplateMessage("Sube la imagen base de la plantilla.");
-      return;
+      return false;
     }
 
     if (templateFile && !isValidCertificateTemplateFile(templateFile)) {
       setTemplateMessage("La plantilla debe ser PNG, JPG o WEBP y pesar menos de 12 MB.");
-      return;
+      return false;
+    }
+
+    if (templateForm.sheet && !isValidCertificateSheet(templateForm.sheet)) {
+      setTemplateMessage("La hoja debe tener un formato válido y un ancho y alto entre 50 y 1200 mm.");
+      return false;
     }
 
     try {
@@ -6518,7 +6737,10 @@ export default function PrintShop({ operationalNotifications = [] }) {
       let storagePath = templateForm.storagePath || "";
 
       if (templateFile) {
-        templateImageDataUrl = await readTemplateFileAsDataUrl(templateFile);
+        templateImageDataUrl = await readTemplateFileAsDataUrl(
+          templateFile,
+          normalizeCertificateTemplateSheet(templateForm.sheet)
+        );
         const safeName = sanitizeStorageFileName(templateFile.name);
         storagePath = `printshop/certificate-templates/${auditUser.uid}/${Date.now()}-${safeName}`;
         const fileRef = storageRef(storage, storagePath);
@@ -6555,7 +6777,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
         customImages.push(nextImage);
       }
 
-      const payload = {
+      const form = {
         name,
         level: templateForm.level || "No aplica",
         programName,
@@ -6578,12 +6800,20 @@ export default function PrintShop({ operationalNotifications = [] }) {
         storagePath,
         positions: normalizeCertificateTemplatePositions(templateForm.positions),
         positionsVersion: 2,
+        layerOrder: normalizeCertificateLayerOrder(templateForm.layerOrder),
+        layerLocks: normalizeCertificateLayerLocks(templateForm.layerLocks),
+        backgroundVisible: templateForm.backgroundVisible !== false,
+        ...getCertificateTemplateFormatFields({ sheet: templateForm.sheet }),
+      };
+      const payload = {
+        ...form,
         updatedAt: serverTimestamp(),
         updatedByUid: auditUser.uid,
         updatedByName: auditUser.name,
         updatedByEmail: auditUser.email,
       };
 
+      let savedId = selectedTemplateId;
       if (selectedTemplateId) {
         await updateDoc(doc(db, "certificateTemplates", selectedTemplateId), payload);
         await createPrintshopLog({
@@ -6605,6 +6835,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
           createdByName: auditUser.name,
           createdByEmail: auditUser.email,
         });
+        savedId = newTemplateRef.id;
         await createPrintshopLog({
           type: "TEMPLATE_CREATED",
           module: "templates",
@@ -6618,10 +6849,14 @@ export default function PrintShop({ operationalNotifications = [] }) {
         setTemplateMessage("Plantilla creada correctamente.");
       }
 
-      resetTemplateForm();
+      setSelectedTemplateId(savedId);
+      setTemplateForm(form);
+      setTemplateFile(null);
+      return { form };
     } catch (error) {
       console.error("No se pudo guardar la plantilla:", error);
       setTemplateMessage("No se pudo guardar la plantilla. Revisa reglas de Firestore y Storage.");
+      return false;
     } finally {
       setSavingTemplate(false);
     }
@@ -7546,6 +7781,12 @@ export default function PrintShop({ operationalNotifications = [] }) {
       certificateTemplateImageDataUrl: request.certificateTemplateImageDataUrl || matchingTemplate?.templateImageDataUrl || "",
       certificateTemplateStoragePath: request.certificateTemplateStoragePath || matchingTemplate?.storagePath || "",
       certificateTemplatePositions: normalizeCertificateTemplatePositions(request.certificateTemplatePositions || matchingTemplate?.positions),
+      certificateTemplateSheet: normalizeCertificateTemplateSheet(request.certificateTemplateSheet || matchingTemplate?.sheet),
+      certificateTemplateLayerOrder: normalizeCertificateLayerOrder(
+        request.certificateTemplateLayerOrder || matchingTemplate?.layerOrder
+      ),
+      certificateTemplateBackgroundVisible:
+        (request.certificateTemplateBackgroundVisible ?? matchingTemplate?.backgroundVisible) !== false,
       notes: request.notes || "",
       level: requestLevel || matchingTemplate?.level || "No aplica",
       group: requestGroup,
@@ -7737,6 +7978,13 @@ export default function PrintShop({ operationalNotifications = [] }) {
       certificateTemplateImageDataUrl: resolvedTemplate?.templateImageDataUrl || requestForm.certificateTemplateImageDataUrl || "",
       certificateTemplateStoragePath: resolvedTemplate?.storagePath || requestForm.certificateTemplateStoragePath || "",
       certificateTemplatePositions: normalizeCertificateTemplatePositions(resolvedTemplate?.positions || requestForm.certificateTemplatePositions),
+      ...getCertificateTemplateSnapshotFormat(
+        resolvedTemplate || {
+          sheet: requestForm.certificateTemplateSheet,
+          layerOrder: requestForm.certificateTemplateLayerOrder,
+          backgroundVisible: requestForm.certificateTemplateBackgroundVisible,
+        }
+      ),
       notes: requestForm.notes || "",
       level: requestForm.level || resolvedTemplate?.level || "No aplica",
       group: requestForm.group.trim(),
@@ -7793,6 +8041,15 @@ export default function PrintShop({ operationalNotifications = [] }) {
               certificateTemplateImageDataUrl: basePayload.certificateTemplateImageDataUrl,
               certificateTemplateStoragePath: basePayload.certificateTemplateStoragePath,
               certificateTemplatePositions: basePayload.certificateTemplatePositions,
+              ...(basePayload.certificateTemplateSheet
+                ? { certificateTemplateSheet: basePayload.certificateTemplateSheet }
+                : {}),
+              ...(basePayload.certificateTemplateLayerOrder
+                ? { certificateTemplateLayerOrder: basePayload.certificateTemplateLayerOrder }
+                : {}),
+              ...(typeof basePayload.certificateTemplateBackgroundVisible === "boolean"
+                ? { certificateTemplateBackgroundVisible: basePayload.certificateTemplateBackgroundVisible }
+                : {}),
               level: basePayload.level,
               group: basePayload.group,
               teacherName: basePayload.teacherName,
@@ -8632,10 +8889,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
       pdfStoragePath: pdfStoragePath || existingCertificate?.pdfStoragePath || "",
       ...(pdfStoragePath || pdfUrl ? {
         pdfSavedAt: serverTimestamp(),
-        pdfPageVersion: CERTIFICATE_PAGE_VERSION,
-        pdfPageWidthPt: CERTIFICATE_PAGE.widthPt,
-        pdfPageHeightPt: CERTIFICATE_PAGE.heightPt,
-        pdfPageOrientation: CERTIFICATE_PAGE.orientation,
+        ...getCertificatePdfPageFields(getCertificateRenderPage(certificateTemplate, request)),
       } : {}),
       generatedAt: existingCertificate?.generatedAt || student.certificateGeneratedAt || student.generatedAt || serverTimestamp(),
       generatedByUid: existingCertificate?.generatedByUid || auditUser.uid,
@@ -8765,10 +9019,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
       pdfStoragePath: pdfStoragePath || existingCertificate?.pdfStoragePath || "",
       ...(pdfStoragePath || pdfUrl ? {
         pdfSavedAt: serverTimestamp(),
-        pdfPageVersion: CERTIFICATE_PAGE_VERSION,
-        pdfPageWidthPt: CERTIFICATE_PAGE.widthPt,
-        pdfPageHeightPt: CERTIFICATE_PAGE.heightPt,
-        pdfPageOrientation: CERTIFICATE_PAGE.orientation,
+        ...getCertificatePdfPageFields(getCertificateRenderPage(certificateTemplate, request)),
       } : {}),
       generatedAt: existingCertificate?.generatedAt || student.certificateGeneratedAt || student.generatedAt || serverTimestamp(),
       generatedByUid: existingCertificate?.generatedByUid || auditUser.uid,
@@ -9146,10 +9397,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
       ...(certificate.pdfStoragePath !== pdfSource.storagePath ? { pdfStoragePath: pdfSource.storagePath } : {}),
       ...(certificate.pdfPath !== pdfSource.storagePath ? { pdfPath: pdfSource.storagePath } : {}),
       ...(regenerated ? {
-        pdfPageVersion: CERTIFICATE_PAGE_VERSION,
-        pdfPageWidthPt: CERTIFICATE_PAGE.widthPt,
-        pdfPageHeightPt: CERTIFICATE_PAGE.heightPt,
-        pdfPageOrientation: CERTIFICATE_PAGE.orientation,
+        ...getCertificatePdfPageFields(getCertificateRenderPage(null, request)),
         pdfRepairVersion: CERTIFICATE_PAGE_VERSION,
       } : {}),
     };
@@ -9189,7 +9437,8 @@ export default function PrintShop({ operationalNotifications = [] }) {
         openCertificatePdfBlob(
           pdfWindow,
           pdfDocument.blob,
-          certificate.pdfFileName || `${certificate.folio || "certificado"}.pdf`
+          certificate.pdfFileName || `${certificate.folio || "certificado"}.pdf`,
+          getCertificatePageFromPdfMetadata(certificate) || getCertificateRenderPage(null, association.request)
         );
       }
       setGeneratedCertificateActionMessage(
@@ -9268,7 +9517,8 @@ export default function PrintShop({ operationalNotifications = [] }) {
       renderCertificatePrintWindow(
         printWindow,
         pdfDocument.blob,
-        certificate.pdfFileName || `${certificate.folio || "certificado"}.pdf`
+        certificate.pdfFileName || `${certificate.folio || "certificado"}.pdf`,
+        getCertificatePageFromPdfMetadata(certificate) || getCertificateRenderPage(null, association.request)
       );
       setGeneratedCertificateActionMessage(
         pdfDocument.source === "storage"
@@ -12004,7 +12254,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
       ) : activeSection === "templates" && isAdmin ? (
         <PrintshopTemplatesView
           certificateTemplatesProps={{
-            templates: activeCertificateTemplates,
+            templates: certificateTemplates,
             loadingTemplates,
             templatesError,
             templateForm,
@@ -12015,6 +12265,9 @@ export default function PrintShop({ operationalNotifications = [] }) {
             templateMessage,
             isAdmin,
             onTemplateInputChange: handleTemplateInputChange,
+            onTemplateFormChange: setTemplateForm,
+            principalSigner: activePrincipalSigners[0],
+            teacherSigner: activeTeacherSigners[0],
             onTemplateBodySegmentChange: handleTemplateBodySegmentChange,
             onAddTemplateBodySegment: addTemplateBodySegment,
             onRemoveTemplateBodySegment: removeTemplateBodySegment,
@@ -12031,6 +12284,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
             onTemplatePositionChange: handleTemplatePositionChange,
             onTemplateEditorLayerMove: handleTemplateEditorLayerMove,
             onResetTemplatePositions: resetTemplatePositions,
+            onDuplicateTemplate: duplicateCertificateTemplate,
             onTemplateFileChange: setTemplateFile,
             onSaveTemplate: saveCertificateTemplate,
             onSelectTemplate: selectTemplate,
@@ -18153,7 +18407,9 @@ function CertificatesWorkspaceView({
         try {
           const pdfSource = await resolveStoredCertificatePdf(certificate, request, student);
           const storedBlob = await loadStoredCertificatePdfBlob(pdfSource);
-          if (!isLetterPortraitPdf(await storedBlob.arrayBuffer())) nonLetterCount += 1;
+          const expectedPage =
+            getCertificatePageFromPdfMetadata(certificate) || getCertificateRenderPage(null, request);
+          if (!isCertificatePdfPage(await storedBlob.arrayBuffer(), expectedPage)) nonLetterCount += 1;
           await onPersistCertificatePdfRepair?.(certificate, request, pdfSource, false);
           normalizedCount += 1;
         } catch (error) {
@@ -18165,7 +18421,7 @@ function CertificatesWorkspaceView({
       const consistency = await onRepairCertificateHistoryConsistency?.() || { synchronized: 0, dated: 0, metadata: 0 };
 
       setCertificateRepairMessage(
-        `Reparación terminada: ${normalizedCount} PDFs vinculados, ${consistency.metadata} lotes enriquecidos, ${consistency.synchronized} estados sincronizados, ${consistency.dated} fechas recuperadas, ${nonLetterCount} PDFs no Carta detectados y ${skippedCount} omitidos.`
+        `Reparación terminada: ${normalizedCount} PDFs vinculados, ${consistency.metadata} lotes enriquecidos, ${consistency.synchronized} estados sincronizados, ${consistency.dated} fechas recuperadas, ${nonLetterCount} PDFs con tamaño distinto al registrado y ${skippedCount} omitidos.`
       );
     } catch (error) {
       console.error("No se pudo reparar el historial de certificados:", error);
@@ -18251,6 +18507,7 @@ function CertificatesWorkspaceView({
         certificateTemplateImageDataUrl: certificateTemplate.templateImageDataUrl,
         certificateTemplateStoragePath: certificateTemplate.storagePath,
         certificateTemplatePositions: certificateTemplate.positions,
+        ...getCertificateTemplateSnapshotFormat(certificateTemplate),
         level: certificateGeneratorForm.level || certificateTemplate.level || "No aplica",
         group: certificateGeneratorForm.group,
         teacherName: certificateGeneratorForm.teacherName || teacherSigner?.name || "",
@@ -19599,10 +19856,11 @@ function RequestDetailCard({
         `Preparando PDF consolidado con ${certificateStudentsWithFolios.length} certificados...`
       );
 
+      const bulkPage = getCertificateRenderPage(selectedCertificateTemplate, request);
       const pdf = new jsPDF({
-        orientation: CERTIFICATE_PAGE.orientation,
+        orientation: bulkPage.orientation,
         unit: "pt",
-        format: [CERTIFICATE_PAGE.widthPt, CERTIFICATE_PAGE.heightPt],
+        format: [bulkPage.widthPt, bulkPage.heightPt],
       });
 
       for (let index = 0; index < certificateStudentsWithFolios.length; index += 1) {
@@ -20698,7 +20956,6 @@ function openCertificateActionWindow(message) {
         <title>Certificado</title>
         <style>
           * { box-sizing: border-box; }
-          @page { size: Letter portrait; margin: 0; }
           html, body { width: 100%; min-height: 100%; margin: 0; padding: 0; }
           body { display: grid; place-items: center; font-family: Arial, sans-serif; color: #17345f; background: #f5f8fb; }
           body.ready { display: block; background: #fff; }
@@ -20709,13 +20966,9 @@ function openCertificateActionWindow(message) {
           .print-controls button { min-height: 38px; padding: 8px 14px; cursor: pointer; }
           body.print-mode { justify-items: center; }
           body.print-mode .print-controls { display: block; }
-          body.print-mode iframe { width: ${CERTIFICATE_PAGE.widthIn}in; height: ${CERTIFICATE_PAGE.heightIn}in; margin: 0 auto; }
-          @media print {
-            html, body { width: ${CERTIFICATE_PAGE.widthIn}in; height: ${CERTIFICATE_PAGE.heightIn}in; overflow: hidden; }
-            .print-controls { display: none !important; }
-            iframe { width: ${CERTIFICATE_PAGE.widthIn}in !important; height: ${CERTIFICATE_PAGE.heightIn}in !important; }
-          }
+          @media print { .print-controls { display: none !important; } }
         </style>
+        <style id="certificate-page-style">${buildCertificatePrintPageCss(CERTIFICATE_PAGE)}</style>
       </head>
       <body>
         <main id="certificate-status"><h1>${escapePrintableHtml(message)}</h1><p>No cierres esta pestaña.</p></main>
@@ -20734,6 +20987,9 @@ function openCertificateActionWindow(message) {
               if (!objectUrl) return;
               URL.revokeObjectURL(objectUrl);
               objectUrl = '';
+            };
+            const applyPageCss = (css) => {
+              if (typeof css === 'string') document.getElementById('certificate-page-style').textContent = css;
             };
             const showError = (technicalMessage, port) => {
               window.clearTimeout(loadTimer);
@@ -20759,6 +21015,7 @@ function openCertificateActionWindow(message) {
               window.clearTimeout(releaseTimer);
               releaseObjectUrl();
               objectUrl = URL.createObjectURL(payload.blob);
+              applyPageCss(payload.pageCss);
               document.title = payload.fileName || 'Certificado.pdf';
               frame.title = payload.fileName || 'Certificado PDF';
               document.body.classList.toggle('print-mode', Boolean(payload.print));
@@ -20813,15 +21070,34 @@ function renderCertificateActionWindowError(actionWindow, message) {
   actionWindow.document.close();
 }
 
-function openCertificatePdfBlob(actionWindow, pdfBlob, fileName = "certificado.pdf") {
-  deliverCertificatePdfToWindow(actionWindow, pdfBlob, { fileName, print: false });
+// CSS de impresión de la pestaña del PDF con la hoja física del documento (carta vertical por defecto).
+function buildCertificatePrintPageCss(page = CERTIFICATE_PAGE) {
+  const width = `${page.widthIn}in`;
+  const height = `${page.heightIn}in`;
+
+  return `
+    @page { size: ${width} ${height}; margin: 0; }
+    body.print-mode iframe { width: ${width}; height: ${height}; margin: 0 auto; }
+    @media print {
+      html, body { width: ${width}; height: ${height}; overflow: hidden; }
+      iframe { width: ${width} !important; height: ${height} !important; }
+    }
+  `;
 }
 
-function renderCertificatePrintWindow(printWindow, pdfBlob, fileName) {
-  deliverCertificatePdfToWindow(printWindow, pdfBlob, { fileName, print: true });
+function openCertificatePdfBlob(actionWindow, pdfBlob, fileName = "certificado.pdf", page = CERTIFICATE_PAGE) {
+  deliverCertificatePdfToWindow(actionWindow, pdfBlob, { fileName, print: false, page });
 }
 
-function deliverCertificatePdfToWindow(actionWindow, pdfBlob, { fileName = "certificado.pdf", print = false } = {}) {
+function renderCertificatePrintWindow(printWindow, pdfBlob, fileName, page = CERTIFICATE_PAGE) {
+  deliverCertificatePdfToWindow(printWindow, pdfBlob, { fileName, print: true, page });
+}
+
+function deliverCertificatePdfToWindow(
+  actionWindow,
+  pdfBlob,
+  { fileName = "certificado.pdf", print = false, page = CERTIFICATE_PAGE } = {}
+) {
   if (!actionWindow || actionWindow.closed) {
     throw new Error("La pestaña del PDF se cerró antes de recibir el archivo.");
   }
@@ -20844,7 +21120,7 @@ function deliverCertificatePdfToWindow(actionWindow, pdfBlob, { fileName = "cert
 
   try {
     actionWindow.postMessage(
-      { type: "certificate-pdf", blob: pdfBlob, fileName, print },
+      { type: "certificate-pdf", blob: pdfBlob, fileName, print, pageCss: buildCertificatePrintPageCss(page) },
       window.location.origin,
       [channel.port2]
     );
@@ -20919,6 +21195,35 @@ function buildGeneratedCertificatePdfStoragePath(request, student, fileName) {
   return `printshop/generated-certificates/${requestSegment}/${year}/${safeCode}.pdf`;
 }
 
+// html2canvas dibuja las imágenes en el rectángulo del elemento sin aplicar object-fit.
+function fitCertificatePdfImages(originalStage, clonedStage, exportWidth, exportHeight) {
+  const selector = ".certificate-template-background, .certificate-template-custom-image, .certificate-template-signature img";
+  const originals = [...originalStage.querySelectorAll(selector)];
+  const images = [...clonedStage.querySelectorAll(selector)];
+
+  images.forEach((image, index) => {
+    const original = originals[index];
+    if (!original?.naturalWidth || !original.naturalHeight) return;
+
+    const isBackground = image.classList.contains("certificate-template-background");
+    const computed = image.ownerDocument.defaultView.getComputedStyle(image);
+    const width = isBackground ? exportWidth : Number.parseFloat(computed.width);
+    const height = isBackground ? exportHeight : Number.parseFloat(computed.height);
+    if (!(width > 0) || !(height > 0)) return;
+
+    const scale = computed.objectFit === "cover"
+      ? Math.max(width / original.naturalWidth, height / original.naturalHeight)
+      : Math.min(width / original.naturalWidth, height / original.naturalHeight);
+    const fittedWidth = original.naturalWidth * scale;
+    const fittedHeight = original.naturalHeight * scale;
+    image.style.setProperty("width", `${fittedWidth}px`, "important");
+    image.style.setProperty("height", `${fittedHeight}px`, "important");
+    if (isBackground) {
+      image.style.inset = `${(height - fittedHeight) / 2}px auto auto ${(width - fittedWidth) / 2}px`;
+    }
+  });
+}
+
 async function appendCertificateElementToPdf(pdf, element, addPage = false) {
   if (!element) {
     throw new Error("No se encontró el certificado para generar el PDF.");
@@ -20937,10 +21242,18 @@ async function appendCertificateElementToPdf(pdf, element, addPage = false) {
   previewViewport?.classList.add("pdf-export-active");
 
   try {
-    const exportWidth = CERTIFICATE_PAGE.widthPx;
-    const exportHeight = CERTIFICATE_PAGE.heightPx;
+    const page = getCertificatePageFromElement(element);
+    const exportWidth = page.widthPx;
+    const exportHeight = page.heightPx;
     const canvas = await html2canvas(element, {
-      scale: 3,
+      scale: Math.min(
+        3,
+        4096 / Math.max(exportWidth, exportHeight),
+        Math.sqrt(12_000_000 / (exportWidth * exportHeight))
+      ),
+      onclone: (_clonedDocument, clonedStage) => {
+        fitCertificatePdfImages(element, clonedStage, exportWidth, exportHeight);
+      },
       useCORS: true,
       allowTaint: false,
       backgroundColor: "#ffffff",
@@ -20956,7 +21269,7 @@ async function appendCertificateElementToPdf(pdf, element, addPage = false) {
     const imageData = canvas.toDataURL("image/png", 1.0);
 
     if (addPage) {
-      pdf.addPage([CERTIFICATE_PAGE.widthPt, CERTIFICATE_PAGE.heightPt], CERTIFICATE_PAGE.orientation);
+      pdf.addPage([page.widthPt, page.heightPt], page.orientation);
     }
 
     const pageWidth = pdf.internal.pageSize.getWidth();
@@ -20971,10 +21284,11 @@ async function appendCertificateElementToPdf(pdf, element, addPage = false) {
 }
 
 async function buildCertificatePdfBlobFromElement(element) {
+  const page = getCertificatePageFromElement(element);
   const pdf = new jsPDF({
-    orientation: CERTIFICATE_PAGE.orientation,
+    orientation: page.orientation,
     unit: "pt",
-    format: [CERTIFICATE_PAGE.widthPt, CERTIFICATE_PAGE.heightPt],
+    format: [page.widthPt, page.heightPt],
   });
 
   await appendCertificateElementToPdf(pdf, element, false);
@@ -20989,6 +21303,7 @@ async function buildDetachedCertificatePdfBlob({
   teacherSigner,
   certificateTemplate,
 }) {
+  const page = getCertificateRenderPage(certificateTemplate, request);
   const host = document.createElement("div");
   host.className = "bulk-certificate-render-zone";
   host.setAttribute("aria-hidden", "true");
@@ -20996,8 +21311,8 @@ async function buildDetachedCertificatePdfBlob({
     position: "fixed",
     left: "-12000px",
     top: "0",
-    width: `${CERTIFICATE_PAGE.widthPx}px`,
-    height: `${CERTIFICATE_PAGE.heightPx}px`,
+    width: `${page.widthPx}px`,
+    height: `${page.heightPx}px`,
     overflow: "hidden",
     pointerEvents: "none",
     zIndex: "-1",
@@ -21244,6 +21559,8 @@ function HiddenBulkCertificateStages({
 }) {
   if (!request || !Array.isArray(students) || students.length === 0) return null;
 
+  const page = getCertificateRenderPage(certificateTemplate, request);
+
   return (
     <div
       className="bulk-certificate-render-zone"
@@ -21252,8 +21569,8 @@ function HiddenBulkCertificateStages({
         position: "fixed",
         left: "-12000px",
         top: 0,
-        width: `${CERTIFICATE_PAGE.widthPx}px`,
-        height: `${CERTIFICATE_PAGE.heightPx}px`,
+        width: `${page.widthPx}px`,
+        height: `${page.heightPx}px`,
         overflow: "hidden",
         pointerEvents: "none",
         opacity: 0,
@@ -21324,12 +21641,16 @@ function CertificateStaticStage({
   const templatePositions = normalizeCertificateTemplatePositions(
     certificateTemplate?.positions || request.certificateTemplatePositions
   );
+  const templateSheet = resolveCertificateTemplateSheet(certificateTemplate, request);
+  const templateLayerOrder = resolveCertificateTemplateLayerOrder(certificateTemplate, request);
+  const templateBackgroundVisible = isCertificateTemplateBackgroundVisible(certificateTemplate, request);
 
   return (
     <div
       ref={elementRef}
       className={`certificate-preview-stage ${templateImageUrl ? "template-mode" : ""}`}
-      style={{ ...CERTIFICATE_STAGE_STYLE, "--certificate-level-color": levelColor }}
+      style={{ ...getCertificateStageStyle(templateSheet), "--certificate-level-color": levelColor }}
+      {...getCertificatePageDataAttributes(templateSheet)}
     >
       {!templateImageUrl && (certificateTemplate || request.certificateTemplateId) ? (
         <div className="certificate-template-loading">
@@ -21338,6 +21659,9 @@ function CertificateStaticStage({
       ) : templateImageUrl ? (
         <CertificateTemplateOverlay
           templateImageUrl={templateImageUrl}
+          sheet={templateSheet}
+          layerOrder={templateLayerOrder}
+          backgroundVisible={templateBackgroundVisible}
           positions={templatePositions}
           student={student}
           issueDate={issueDate}
@@ -21500,6 +21824,10 @@ function CertificatePreviewCard({
   const templatePositions = normalizeCertificateTemplatePositions(
     certificateTemplate?.positions || safeRequest.certificateTemplatePositions
   );
+  const templateSheet = resolveCertificateTemplateSheet(certificateTemplate, safeRequest);
+  const templateLayerOrder = resolveCertificateTemplateLayerOrder(certificateTemplate, safeRequest);
+  const templateBackgroundVisible = isCertificateTemplateBackgroundVisible(certificateTemplate, safeRequest);
+  const templatePage = getCertificatePage(templateSheet);
 
   useEffect(() => {
     let cancelled = false;
@@ -21555,8 +21883,8 @@ function CertificatePreviewCard({
       if (!availableWidth || !availableHeight) return;
 
       const nextScale = Math.min(
-        availableWidth / CERTIFICATE_PAGE.widthPx,
-        availableHeight / CERTIFICATE_PAGE.heightPx,
+        availableWidth / templatePage.widthPx,
+        availableHeight / templatePage.heightPx,
         1
       );
       setPreviewScale((current) => Math.abs(current - nextScale) > 0.001 ? nextScale : current);
@@ -21573,7 +21901,7 @@ function CertificatePreviewCard({
       resizeObserver?.disconnect();
       window.removeEventListener("resize", updatePreviewScale);
     };
-  }, []);
+  }, [templatePage.widthPx, templatePage.heightPx]);
 
   if (!request || !student) return null;
 
@@ -21686,7 +22014,8 @@ function CertificatePreviewCard({
       openCertificatePdfBlob(
         previewWindow,
         pdfBlob,
-        `${sanitizePdfFileName(`${student.certificateFolio || "certificado"}-${student.name || "alumno"}`)}.pdf`
+        `${sanitizePdfFileName(`${student.certificateFolio || "certificado"}-${student.name || "alumno"}`)}.pdf`,
+        templatePage
       );
     } catch (error) {
       console.error("No se pudo abrir la vista completa del certificado:", error);
@@ -21714,7 +22043,8 @@ function CertificatePreviewCard({
       renderCertificatePrintWindow(
         printWindow,
         pdfBlob,
-        `${sanitizePdfFileName(`${student.certificateFolio || "certificado"}-${student.name || "alumno"}`)}.pdf`
+        `${sanitizePdfFileName(`${student.certificateFolio || "certificado"}-${student.name || "alumno"}`)}.pdf`,
+        templatePage
       );
     } catch (error) {
       console.error("No se pudo imprimir el certificado:", error);
@@ -21761,19 +22091,24 @@ function CertificatePreviewCard({
 
       {generationMessage && <div className="message-box certificate-generation-message">{generationMessage}</div>}
 
-      <div ref={previewViewportRef} className="certificate-preview-viewport">
+      <div
+        ref={previewViewportRef}
+        className="certificate-preview-viewport"
+        style={{ aspectRatio: `${templatePage.widthPx} / ${templatePage.heightPx}` }}
+      >
         <div
           className="certificate-preview-scale-layer"
           style={{
-            width: `${CERTIFICATE_PAGE.widthPx}px`,
-            height: `${CERTIFICATE_PAGE.heightPx}px`,
+            width: `${templatePage.widthPx}px`,
+            height: `${templatePage.heightPx}px`,
             transform: `translate(-50%, -50%) scale(${previewScale})`,
           }}
         >
           <div
             ref={certificateRef}
             className={`certificate-preview-stage ${templateImageUrl ? "template-mode" : ""}`}
-            style={{ ...CERTIFICATE_STAGE_STYLE, "--certificate-level-color": levelColor }}
+            style={{ ...getCertificateStageStyle(templateSheet), "--certificate-level-color": levelColor }}
+            {...getCertificatePageDataAttributes(templateSheet)}
           >
         {!templateImageUrl && (certificateTemplate || request.certificateTemplateId) ? (
           <div className="certificate-template-loading">
@@ -21782,6 +22117,9 @@ function CertificatePreviewCard({
         ) : templateImageUrl ? (
           <CertificateTemplateOverlay
             templateImageUrl={templateImageUrl}
+            sheet={templateSheet}
+            layerOrder={templateLayerOrder}
+            backgroundVisible={templateBackgroundVisible}
             positions={templatePositions}
             student={student}
             issueDate={issueDate}
@@ -21892,8 +22230,18 @@ function CertificatePreviewCard({
   );
 }
 
+// Orden de capas del certificado: la primera clave queda al fondo y la última al frente.
+function getCertificateLayerStyle(layerOrder, elementKey) {
+  const index = Array.isArray(layerOrder) ? layerOrder.indexOf(elementKey) : -1;
+
+  return index >= 0 ? { zIndex: 10 + index } : {};
+}
+
 function CertificateTemplateOverlay({
   templateImageUrl,
+  sheet = null,
+  layerOrder = [],
+  backgroundVisible = true,
   positions,
   student,
   issueDate,
@@ -21915,18 +22263,35 @@ function CertificateTemplateOverlay({
     programLabel
   );
 
+  const layerStyle = (elementKey) => getCertificateLayerStyle(layerOrder, elementKey);
+
   return (
     <div className="certificate-template-stage">
-      <img
-        src={templateImageUrl}
-        alt="Plantilla de certificado"
-        className="certificate-template-background"
-      />
+      {backgroundVisible && (sheet ? (
+        // html2canvas no soporta object-fit: con hoja explícita el fondo se ajusta con background-size.
+        <div
+          role="img"
+          aria-label="Plantilla de certificado"
+          className="certificate-template-background"
+          style={{
+            backgroundImage: `url("${templateImageUrl}")`,
+            backgroundSize: sheet.backgroundFit,
+            backgroundPosition: "center",
+            backgroundRepeat: "no-repeat",
+          }}
+        />
+      ) : (
+        <img
+          src={templateImageUrl}
+          alt="Plantilla de certificado"
+          className="certificate-template-background"
+        />
+      ))}
 
       {positions.studentName?.active !== false && (
         <div
           className="certificate-template-student-name"
-          style={getTemplateTextStyle(positions.studentName)}
+          style={{ ...getTemplateTextStyle(positions.studentName), ...layerStyle("studentName") }}
         >
           {student.name}
         </div>
@@ -21935,7 +22300,7 @@ function CertificateTemplateOverlay({
       {positions.bodyText?.active !== false && (
         <div
           className="certificate-template-body-text"
-          style={getTemplateTextStyle(positions.bodyText)}
+          style={{ ...getTemplateTextStyle(positions.bodyText), ...layerStyle("bodyText") }}
         >
           <CertificateBodySegments segments={resolvedBodySegments} />
         </div>
@@ -21944,7 +22309,7 @@ function CertificateTemplateOverlay({
       {positions.date?.active !== false && (
         <div
           className="certificate-template-date"
-          style={getTemplateTextStyle(positions.date)}
+          style={{ ...getTemplateTextStyle(positions.date), ...layerStyle("date") }}
         >
           {issueDate}
         </div>
@@ -21953,7 +22318,7 @@ function CertificateTemplateOverlay({
       {positions.principalSignature?.active !== false && (
         <div
           className="certificate-template-signature"
-          style={getTemplateSignatureBoxStyle(positions.principalSignature)}
+          style={{ ...getTemplateSignatureBoxStyle(positions.principalSignature), ...layerStyle("principalSignature") }}
         >
           <img src={principalSignatureUrl} alt={`Firma de ${principalName}`} />
         </div>
@@ -21962,7 +22327,7 @@ function CertificateTemplateOverlay({
       {positions.principalName?.active !== false && (
         <div
           className="certificate-template-signer-name"
-          style={getTemplateTextStyle(positions.principalName)}
+          style={{ ...getTemplateTextStyle(positions.principalName), ...layerStyle("principalName") }}
         >
           <strong>{principalName}</strong>
           <span>{principalRole}</span>
@@ -21972,7 +22337,7 @@ function CertificateTemplateOverlay({
       {positions.teacherSignature?.active !== false && (
         <div
           className="certificate-template-signature"
-          style={getTemplateSignatureBoxStyle(positions.teacherSignature)}
+          style={{ ...getTemplateSignatureBoxStyle(positions.teacherSignature), ...layerStyle("teacherSignature") }}
         >
           <img src={teacherSignatureUrl} alt={`Firma de ${teacherName}`} />
         </div>
@@ -21981,7 +22346,7 @@ function CertificateTemplateOverlay({
       {positions.teacherName?.active !== false && (
         <div
           className="certificate-template-signer-name"
-          style={getTemplateTextStyle(positions.teacherName)}
+          style={{ ...getTemplateTextStyle(positions.teacherName), ...layerStyle("teacherName") }}
         >
           <strong>{teacherName}</strong>
           <span>{teacherRole}</span>
@@ -21993,14 +22358,14 @@ function CertificateTemplateOverlay({
           src={student.qrDataUrl}
           alt={`QR de validación de ${student.name}`}
           className="certificate-template-qr"
-          style={getTemplateElementStyle(positions.qr, { size: true })}
+          style={{ ...getTemplateElementStyle(positions.qr, { size: true }), ...layerStyle("qr") }}
         />
       )}
 
       {positions.folio?.active !== false && (
         <div
           className="certificate-template-folio"
-          style={getTemplateTextStyle(positions.folio)}
+          style={{ ...getTemplateTextStyle(positions.folio), ...layerStyle("folio") }}
         >
           <strong>Verify certificate</strong>
           <span>{student.certificateFolio}</span>
@@ -22014,7 +22379,10 @@ function CertificateTemplateOverlay({
             src={customImage.imageDataUrl || customImage.imageUrl}
             alt={customImage.label || "Imagen personalizada"}
             className="certificate-template-custom-image"
-            style={getTemplateCustomImageStyle(customImage)}
+            style={{
+              ...getTemplateCustomImageStyle(customImage),
+              ...layerStyle(getTemplateCustomImageKey(customImage.id)),
+            }}
           />
         )
       )}
@@ -22024,7 +22392,10 @@ function CertificateTemplateOverlay({
           <div
             key={customText.id}
             className="certificate-template-custom-text"
-            style={getTemplateCustomTextStyle(customText)}
+            style={{
+              ...getTemplateCustomTextStyle(customText),
+              ...layerStyle(getTemplateCustomTextKey(customText.id)),
+            }}
           >
             <CertificateBodySegments segments={getResolvedCustomTextSegments(customText, programLabel)} />
           </div>
@@ -22335,6 +22706,7 @@ function CertificateTemplateStudio(props) {
       const target = event.target.closest?.("a[href], button");
       if (!target || rootRef.current?.contains(target)) return;
       if (!target.closest(".printshop-template-hub-tabs, .printshop-section-tabs, .sidebar-nav, .mobile-bottom-nav") && target.tagName !== "A") return;
+      if (target.matches(".active, [aria-current=page]")) return;
       if (!window.confirm("Hay cambios sin guardar. ¿Quieres salir del editor?")) {
         event.preventDefault();
         event.stopPropagation();
@@ -22584,7 +22956,7 @@ function CertificateTemplateStudio(props) {
                       <details className="is-wide"><summary>Notas internas</summary><textarea aria-label="Notas internas" name="notes" value={templateForm.notes} onChange={changeDocument} disabled={disabled} /></details>
                     </div>
                   </section>
-                  <CertificateStudioSheet sheet={sheet} page={page} valid={validSheet} onChange={setSheet} disabled={disabled} />
+                  <CertificateStudioSheet sheet={sheet} valid={validSheet} onChange={setSheet} disabled={disabled} />
                   <section className="certificate-studio-card">
                     <h3>Elementos</h3>
                     <div className="certificate-studio-element-buttons">
@@ -22637,7 +23009,7 @@ function CertificateTemplateStudio(props) {
                   layers={layers} imageUrl={imageUrl} backgroundVisible={templateForm.backgroundVisible !== false}
                   selectedKey={selectedKey} locks={templateForm.layerLocks || {}}
                   onSelect={setSelectedKey} onToggle={toggleVisibility} onLock={toggleLock}
-                  onDuplicate={duplicateLayer} onDelete={removeLayer} onReorder={reorderLayer} disabled={disabled}
+                  onRename={(layer, label) => updateLayer(layer, { label })} onDuplicate={duplicateLayer} onDelete={removeLayer} onReorder={reorderLayer} disabled={disabled}
                 />
               )}
             </div>
@@ -22653,11 +23025,13 @@ function CertificateTemplateStudio(props) {
   );
 }
 
-function CertificateStudioSheet({ sheet, page, valid, disabled, onChange }) {
+function CertificateStudioSheet({ sheet, valid, disabled, onChange }) {
   const unit = sheet.unit || "in";
   const multiplier = certificateStudioUnits[unit];
   const number = new Intl.NumberFormat("es-MX", { maximumFractionDigits: 4 });
   const landscape = sheet.orientation === "landscape";
+  const width = (landscape ? sheet.heightMm : sheet.widthMm) / multiplier;
+  const height = (landscape ? sheet.widthMm : sheet.heightMm) / multiplier;
 
   function editDimension(axis, event) {
     const value = event.target.value;
@@ -22693,13 +23067,13 @@ function CertificateStudioSheet({ sheet, page, valid, disabled, onChange }) {
         </label>
         {sheet.format === "custom" && (
           <>
-            <label>Ancho<input type="number" min="0.0001" step="any" value={(landscape ? sheet.heightMm : sheet.widthMm) ? Number(((landscape ? sheet.heightMm : sheet.widthMm) / multiplier).toFixed(5)) : ""} onChange={(event) => editDimension("width", event)} disabled={disabled} required /></label>
-            <label>Alto<input type="number" min="0.0001" step="any" value={(landscape ? sheet.widthMm : sheet.heightMm) ? Number(((landscape ? sheet.widthMm : sheet.heightMm) / multiplier).toFixed(5)) : ""} onChange={(event) => editDimension("height", event)} disabled={disabled} required /></label>
+            <label>Ancho<input type="number" min="0.0001" step="any" value={width ? Number(width.toFixed(5)) : ""} onChange={(event) => editDimension("width", event)} disabled={disabled} required /></label>
+            <label>Alto<input type="number" min="0.0001" step="any" value={height ? Number(height.toFixed(5)) : ""} onChange={(event) => editDimension("height", event)} disabled={disabled} required /></label>
             <label className="is-wide">Unidad<select value={unit} onChange={(event) => onChange({ unit: event.target.value })} disabled={disabled}>{Object.entries(certificateStudioUnitNames).map(([code, label]) => <option value={code} key={code}>{label}</option>)}</select></label>
           </>
         )}
         {valid ? (
-          <output className="certificate-studio-size is-wide">Tamaño de hoja: {number.format(page.widthIn * 25.4 / multiplier)} × {number.format(page.heightIn * 25.4 / multiplier)} {unit}</output>
+          <output className="certificate-studio-size is-wide">Tamaño de hoja: {number.format(width)} × {number.format(height)} {unit}</output>
         ) : (
           <p className="certificate-studio-warning is-wide" role="alert">Introduce un ancho y un alto válidos para generar el PDF.</p>
         )}
@@ -22827,7 +23201,7 @@ function CertificateStudioSegments({ mainSegments, customText, programLabel, dis
   );
 }
 
-function CertificateStudioLayers({ layers, imageUrl, backgroundVisible, selectedKey, locks, onSelect, onToggle, onLock, onDuplicate, onDelete, onReorder, disabled }) {
+function CertificateStudioLayers({ layers, imageUrl, backgroundVisible, selectedKey, locks, onSelect, onToggle, onLock, onRename, onDuplicate, onDelete, onReorder, disabled }) {
   const [actions, setActions] = useState("");
   const items = [...layers].reverse();
   if (imageUrl) items.push({ key: "background", label: "Imagen base", kind: "background", data: { active: backgroundVisible } });
@@ -22851,6 +23225,7 @@ function CertificateStudioLayers({ layers, imageUrl, backgroundVisible, selected
               {!isBackground && <CertificateStudioIconButton label={`Acciones de ${layer.label}`} icon="⋮" pressed={isOpen} onClick={() => setActions(isOpen ? "" : layer.key)} />}
               {isOpen && !isBackground && (
                 <div className="certificate-studio-layer-more">
+                  {isCustom && <label className="certificate-studio-field">Nombre de la capa<input value={layer.label} onChange={(event) => onRename(layer, event.target.value)} disabled={disabled || isLocked} /></label>}
                   {isCustom && <button type="button" disabled={disabled} onClick={() => onDuplicate(layer)}>Duplicar</button>}
                   <button type="button" disabled={disabled || index === 0} onClick={() => onReorder(layer.key, 1)}>Subir</button>
                   <button type="button" disabled={disabled || index === layers.length - 1} onClick={() => onReorder(layer.key, -1)}>Bajar</button>

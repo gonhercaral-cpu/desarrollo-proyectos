@@ -46,7 +46,7 @@ html[data-theme="dark"] :is(.certificate-studio, .certificate-studio-catalog) {
   display: none;
 }
 
-.certificate-studio :is(h2, h3, p),
+.certificate-studio :is(h2, h3, p, label),
 .certificate-studio-catalog :is(h2, h3, p) {
   margin: 0;
 }
@@ -57,7 +57,7 @@ html[data-theme="dark"] :is(.certificate-studio, .certificate-studio-catalog) {
   font: inherit;
 }
 
-.certificate-studio :is(button, input:not([type="checkbox"]):not([type="file"]), select, textarea),
+.certificate-studio :where(button, input:not([type="checkbox"]):not([type="file"]), select, textarea),
 .certificate-studio-catalog :is(button, input, select) {
   min-inline-size: 0;
   border: 1px solid var(--studio-border);
@@ -72,7 +72,7 @@ html[data-theme="dark"] :is(.certificate-studio, .certificate-studio-catalog) {
   padding: 4px 8px;
 }
 
-.certificate-studio :is(input:not([type="checkbox"]):not([type="file"]), textarea),
+.certificate-studio :where(input:not([type="checkbox"]):not([type="file"]), textarea),
 .certificate-studio-catalog input {
   width: 100%;
   min-height: 30px;
@@ -88,6 +88,9 @@ html[data-theme="dark"] :is(.certificate-studio, .certificate-studio-catalog) {
 }
 
 .certificate-studio input[type="checkbox"] {
+  flex: none;
+  inline-size: 14px;
+  block-size: 14px;
   accent-color: var(--studio-primary);
 }
 
@@ -158,7 +161,8 @@ html[data-theme="dark"] :is(.certificate-studio, .certificate-studio-catalog) {
   flex-wrap: wrap;
 }
 
-.certificate-studio-status {
+.certificate-studio label.certificate-studio-status {
+  margin: 0;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -169,8 +173,8 @@ html[data-theme="dark"] :is(.certificate-studio, .certificate-studio-catalog) {
 .certificate-studio-status input {
   appearance: none;
   position: relative;
-  width: 29px;
-  height: 16px;
+  inline-size: 29px;
+  block-size: 16px;
   border-radius: 9px;
   background: var(--studio-muted);
   cursor: pointer;
@@ -276,6 +280,12 @@ html[data-theme="dark"] .certificate-studio :is(.certificate-studio-pending, .ce
 
 .certificate-studio-search input {
   flex: 1;
+}
+
+.certificate-studio-search select {
+  width: auto;
+  flex: none;
+  max-width: 45%;
 }
 
 .certificate-studio-scroll {
@@ -859,6 +869,11 @@ html[data-theme="dark"] .certificate-studio :is(.certificate-studio-pending, .ce
   gap: 4px;
 }
 
+.certificate-studio-layer-more .certificate-studio-field {
+  width: 100%;
+  margin: 0;
+}
+
 .certificate-studio-preview-dialog[open] {
   display: flex;
   flex-direction: column;
@@ -967,4 +982,97 @@ html[data-theme="dark"] .certificate-studio :is(.certificate-studio-pending, .ce
   .certificate-studio-workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(370px, 62dvh) auto; }
   .certificate-studio-library { max-block-size: 145px; }
   .certificate-studio-tabs [role="tab"] { font-size: 12px; }
+}
+
+/* Comparte la franja superior entre el encabezado de Imprenta y su navegación. */
+.main-content .printshop-page:has(.certificate-studio) {
+  grid-template-columns: 148px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+}
+
+.main-content .printshop-page:has(.certificate-studio) > .printshop-topbar {
+  display: flex !important;
+  height: 56px !important;
+  min-height: 56px !important;
+  max-height: 56px !important;
+  margin: 0 !important;
+  padding: 6px 12px !important;
+  border: 0 !important;
+  border-radius: 9px !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+.main-content .printshop-page:has(.certificate-studio) .printshop-topbar-main {
+  grid-template-columns: 36px max-content !important;
+  gap: 8px !important;
+}
+
+.main-content .printshop-page:has(.certificate-studio) .printshop-topbar-module-icon {
+  width: 36px !important;
+  min-width: 36px !important;
+  height: 36px !important;
+  min-height: 36px !important;
+  border-radius: 9px !important;
+  background: var(--primary) !important;
+}
+
+.main-content .printshop-page:has(.certificate-studio) .printshop-topbar-module-icon svg {
+  width: 20px !important;
+  height: 20px !important;
+}
+
+.main-content .printshop-page:has(.certificate-studio) .printshop-topbar-copy h1 {
+  margin: 0 !important;
+  color: var(--text) !important;
+  -webkit-text-fill-color: var(--text) !important;
+  font-size: 20px !important;
+}
+
+.main-content .printshop-page:has(.certificate-studio) .printshop-topbar-copy .printshop-kicker {
+  color: var(--muted) !important;
+  -webkit-text-fill-color: var(--muted) !important;
+  font-size: 10px !important;
+}
+
+.main-content .printshop-page:has(.certificate-studio) .printshop-topbar-copy > p:not(.printshop-kicker),
+.main-content .printshop-page:has(.certificate-studio) > .printshop-topbar .printshop-search {
+  display: none !important;
+}
+
+.main-content .printshop-page:has(.certificate-studio) > .printshop-section-tabs {
+  flex-wrap: nowrap !important;
+  min-width: 0;
+  gap: 6px !important;
+  margin: 0 !important;
+  padding: 4px 1px !important;
+  overflow: auto hidden !important;
+  scrollbar-width: thin;
+}
+
+.main-content .printshop-page:has(.certificate-studio) > .printshop-section-tabs button {
+  flex: none;
+  min-height: 35px !important;
+  padding: 6px 9px !important;
+  font-size: 12px !important;
+  white-space: nowrap;
+  box-shadow: none !important;
+}
+
+.main-content .printshop-page:has(.certificate-studio) > .printshop-template-hub {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 680px) {
+  .main-content .printshop-page:has(.certificate-studio) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.main-content :is(.certificate-studio, .certificate-studio-catalog) .certificate-studio-panel-heading > h2 {
+  min-width: 0;
+  font-size: 15px !important;
+  line-height: 1.25 !important;
+  overflow-wrap: normal;
 }

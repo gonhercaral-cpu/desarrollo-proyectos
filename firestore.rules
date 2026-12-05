@@ -189,6 +189,24 @@ service cloud.firestore {
       return !(field in data) || data[field] is list;
     }
 
+    function validCertificateSheetLength(value) {
+      return value is number && value >= 50 && value <= 1200;
+    }
+
+    function validCertificateSheet(sheet) {
+      return sheet is map
+        && sheet.format in ["letter", "oficio", "legal", "a4", "a3", "a5", "tabloid", "custom"]
+        && sheet.orientation in ["portrait", "landscape"]
+        && sheet.unit in ["mm", "cm", "in"]
+        && sheet.backgroundFit in ["contain", "cover"]
+        && validCertificateSheetLength(sheet.widthMm)
+        && validCertificateSheetLength(sheet.heightMm);
+    }
+
+    function validOptionalCertificateSheetField(data, field) {
+      return !(field in data) || validCertificateSheet(data[field]);
+    }
+
 
 
     function validOptionalNumberField(data, field) {
@@ -1466,7 +1484,11 @@ service cloud.firestore {
       ])
         && validCertificateTemplateType(incomingData.certificateType)
         && validBoolField(incomingData, "active")
-        && validMapField(incomingData, "positions");
+        && validMapField(incomingData, "positions")
+        && validOptionalCertificateSheetField(incomingData, "sheet")
+        && validOptionalListField(incomingData, "layerOrder")
+        && (!("backgroundVisible" in incomingData) || incomingData.backgroundVisible is bool)
+        && (!("layerLocks" in incomingData) || incomingData.layerLocks is map);
     }
 
     function validCredentialTemplateData() {
@@ -1602,6 +1624,9 @@ service cloud.firestore {
         && validPrintRequestDeliveryType(incomingData.deliveryType)
         && validPrintRequestStatus(incomingData.status)
         && (!(("certificateTemplatePositions") in (incomingData)) || (incomingData)[("certificateTemplatePositions")] is map)
+        && validOptionalCertificateSheetField(incomingData, "certificateTemplateSheet")
+        && validOptionalListField(incomingData, "certificateTemplateLayerOrder")
+        && (!("certificateTemplateBackgroundVisible" in incomingData) || incomingData.certificateTemplateBackgroundVisible is bool)
         && validPrintRequestLevel(incomingData.level)
         && validListField(incomingData, "students")
         && (
@@ -1731,6 +1756,9 @@ service cloud.firestore {
           "certificateTemplateImageDataUrl",
           "certificateTemplateStoragePath",
           "certificateTemplatePositions",
+          "certificateTemplateSheet",
+          "certificateTemplateLayerOrder",
+          "certificateTemplateBackgroundVisible",
           "level",
           "group",
           "teacherName",
