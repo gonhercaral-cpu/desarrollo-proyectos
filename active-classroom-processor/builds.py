@@ -31,7 +31,7 @@ NS = {"p": P, "a": A, "r": R}
 for prefix, uri in NS.items():
     ET.register_namespace(prefix, uri)
 
-MAX_STATES = 200
+MAX_SLIDES = 200
 MAX_PART_BYTES = 32 * 1024 * 1024
 RASTER_BATCH = 20
 RENDER_DEADLINE_SECONDS = 240
@@ -118,25 +118,21 @@ def click_steps(root):
 
 
 def analyze_pptx(source):
-    """Plan raster states. More than 200 slides is an error; more than 200
-    states with at most 200 slides degrades every build slide to one static
-    state with the warning ``states-limit-static`` (GIFs are never expanded)."""
+    """Plan raster states. More than 200 slides is an error. The number of states
+    is not capped (each slide has at most 50 builds): callers render them in
+    batches of slides, so no build is degraded to static or truncated."""
     validate_office(source, "pptx")
     with zipfile.ZipFile(source) as archive:
         parts = slide_parts(archive)
-        if not 0 < len(parts) <= MAX_STATES:
-            raise ValueError("too-many-raster-states")
+        if not 0 < len(parts) <= MAX_SLIDES:
+            raise ValueError("too-many-slides")
         slides = []
         for index, part in enumerate(parts):
             steps, warnings = click_steps(ET.fromstring(read_part(archive, part)))
+            if "too-many-builds" in warnings:
+                raise ValueError("too-many-builds")
             slides.append({"index": index, "steps": steps, "warnings": warnings})
     states = sum(len(slide["steps"]) + 1 for slide in slides)
-    if states > MAX_STATES:
-        for slide in slides:
-            if slide["steps"]:
-                slide["steps"] = []
-                slide["warnings"] = [*slide["warnings"], "states-limit-static"]
-        states = len(slides)
     return {"slides": slides, "stateCount": states}
 
 

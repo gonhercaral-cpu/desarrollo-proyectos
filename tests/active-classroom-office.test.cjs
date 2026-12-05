@@ -75,60 +75,86 @@ test("tamaño exactamente en el límite sigue la ruta normal y errores del proce
   assert.equal(processingError({ response: { status: 422, data: { error: "unknown https://secret" } } }).message, "No se pudo procesar el documento. Reintenta o revisa el original.");
 });
 
-// Raster-state budget for native Google Slides (opt-in). Measured: E 156, S 155, D 104 time out; C 65 succeeds.
-const { HttpsError } = require("node:module").createRequire(require.resolve("../drive/package.json"))("firebase-functions/v2/https");
-const { NATIVE_MAX_RASTER_STATES, nativeRasterBudgetError, isNativeRasterBudget } = require("../drive/activeClassroomProcessingModel");
-function planOf(slideCount, stateCount) {
-  const extra = stateCount - slideCount; // Each slide has one base state plus its steps.
-  return { stateCount, slides: Array.from({ length: slideCount }, (_v, index) => ({ index, steps: Array.from({ length: Math.floor(extra / slideCount) + (index < extra % slideCount ? 1 : 0) }, () => ({})), warnings: [] })) };
-}
-function budgetClient(plan) {
-  const touched = []; const stages = []; const sentinel = new Error("convert-reached");
-  const convert = createProcessorClient({
+// Simulate the private HTTP processor and the object store, including the
+// create-only precondition used by signed PNG capabilities.
+const { rasterTargetPath, PPTX_PROCESSOR_VERSION } = require("../drive/activeClassroomProcessingModel");
+const { createHash } = require("node:crypto");
+const revision = "a".repeat(36);
+const source = { revision, processorVersion: PPTX_PROCESSOR_VERSION, extension: "pptx", original: { path: "source", generation: "1", sizeBytes: 1024, name: "Native.pptx" } };
+
+function batchFixture(stateCount, injectFailure) {
+  const count = Math.ceil(stateCount / 3);
+  const plan = { stateCount, slides: Array.from({ length: count }, (_value, index) => ({
+    index, steps: Array.from({ length: Math.min(2, stateCount - index * 3 - 1) }, (_, reveal) => [String(reveal + 1)]), warnings: [],
+  })) };
+  const buckets = new Map(), requests = [], progress = [];
+  const digest = index => createHash("sha256").update(String(index)).digest("hex");
+  const run = createProcessorClient({
     getUrl: () => "https://office-abc-uc.a.run.app",
-    getClient: async () => ({ request: async (request) => { const name = request.url.split("/").pop(); touched.push(name); if (name === "plan") return { data: plan }; throw sentinel; } }),
-    bucket: { file: () => ({ getSignedUrl: async (options) => { touched.push(options.contentType === "image/png" ? "sign-png" : "sign"); return ["capability"]; }, delete: async () => {} }) },
+    retryWait: async () => {},
+    getClient: async () => ({
+      async request({ url, data }) {
+        if (url.endsWith("/plan")) return { data: plan };
+        const states = data.stateUploadUrls.map((path, index) => path && ({ index, path }));
+        const wanted = states.filter(Boolean);
+        requests.push(wanted.map(state => state.index));
+        const fault = injectFailure?.(requests.length);
+        for (const state of fault ? wanted.slice(0, 2) : wanted) {
+          assert.equal(state.path, rasterTargetPath(revision, state.index));
+          assert.equal(buckets.has(state.path), false, "subida idempotente sin archivos duplicados");
+          buckets.set(state.path, { contentType: "image/png", size: 45, generation: "100" });
+        }
+        if (fault) throw fault;
+        return { data: { revision, processorVersion: PPTX_PROCESSOR_VERSION, pageCount: count, slides: plan.slides,
+          states: states.map(state => state && ({ sha256: digest(state.index), sizeBytes: 45, width: 10, height: 10 })),
+        } };
+      },
+    }),
+    bucket: { file: path => ({
+      name: path,
+      getSignedUrl: async () => [path],
+      setMetadata: async ({ metadata }) => { buckets.get(path).metadata = metadata; },
+      getMetadata: async () => [buckets.get(path)],
+      delete: async () => { buckets.delete(path); },
+    }) },
   });
-  const data = { revision: "a".repeat(36), processorVersion: "pptx-builds-png-v2", extension: "pptx", original: { path: "source", generation: "1", sizeBytes: 1024, name: "Native.pptx" } };
-  return { touched, stages, sentinel, run: (options = {}) => convert(data, { onStage: async (stage) => { stages.push(stage); }, ...options }) };
+  return { buckets, requests, progress, digest, run: () => run(source, { onProgress: async event => { progress.push(event); } }) };
 }
-test("presupuesto raster: helper tipado solo reconoce el error propio con detalles válidos", () => {
-  assert.equal(NATIVE_MAX_RASTER_STATES, 100);
-  assert.equal(nativeRasterBudgetError(100), null); assert.equal(nativeRasterBudgetError(undefined), null); assert.equal(nativeRasterBudgetError(100.5), null);
-  const error = nativeRasterBudgetError(156);
-  assert.equal(error.code, "resource-exhausted"); assert.deepEqual(error.details, { reason: "processorRasterStateBudget", stateCount: 156, limit: 100 });
-  assert.match(error.message, /156 estados.*hasta 100/); assert.equal(isNativeRasterBudget(error), true);
-  for (const other of [new HttpsError("resource-exhausted", "x"), new HttpsError("resource-exhausted", "x", { reason: "processorSourceSizeLimit" }), new HttpsError("data-loss", "x", error.details),
-    new HttpsError("resource-exhausted", "x", { reason: "processorRasterStateBudget", stateCount: 0, limit: 100 }), new HttpsError("resource-exhausted", "x", { reason: "processorRasterStateBudget", stateCount: 156, limit: 200 }), null]) assert.equal(isNativeRasterBudget(other), false);
+
+for (const stateCount of [40, 100, 101, 150, 300, 360]) {
+  test(`conversión por bloques conserva ${stateCount} estados completos y en orden`, async () => {
+    const f = batchFixture(stateCount);
+    const result = await f.run();
+    const states = result.pages.flatMap(page => {
+      assert.deepEqual(page.builds.map(build => build.order), page.builds.map((_, index) => index + 1));
+      return [page, ...page.builds];
+    });
+    assert.deepEqual(states.map(state => state.download.checksums.sha256), Array.from({ length: stateCount }, (_, index) => f.digest(index)));
+    assert.equal(f.buckets.size, stateCount);
+    assert.ok(f.requests.every(block => block.length <= 51));
+    assert.deepEqual(f.requests.flat(), Array.from({ length: stateCount }, (_, index) => index));
+    assert.deepEqual(f.progress[0], { done: 0, total: stateCount, retrying: false });
+    assert.deepEqual(f.progress.at(-1), { done: stateCount, total: stateCount, retrying: false });
+  });
+}
+
+test("un fallo recuperable reintenta el bloque parcial sin duplicar estados ni repetir bloques verificados", async () => {
+  const f = batchFixture(150, request => request === 2 && Object.assign(new Error("unavailable"), { response: { status: 503 } }));
+  await f.run();
+  assert.deepEqual(f.requests[1], f.requests[2]);
+  assert.equal(f.requests.filter(block => block.includes(0)).length, 1);
+  assert.equal(f.buckets.size, 150);
+  assert.ok(f.progress.some(item => item.done === 51 && item.retrying));
 });
-test("presupuesto raster: planes reales E156/S155/D104 se rechazan tras /plan y antes de firmar PNG o /convert", async () => {
-  for (const [slides, states] of [[105, 156], [50, 155], [40, 104], [40, 101]]) {
-    const c = budgetClient(planOf(slides, states));
-    await assert.rejects(c.run({ nativeSlidesFallback: true }), (error) => { assert.deepEqual(error.details, { reason: "processorRasterStateBudget", stateCount: states, limit: 100 }); return isNativeRasterBudget(error); });
-    assert.deepEqual(c.touched, ["sign", "sign", "plan"]); assert.deepEqual(c.stages, ["processor-auth", "storage-sign", "planning"]);
-  }
-});
-test("presupuesto raster: límite 100 sigue la ruta normal y llega a /convert", async () => {
-  const c = budgetClient(planOf(65, 100));
-  await assert.rejects(c.run({ nativeSlidesFallback: true }), (error) => error === c.sentinel);
-  assert.equal(c.touched.filter(name => name === "sign-png").length, 100); assert.equal(c.touched.at(-1), "convert"); assert.equal(c.stages.at(-1), "converting");
-});
-test("presupuesto raster: opción por defecto (PPTX subido) conserva el límite 200 y continúa a /convert", async () => {
-  for (const options of [undefined, {}, { nativeSlidesFallback: false }]) {
-    const c = budgetClient(planOf(40, 104));
-    await assert.rejects(c.run(options), (error) => error === c.sentinel);
-    assert.equal(c.touched.filter(name => name === "sign-png").length, 104); assert.equal(c.touched.at(-1), "convert");
-  }
-});
-test("presupuesto raster: plan inválido con 104 declarados es data-loss, no fallback", async () => {
-  const plan = planOf(40, 104); plan.stateCount = 105;
-  const c = budgetClient(plan);
-  await assert.rejects(c.run({ nativeSlidesFallback: true }), (error) => error.code === "data-loss" && !isNativeRasterBudget(error));
-  assert.deepEqual(c.touched, ["sign", "sign", "plan"]);
-});
-test("presupuesto raster: el límite de 250 MiB sigue antes de autenticar y sin llamar a la API", async () => {
-  const touched = [];
-  const convert = createProcessorClient({ getUrl: () => "https://office-abc-uc.a.run.app", getClient: async () => { touched.push("auth"); return { request: async () => touched.push("request") }; }, bucket: { file: () => ({ getSignedUrl: async () => { touched.push("sign"); return ["capability"]; } }) } });
-  await assert.rejects(convert({ revision: "a".repeat(36), processorVersion: "pptx-builds-png-v2", extension: "pptx", original: { path: "source", generation: "1", sizeBytes: 250 * 1024 * 1024 + 1, name: "Big.pptx" } }, { nativeSlidesFallback: true }), (error) => error.details.reason === "processorSourceSizeLimit");
-  assert.deepEqual(touched, []);
+
+test("si agota tiempo divide el bloque y un fallo definitivo elimina incluso los sub-bloques completados", async () => {
+  const failure = Object.assign(new Error("permanent"), { response: { status: 403 } });
+  const f = batchFixture(150, request => {
+    if (request === 2) return Object.assign(new Error("timeout"), { response: { status: 422, data: { error: "conversion-timeout" } } });
+    return request === 4 && failure;
+  });
+  await assert.rejects(f.run(), error => error === failure);
+  assert.deepEqual([...f.requests[2], ...f.requests[3]], f.requests[1]);
+  assert.equal(f.buckets.size, 0);
+  assert.ok(f.progress.every(item => item.done < item.total));
 });

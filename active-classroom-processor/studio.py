@@ -2,12 +2,18 @@
 
 Compatible elements are top-level, visible, uniquely identified shapes with a
 direct ``a:xfrm`` (off + ext): flat text boxes (no fields, no groups) and
-pictures. Text is editable only for a text box with exactly one plain run, so no
-run styling is lost; geometry stays editable even with several runs.
+pictures. Text of a flat text box is editable even with several runs and
+paragraphs: the new text is aligned with the old one and every kept character
+keeps the run (style, language, hyperlink) it came from. Style fields still need
+exactly one run. Any other visible top-level object (groups, tables,
+placeholders, connectors, rotated shapes...) is listed with ``removeOnly`` and
+can only be removed (``removeElement``), animated or not.
 Edits are applied to a new ZIP; the source is never modified and every other
 member (media included) is copied byte for byte with the existing ZIP helpers.
 """
 from collections import Counter
+from copy import deepcopy
+from difflib import SequenceMatcher
 from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
@@ -31,7 +37,7 @@ MAX_LINE_SPACING = 300  # percent
 STYLE_FIELDS = {"color", "fontFamily", "alignment", "lineSpacing"}
 IMAGE_FIELDS = {"addImage", "removeImage", "mediaId"}
 GEOMETRY_FIELDS = {"x", "y", "width", "height"}
-EDIT_FIELDS = {"slideIndex", "id", "text", "fontSize", "joinLines"} | GEOMETRY_FIELDS | IMAGE_FIELDS | STYLE_FIELDS
+EDIT_FIELDS = {"slideIndex", "id", "text", "fontSize", "joinLines", "removeElement"} | GEOMETRY_FIELDS | IMAGE_FIELDS | STYLE_FIELDS
 CHANGE_FIELDS = EDIT_FIELDS - {"slideIndex", "id"}
 HEX_COLOR = re.compile(r"#[0-9a-fA-F]{6}")
 ALIGNMENTS = {"left": "l", "center": "ctr", "right": "r", "justify": "just"}
@@ -39,6 +45,10 @@ ALIGNMENT_NAMES = {value: name for name, value in ALIGNMENTS.items()}
 TEXT_BODY_CHILDREN = {f"{{{A}}}bodyPr", f"{{{A}}}lstStyle", f"{{{A}}}p"}
 PARAGRAPH_CHILDREN = {f"{{{A}}}pPr", f"{{{A}}}r", f"{{{A}}}br", f"{{{A}}}endParaRPr"}
 ILLEGAL_TEXT = re.compile("[\x00-\x1f\x7f-\x9f\ud800-\udfff￾￿]")
+ILLEGAL_TEXT_BODY = re.compile("[\x00-\x09\x0b-\x1f\x7f-\x9f\ud800-\udfff￾￿]")  # a text may hold \n (paragraph breaks)
+MAX_TEXT_RUNS = 200
+MAX_REMOVABLE_TEXT = 200
+EFFECT_NODES = {"clickEffect", "withEffect", "afterEffect"}
 
 
 def _p(tag):
@@ -91,7 +101,7 @@ def parse_studio_edits(value):
         for field in ("width", "height"):
             if field in item and (not _is_int(item[field]) or not 1 <= item[field] <= MAX_SLIDE_EMU):
                 raise ValueError("invalid-studio-edits")
-        if "text" in item and (not isinstance(item["text"], str) or len(item["text"]) > MAX_TEXT_CHARS or ILLEGAL_TEXT.search(item["text"])):
+        if "text" in item and (not isinstance(item["text"], str) or len(item["text"]) > MAX_TEXT_CHARS or ILLEGAL_TEXT_BODY.search(item["text"])):
             raise ValueError("invalid-studio-edits")
         if "fontSize" in item and (not _is_int(item["fontSize"]) or not MIN_FONT_SIZE <= item["fontSize"] <= MAX_FONT_SIZE):
             raise ValueError("invalid-studio-edits")
@@ -106,12 +116,12 @@ def parse_studio_edits(value):
             raise ValueError("invalid-studio-edits")
         if "joinLines" in item and item["joinLines"] is not True:
             raise ValueError("invalid-studio-edits")
-        if any(field in item and item[field] is not True for field in ("addImage", "removeImage")):
+        if any(field in item and item[field] is not True for field in ("addImage", "removeImage", "removeElement")):
             raise ValueError("invalid-studio-edits")
         if "mediaId" in item and (not isinstance(item["mediaId"], str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,200}", item["mediaId"])
                                   or set(item) - {"slideIndex", "id", "mediaId", "addImage"} - GEOMETRY_FIELDS):
             raise ValueError("invalid-studio-edits")
-        if item.get("removeImage") and len(item) != 3:
+        if (item.get("removeImage") or item.get("removeElement")) and len(item) != 3:
             raise ValueError("invalid-studio-edits")
         if item.get("addImage") and ("mediaId" not in item or not GEOMETRY_FIELDS <= set(item) or not 0 < int(shape_id) <= 4294967295):
             raise ValueError("invalid-studio-edits")
@@ -274,6 +284,37 @@ def _style_props(shape, run):
     return result
 
 
+def _run_summary(run):
+    """Public description of one run, with the style fields Studio already exposes."""
+    item = {"text": run.find("a:t", NS).text or ""}
+    properties = run.find("a:rPr", NS)
+    size = _integer(properties.get("sz")) if properties is not None else None
+    if size is not None and MIN_FONT_SIZE <= size <= MAX_FONT_SIZE:
+        item["fontSize"] = size
+    owner = ET.Element(_p("sp"))
+    item.update({key: value for key, value in _style_props(owner, run).items() if key in {"bold", "italic", "color"}})
+    item.update({key: value for key, value in _explicit_font(owner, run).items() if key == "fontFamily"})
+    return item
+
+
+def _text_runs(shape):
+    """Runs of a flat text box in reading order (None without any run); line and
+    paragraph breaks appear as ``{"text": "\\n"}`` so the texts concatenate to ``text``."""
+    paragraphs = shape.findall("p:txBody/a:p", NS)
+    if not any(child.tag == _a("r") for paragraph in paragraphs for child in paragraph):
+        return None
+    runs = []
+    for number, paragraph in enumerate(paragraphs):
+        for child in paragraph:
+            if child.tag == _a("r"):
+                runs.append(_run_summary(child))
+            elif child.tag == _a("br"):
+                runs.append({"text": "\n"})
+        if number < len(paragraphs) - 1:
+            runs.append({"text": "\n"})
+    return runs
+
+
 def _elements(root):
     """Compatible shapes of one slide: [(public dict, xfrm parts, run or None)]."""
     tree = root.find("p:cSld/p:spTree", NS)
@@ -282,8 +323,10 @@ def _elements(root):
     ids = Counter(item.get("id") for item in root.iter(_p("cNvPr")))
     found = []
     for shape in tree:
+        flat = False
         if shape.tag == _p("sp"):
             cnv, text = shape.find("p:nvSpPr/p:cNvPr", NS), _text_info(shape)
+            flat = text is not None
             if text is None:
                 if shape.find("p:spPr/a:prstGeom", NS) is None or shape.find("p:nvSpPr/p:nvPr/p:ph", NS) is not None or shape.find("p:nvSpPr/p:cNvSpPr", NS) is None:
                     continue
@@ -303,6 +346,12 @@ def _elements(root):
             continue
         off, ext, (x, y, width, height) = box
         item = {"id": shape_id, "x": x, "y": y, "width": width, "height": height, "text": text[0], "editable": text[1] is not None}
+        runs = _text_runs(shape) if flat and text[1] is None else None
+        if runs:
+            # Several runs or paragraphs: the text stays editable and every kept character keeps its run.
+            item["editable"] = True
+            if len(runs) <= MAX_TEXT_RUNS:
+                item["textRuns"] = runs
         if text[1] is not None and text[2] is not None:
             item["fontSize"] = text[2]
         if text[1] is not None:
@@ -317,6 +366,76 @@ def _elements(root):
                 item["hasReveal"] = True
         found.append((item, (off, ext), text[1], shape))
     return found
+
+
+REMOVABLE_KINDS = {"sp": "shape", "pic": "picture", "grpSp": "group", "cxnSp": "connector", "graphicFrame": "object"}
+
+
+def _raw_box(child):
+    """Offset/size of any drawing object, ignoring rotation and flips (EMU); None when absent or invalid."""
+    for path in ("p:spPr/a:xfrm", "p:grpSpPr/a:xfrm", "p:xfrm"):
+        xfrm = child.find(path, NS)
+        off, ext = (xfrm.find("a:off", NS), xfrm.find("a:ext", NS)) if xfrm is not None else (None, None)
+        if off is None or ext is None:
+            continue
+        x, y, width, height = _integer(off.get("x")), _integer(off.get("y")), _integer(ext.get("cx")), _integer(ext.get("cy"))
+        if None not in (x, y, width, height) and abs(x) <= MAX_SLIDE_EMU and abs(y) <= MAX_SLIDE_EMU and 0 < width <= MAX_SLIDE_EMU and 0 < height <= MAX_SLIDE_EMU:
+            return x, y, width, height
+    return None
+
+
+def _inherited_box(archive, part, child):
+    """Geometry a placeholder inherits from its layout, then its master."""
+    placeholder = child.find("p:nvSpPr/p:nvPr/p:ph", NS)
+    if placeholder is None:
+        return None
+    names, current = set(archive.namelist()), part
+    for kind in ("slideLayout", "slideMaster"):
+        rels_path = posixpath.join(posixpath.dirname(current), "_rels", posixpath.basename(current) + ".rels")
+        if rels_path not in names:
+            return None
+        target = next((node.get("Target") for node in _parse(read_part(archive, rels_path)) if node.get("Type", "").endswith("/" + kind) and node.get("TargetMode") != "External"), None)
+        if not target:
+            return None
+        current = posixpath.normpath(target.lstrip("/") if target.startswith("/") else posixpath.join(posixpath.dirname(current), target))
+        if current not in names:
+            return None
+        holders = [(sp, sp.find("p:nvSpPr/p:nvPr/p:ph", NS)) for sp in _parse(read_part(archive, current)).iter(_p("sp"))]
+        holders = [(sp, ph) for sp, ph in holders if ph is not None]
+        title = {"ctrTitle": "title"}
+        kind_of = lambda ph: title.get(ph.get("type"), ph.get("type") or "body")
+        for matches in (lambda ph: placeholder.get("idx") is not None and ph.get("idx") == placeholder.get("idx"),
+                        lambda ph: kind_of(ph) == kind_of(placeholder) or (kind_of(placeholder) in {"obj", "body"} and kind_of(ph) in {"obj", "body"})):
+            for sp, ph in holders:
+                box = _raw_box(sp) if matches(ph) else None
+                if box:
+                    return box
+    return None
+
+
+def _removable_objects(archive, part, root):
+    """Visible top-level objects Studio can only remove, keyed by element identity."""
+    tree = root.find("p:cSld/p:spTree", NS)
+    if tree is None:
+        return {}
+    ids = Counter(item.get("id") for item in root.iter(_p("cNvPr")))
+    result = {}
+    for child in tree:
+        name = child.tag.rpartition("}")[2] if child.tag.startswith("{" + P + "}") else ""
+        cnv = child.find("*/p:cNvPr", NS) if name in REMOVABLE_KINDS else None
+        shape_id = cnv.get("id") if cnv is not None else None
+        if not shape_id or not re.fullmatch(r"\d{1,10}", shape_id) or ids[shape_id] != 1 or cnv.get("hidden") in {"1", "true"}:
+            continue
+        box = _raw_box(child) or _inherited_box(archive, part, child)
+        if box is None:
+            continue
+        paragraphs = ["".join(text.text or "" for text in paragraph.iter(_a("t"))) for paragraph in child.iter(_a("p"))]
+        item = {"id": shape_id, "x": box[0], "y": box[1], "width": box[2], "height": box[3], "text": "\n".join(paragraphs)[:MAX_REMOVABLE_TEXT],
+                "editable": False, "removeOnly": True, "kind": REMOVABLE_KINDS[name]}
+        if any(_timing_targets(root, nested.get("id")) for nested in child.iter(_p("cNvPr"))):
+            item["hasReveal"] = True
+        result[id(child)] = item
+    return result
 
 
 def _timing_targets(root, shape_id):
@@ -362,16 +481,27 @@ def inspect_slide(source, slide_index):
         if slide_index >= len(parts):
             raise ValueError("invalid-studio-edits")
         root = _parse(read_part(archive, parts[slide_index]))
-    elements = _elements(root)
+        removable = _removable_objects(archive, parts[slide_index], root)
+    compatible = {id(entry[3]): entry for entry in _elements(root)}
+    tree = root.find("p:cSld/p:spTree", NS)
+    elements = []
+    for child in tree if tree is not None else []:
+        if id(child) in compatible:
+            elements.append(compatible[id(child)])
+        elif id(child) in removable:
+            elements.append((removable[id(child)], None, None, child))
     response = []
     remaining_text = 48000
     for item, _box, run, shape in elements[:MAX_VISIBLE_ELEMENTS]:
+        if item.get("removeOnly"):
+            response.append(item)
+            continue
         limit = min(remaining_text, 3000)
         if len(item["text"]) > limit:
             item["text"] = item["text"][:limit]
             item["editable"] = False
             run = None
-            for key in ("fontSize", *STYLE_FIELDS):
+            for key in ("fontSize", "textRuns", *STYLE_FIELDS):
                 item.pop(key, None)
         elif item["text"] and not item.get("fontSize"):
             item["liveTextStyle"] = _live_text_style(shape)
@@ -429,12 +559,180 @@ def _set_font_family(properties, family):
     latin.set("typeface", family)
 
 
+def _text_tokens(shape):
+    """One token per character: (char, kind, source element, source paragraph).
+    kind is "t" (run text), "br" (line break) or "p" (paragraph end)."""
+    tokens = []
+    paragraphs = shape.findall("p:txBody/a:p", NS)
+    for number, paragraph in enumerate(paragraphs):
+        for child in paragraph:
+            if child.tag == _a("r"):
+                tokens.extend((char, "t", child, paragraph) for char in child.find("a:t", NS).text or "")
+            elif child.tag == _a("br"):
+                tokens.append(("\n", "br", child, paragraph))
+        if number < len(paragraphs) - 1:
+            tokens.append(("\n", "p", None, paragraph))
+    return tokens
+
+
+def _set_text(shape, text):
+    """Replace the text of a flat text box keeping, for every character that
+    survives, the run (style, language, hyperlink) and paragraph it belongs to.
+    New characters take the run of their neighbour; new line feeds split paragraphs."""
+    old = _text_tokens(shape)
+    if not any(token[1] == "t" for token in old):
+        raise ValueError("studio-edit-unsupported")
+
+    def anchor(position):
+        """Run/paragraph new text inherits at an old position: previous character, else next, else any."""
+        for index in (position - 1, position):
+            if 0 <= index < len(old) and old[index][1] == "t":
+                return old[index][2], old[index][3]
+        near = next((token for token in old if token[1] == "t"), None)
+        return near[2], near[3]
+
+    matcher = SequenceMatcher(None, "".join(token[0] for token in old), text, autojunk=False)
+    tokens = []
+    for op, a0, a1, b0, b1 in matcher.get_opcodes():
+        if op == "equal":
+            tokens.extend(old[a0:a1])
+        elif op != "delete":
+            replaced = next((token for token in old[a0:a1] if token[1] == "t"), None)
+            run, paragraph = (replaced[2], replaced[3]) if replaced else anchor(a0)
+            tokens.extend((char, "p" if char == "\n" else "t", None if char == "\n" else run, paragraph) for char in text[b0:b1])
+    body = shape.find("p:txBody", NS)
+    sources = body.findall("a:p", NS)
+    for paragraph in sources:
+        body.remove(paragraph)
+    groups, current = [], {"source": None, "items": []}
+    for token in tokens:
+        current["source"] = current["source"] if current["source"] is not None else token[3]
+        if token[1] == "p":
+            groups.append(current)
+            current = {"source": None, "items": []}
+        else:
+            current["items"].append(token)
+    groups.append(current)
+    for group in groups:
+        source = group["source"] if group["source"] is not None else sources[-1]
+        paragraph = ET.SubElement(body, _a("p"))
+        properties = source.find("a:pPr", NS)
+        if properties is not None:
+            paragraph.append(deepcopy(properties))
+        previous = None
+        for char, kind, element, _owner in group["items"]:
+            if kind == "br":
+                paragraph.append(deepcopy(element))
+                previous = None
+            elif previous is not None and previous[0] is element:
+                previous[1].text += char
+            else:
+                clone = deepcopy(element)
+                clone.find("a:t", NS).text = char
+                paragraph.append(clone)
+                previous = (element, clone.find("a:t", NS))
+        end = source.find("a:endParaRPr", NS)
+        if end is not None:
+            paragraph.append(deepcopy(end))
+    if next(body.iter(_a("r")), None) is None:  # fully cleared: keep an empty run so the style survives
+        first = next(token for token in old if token[1] == "t")[2]
+        emptied = deepcopy(first)
+        emptied.find("a:t", NS).text = ""
+        first_paragraph = body.find("a:p", NS)
+        first_paragraph.insert(len(first_paragraph.findall("a:pPr", NS)), emptied)
+
+
+def _remove_timing(root, ids):
+    """Drop every animation step that targets one of ``ids`` and keep the rest of the timeline valid."""
+    timing = root.find("p:timing", NS)
+    if timing is None:
+        return
+    parents = {child: parent for parent in timing.iter() for child in parent}
+
+    def enclosing(node, test):
+        while node in parents:
+            node = parents[node]
+            if test(node):
+                return node
+        return None
+
+    targets = [node for node in timing.iter(_p("spTgt")) if node.get("spid") in ids]
+    effects = {}
+    for target in targets:
+        effect = enclosing(target, lambda item: item.tag == _p("cTn") and item.get("nodeType") in EFFECT_NODES)
+        step = parents.get(effect)
+        if step is None or step not in parents or step.tag != _p("par"):
+            # Removing an object trigger would also change timing on other objects.
+            raise ValueError("studio-timing-conflict")
+        effects.setdefault(effect, []).append(target)
+
+    for effect, removed_targets in effects.items():
+        kept_targets = [target for target in effect.iter(_p("spTgt")) if target.get("spid") not in ids]
+        if not kept_targets:
+            step = parents[effect]
+            parents[step].remove(step)
+            continue
+        # A grouped effect may apply to several objects. Remove only a behavior
+        # whose targets are all removed, keeping the other behaviors and the click.
+        behaviors = set()
+        for target in removed_targets:
+            behavior = enclosing(target, lambda node: parents.get(node) is not None and parents[node].tag == _p("childTnLst"))
+            if behavior is None or any(item.get("spid") not in ids for item in behavior.iter(_p("spTgt"))):
+                raise ValueError("studio-timing-conflict")
+            behaviors.add(behavior)
+        for behavior in behaviors:
+            parents[behavior].remove(behavior)
+    for list_ in timing.findall("p:bldLst", NS):
+        for entry in list(list_):
+            if entry.get("spid") in ids:
+                list_.remove(entry)
+        if not len(list_):
+            timing.remove(list_)
+    # A click group whose click effect was removed must start with its first remaining effect.
+    for group in timing.iterfind(".//p:cTn[@nodeType='mainSeq']/p:childTnLst/p:par", NS):
+        effects = [node for node in group.iter(_p("cTn")) if node.get("nodeType") in EFFECT_NODES]
+        if effects and not any(node.get("nodeType") == "clickEffect" for node in effects):
+            effects[0].set("nodeType", "clickEffect")
+    def prune():
+        """Remove one container left without children (never the sequence itself)."""
+        owners = {child: parent for parent in timing.iter() for child in parent}
+        for container in timing.iter(_p("par")):
+            lists = container.findall("p:cTn/p:childTnLst", NS)
+            if lists and not any(len(entry) for entry in lists):
+                owners[container].remove(container)
+                return True
+        return False
+
+    while prune():
+        pass
+    if timing.find(".//p:cTn[@presetClass]", NS) is None and not any(next(timing.iter(_p(tag)), None) is not None for tag in ("spTgt", "audio", "video", "cmd")):
+        root.remove(timing)
+
+
+def _remove_element(root, shape_id):
+    """Remove one top-level object (shape, picture, group, table...) and every animation referring to it."""
+    tree = root.find("p:cSld/p:spTree", NS)
+    ids = Counter(item.get("id") for item in root.iter(_p("cNvPr")))
+    for child in tree if tree is not None else []:
+        cnv = child.find("*/p:cNvPr", NS) if child.tag.rpartition("}")[2] in REMOVABLE_KINDS else None
+        if cnv is not None and cnv.get("id") == shape_id:
+            if ids[shape_id] != 1:
+                raise ValueError("studio-edit-unsupported")
+            removed = {item.get("id") for item in child.iter(_p("cNvPr"))}
+            tree.remove(child)
+            _remove_timing(root, removed)
+            return
+    raise ValueError("studio-element-not-found")
+
+
 def _apply_edit(edit, found):
     current = next((entry for entry in found if entry[0]["id"] == edit["id"]), None)
     if current is None:
         raise ValueError("studio-element-not-found")
     item, (off, ext), run, shape = current
-    if "text" in edit or "fontSize" in edit or STYLE_FIELDS & set(edit):
+    if "text" in edit and not item["editable"]:
+        raise ValueError("studio-edit-unsupported")
+    if "fontSize" in edit or STYLE_FIELDS & set(edit):
         if run is None or ("fontSize" in edit and "fontSize" not in item):
             raise ValueError("studio-edit-unsupported")
     # Refuse before touching anything when a change would overwrite formatting we cannot represent.
@@ -454,8 +752,6 @@ def _apply_edit(edit, found):
     off.set("y", str(y))
     ext.set("cx", str(width))
     ext.set("cy", str(height))
-    if "text" in edit:
-        run.find("a:t", NS).text = edit["text"]
     if "fontSize" in edit:
         run.find("a:rPr", NS).set("sz", str(edit["fontSize"]))
     if "color" in edit:
@@ -483,6 +779,8 @@ def _apply_edit(edit, found):
             ET.SubElement(separator, _a("t"), {"{http://www.w3.org/XML/1998/namespace}space": "preserve"}).text = " "
             paragraph.remove(child)
             paragraph.insert(index, separator)
+    if "text" in edit:  # last: styles above are already on the runs this copies from
+        _set_text(shape, edit["text"])
 
 
 def _image_element(shape_id, edit):
@@ -601,6 +899,10 @@ def apply_studio_edits(source, target, edits, media=None):
             for part, part_edits in by_part.items():
                 raw = read_part(archive, part)
                 root = _parse(raw)
+                for edit in part_edits:
+                    if edit.get("removeElement"):
+                        _remove_element(root, edit["id"])
+                part_edits = [edit for edit in part_edits if not edit.get("removeElement")]
                 if any(IMAGE_FIELDS & set(edit) for edit in part_edits):
                     rel_path, rel_data = _apply_image_edits(archive, part, root, part_edits, media_names)
                     replacements[rel_path] = rel_data

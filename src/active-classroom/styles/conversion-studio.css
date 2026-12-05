@@ -181,12 +181,35 @@ button.ac-studio-element:is(:hover, :active, :focus) {
   cursor: move;
   transform: none;
 }
-.ac-studio button.ac-studio-element[aria-pressed="true"] { border: 2px solid #1657ec; background: transparent; }
+.ac-studio-box[data-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border: 2px solid #1657ec;
+  pointer-events: none;
+}
 button.ac-studio-element:focus-visible { outline: 2px solid #1657ec; outline-offset: 2px; }
-.ac-studio-box[data-selected="true"] { z-index: 1; }
+.ac-studio-inline-text {
+  position: absolute;
+  z-index: 4;
+  box-sizing: border-box;
+  display: block;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  resize: none;
+  border: 0;
+  border-radius: 0;
+  outline: 2px solid #1657ec;
+  background: var(--ac-surface, #fff);
+  color: var(--ac-text, #182741);
+  overflow-wrap: anywhere;
+}
 button.ac-studio-handle,
 button.ac-studio-handle:is(:hover, :active, :focus) {
   position: absolute;
+  z-index: 3;
   width: 12px;
   height: 12px;
   min-width: 0;

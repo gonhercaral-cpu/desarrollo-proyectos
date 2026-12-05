@@ -69,7 +69,8 @@ function createDocumentProcessing({ db, bucket, getProfile, prepareResource, pre
     if (result?.processorVersion === PPTX_PROCESSOR_VERSION) {
       if (result.revision !== attemptId || !Array.isArray(result.pages) || result.pageCount !== result.pages.length || !result.pages.length || result.pages.length > 200) fail("Estados PPTX incompletos.", "data-loss");
       const states = result.pages.flatMap(page => [page, ...(page.builds || [])].map(state => ({ state, revision: page.rasterRevision || attemptId })));
-      if (states.length > 200) fail("Demasiados estados PPTX.", "resource-exhausted");
+      // Structural bound only (200 slides x 50 builds + base); the number of animation states is not a quota.
+      if (states.length > 200 * 51) fail("Demasiados estados PPTX.", "resource-exhausted");
       for (const [index, { state, revision }] of states.entries()) {
         const download = state.download;
         if (!/^[a-f0-9-]{36}$/.test(revision) || download?.path !== rasterTargetPath(revision, index) || !/^\d+$/.test(download.generation || "") || download.mimeType !== "image/png" || download.endpoint !== "activeClassroomPublicationFile" || !Number.isSafeInteger(download.sizeBytes) || download.sizeBytes < 24 || download.sizeBytes > MAX_BYTES || !/^[a-f0-9]{64}$/.test(download.checksums?.sha256 || "")) fail("Referencia de estado PPTX inválida.", "data-loss");
@@ -220,17 +221,32 @@ function createDocumentProcessing({ db, bucket, getProfile, prepareResource, pre
         });
         lastStage = stage;
       };
+      // Real progress: one write per completed render batch (never per state), visible as processing.animationProgress.
+      const onProgress = async ({ done, total, retrying = false }) => {
+        if (!Number.isSafeInteger(done) || !Number.isSafeInteger(total) || done < 0 || total < 1 || done > total) return;
+        const animationProgress = { completed: done, total, retrying };
+        await db.runTransaction(async transaction => {
+          const current = (await transaction.get(resourceRef)).data();
+          if (current?.processing?.jobId !== attemptId) fail("Solicitud reemplazada.", "aborted");
+          transaction.update(resourceRef, { "processing.animationProgress": animationProgress });
+          transaction.update(jobRef, { animationProgress });
+        });
+      };
       const edits = studio && review.edits.length ? { studioEdits: review.edits, studioMedia: await prepareStudioImages(db, unitId, review.edits, profile, prepareResource) } : {};
       const reuse = studio ? { previous: previousProcessing, editedSlides: editedSlideIndices(review, previousProcessing) } : {};
       const result = nativeSlides
-        ? await googleSlides.render({ profile, resource, revision: attemptId, onStage, ...reuse, ...edits })
-        : await convert({ revision: attemptId, processorVersion: processorVersion(resource), extension: officeExtension(resource), original, ...edits }, { onStage, ...reuse });
+        ? await googleSlides.render({ profile, resource, revision: attemptId, onStage, onProgress, ...reuse, ...edits })
+        : await convert({ revision: attemptId, processorVersion: processorVersion(resource), extension: officeExtension(resource), original, ...edits }, { onStage, onProgress, ...reuse });
       await onStage("verifying");
       rendered = result;
       if (result?.processorVersion !== processorVersion(resource)) fail("Versión del procesador incompatible.", "data-loss");
       await onStage("verify-derivative");
       const download = nativeSlides ? await googleSlides.verify(result) : await verifyDerivative(result, attemptId);
       await onStage("commit");
+      // Leave room under Firestore's 1 MiB document limit for the resource and field encoding.
+      if (result.pages && Buffer.byteLength(JSON.stringify(result.pages)) > 850 * 1024) {
+        fail("Los estados completos exceden el espacio de metadatos de esta presentación.", "resource-exhausted");
+      }
       await db.runTransaction(async (transaction) => {
         const current = (await transaction.get(resourceRef)).data();
         if (current?.processing?.jobId !== attemptId || current.archived || processingFingerprint(current) !== fingerprint) fail("El original cambió durante el procesamiento. Reintenta desde el borrador actual.", "aborted");

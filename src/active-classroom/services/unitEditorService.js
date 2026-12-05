@@ -72,8 +72,8 @@ export async function getStudioDraft(unitId, resourceId) {
   return (await loadStudio({ unitId, resourceId })).data;
 }
 
-export async function saveStudioEdits(unitId, resourceId, expectedRevision, edits) {
-  return (await saveStudio({ unitId, resourceId, expectedRevision, edits })).data;
+export async function saveStudioEdits(unitId, resourceId, expectedRevision, edits, sourceFingerprint) {
+  return (await saveStudio({ unitId, resourceId, expectedRevision, edits, ...(sourceFingerprint ? { sourceFingerprint } : {}) })).data;
 }
 
 export async function reviewStudioDraft(unitId, resourceId, expectedRevision, expectedReviewRevision, status, notes, settings = {}) {

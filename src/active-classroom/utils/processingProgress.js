@@ -9,6 +9,13 @@ export function processingStageLabel(resource) {
   if (processing?.state !== "processing") return "";
   const slides = resource.mimeType === GOOGLE_SLIDES;
   const pptx = /presentationml\.presentation|ms-powerpoint/.test(resource.mimeType || "") || /\.pptx?$/i.test(resource.sourceName || resource.name || "");
+  const { completed, total, retrying } = processing.animationProgress || {};
+  if (processing.stage === "converting" && Number.isSafeInteger(total) && total > 0
+      && Number.isSafeInteger(completed) && completed >= 0 && completed <= total) {
+    const percent = Math.floor(completed / total * 100);
+    const progress = `Procesando animaciones: ${completed} de ${total} estados (${percent}%)`;
+    return retrying ? `${progress} · Reintentando el bloque actual` : progress;
+  }
   switch (processing.stage) {
     case "planning": return pptx ? "Descargando y analizando la presentación" : "Preparando el archivo";
     case "converting": return slides ? "Descargando, convirtiendo y almacenando diapositivas" : "Convirtiendo y guardando en el servicio";
@@ -18,6 +25,9 @@ export function processingStageLabel(resource) {
 }
 
 export function processingProgressMessage(resource) {
+  if (resource?.processing?.state === "failed") {
+    return resource.processing.error || "Error de procesamiento. Reintenta la conversión.";
+  }
   const stage = processingStageLabel(resource);
   return `Procesando ${resource?.name || "archivo"}…${stage ? ` · ${stage}` : ""}`;
 }

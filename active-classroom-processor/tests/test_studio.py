@@ -86,22 +86,24 @@ class InspectTests(StudioCase):
     def test_lista_solo_elementos_compatibles_en_emu_con_ids_string(self):
         result = inspect_slide(self.deck(), 0)
         self.assertEqual((result["width"], result["height"]), (9144000, 6858000))
-        self.assertEqual([item["id"] for item in result["elements"]], ["2", "3", "4"])
+        self.assertEqual([item["id"] for item in result["elements"]], ["2", "3", "4", "5"])
+        self.assertEqual({item["id"] for item in result["elements"] if item.get("removeOnly")}, {"5"})
 
     def test_texto_de_un_run_es_editable_y_expone_tamano_explicito(self):
         item = self.elements(self.deck())["2"]
         self.assertEqual(item, {"id": "2", "x": 100, "y": 200, "width": 3000, "height": 4000, "text": "Hola", "editable": True, "fontSize": 1800})
 
-    def test_varios_runs_permiten_geometria_pero_no_texto(self):
+    def test_varios_runs_permiten_texto_estructurado_sin_estilos_globales(self):
         item = self.elements(self.deck())["3"]
-        self.assertEqual((item["text"], item["editable"]), ("Uno dos", False))
+        self.assertEqual((item["text"], item["editable"]), ("Uno dos", True))
+        self.assertEqual(item["textRuns"], [{"text": "Uno ", "bold": True}, {"text": "dos"}])
         self.assertNotIn("fontSize", item)
 
     def test_vista_en_vivo_expone_fuente_heredada_y_texto_sin_cambiar_permisos_de_edicion(self):
         deck = self.deck(box(2, ['<a:pPr><a:defRPr sz="2400"/></a:pPr>' + run("Dos ") + run("fragmentos")]))
         item = self.elements(deck)["2"]
         self.assertEqual(item["text"], "Dos fragmentos")
-        self.assertFalse(item["editable"])
+        self.assertTrue(item["editable"])
         self.assertNotIn("fontSize", item)
         self.assertEqual(item["liveTextStyle"]["fontSize"], 2400)
 
@@ -155,7 +157,7 @@ class ParseTests(unittest.TestCase):
             [{**base, "extra": 1}], [{**base, "id": 2}], [{**base, "id": "a"}], [{**base, "slideIndex": -1}],
             [{**base, "slideIndex": True}], [{**base, "x": 1.5}], [{**base, "x": True}], [{**base, "width": 0}],
             [{**base, "height": -1}], [{**base, "width": 10**9}], [{**base, "text": 5}], [{**base, "text": "a\x00b"}],
-            [{**base, "text": "a\nb"}], [{**base, "text": "x" * 10001}], [{**base, "fontSize": 99}], [{**base, "fontSize": 10001}],
+            [{**base, "text": "a\rb"}], [{**base, "text": "x" * 10001}], [{**base, "fontSize": 99}], [{**base, "fontSize": 10001}],
             [{**base, "fontSize": 12.5}], [base, dict(base)], [{"slideIndex": 0, "id": str(i), "x": 1} for i in range(101)],
         ]
         for value in invalid:
@@ -197,9 +199,9 @@ class ApplyTests(StudioCase):
         items = self.elements(self.apply(self.deck(), [{"slideIndex": 0, "id": "3", "x": 55}]))
         self.assertEqual((items["3"]["x"], items["3"]["text"]), (55, "Uno dos"))
 
-    def test_rechaza_texto_en_varios_runs_y_fontsize_implicito_y_texto_en_foto(self):
+    def test_rechaza_fontsize_implicito_y_texto_en_foto(self):
         deck = self.deck(box(2, [run("a") + run("b")]) + box(3, [run("x")]) + picture(4))
-        for edit in ({"id": "2", "text": "n"}, {"id": "3", "fontSize": 1200}, {"id": "4", "text": "n"}):
+        for edit in ({"id": "3", "fontSize": 1200}, {"id": "4", "text": "n"}):
             with self.subTest(edit=edit), self.assertRaisesRegex(ValueError, "studio-edit-unsupported"):
                 self.apply(deck, [{"slideIndex": 0, **edit}])
             self.assertFalse((self.root / "edited.pptx").exists())
@@ -382,7 +384,7 @@ class AppIntegrationTests(StudioCase):
         with patch.object(processor, "validate_request", return_value={}), patch.object(processor, "download_source", return_value=deck):
             response = processor.app.test_client().post("/studio/inspect", json=body)
             self.assertEqual(response.status_code, 200)
-            self.assertEqual([item["id"] for item in response.get_json()["elements"]], ["2", "3", "4"])
+            self.assertEqual([item["id"] for item in response.get_json()["elements"]], ["2", "3", "4", "5"])
             response = processor.app.test_client().post("/studio/inspect", json={**body, "slideIndex": 5})
             self.assertEqual((response.status_code, response.get_json()), (422, {"error": "invalid-studio-edits"}))
 
@@ -420,7 +422,7 @@ class RenderSlidesTests(unittest.TestCase):
             data["animationUploadUrls"] = animations
         calls = {}
 
-        def fake_render(source, workspace, plan, deadline_seconds, on_state):
+        def fake_render(source, workspace, plan, deadline_seconds, on_state, first_slide_offset=0):
             calls["plan"] = plan
             states = []
             for local in range(plan["stateCount"]):

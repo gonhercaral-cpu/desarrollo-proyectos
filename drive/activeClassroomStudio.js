@@ -30,10 +30,10 @@ function normalizeStudioEdits(value) {
     for (const [field, entry] of Object.entries(changes)) {
       if (field === "text") {
         // eslint-disable-next-line no-control-regex
-        if (typeof entry !== "string" || entry.length > 3000 || /[\u0000-\u001f\u007f-\u009f\ud800-\udfff\ufffe\uffff]/u.test(entry)) invalid("Usa texto de un solo párrafo y hasta 3000 caracteres.");
+        if (typeof entry !== "string" || entry.length > 3000 || /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\ud800-\udfff\ufffe\uffff]/u.test(entry)) invalid("Usa texto de hasta 3000 caracteres, con saltos de línea pero sin tabulaciones ni otros caracteres de control.");
         totalText += entry.length;
         if (totalText > 24000) invalid("El texto de las correcciones supera el límite del borrador.");
-      } else if (["joinLines", "removeImage", "addImage"].includes(field)) {
+      } else if (["joinLines", "removeImage", "removeElement", "addImage"].includes(field)) {
         if (entry !== true) invalid("Corrección inválida.");
       } else if (field === "mediaId") {
         if (!validId(entry)) invalid("Imagen inválida.");
@@ -45,6 +45,7 @@ function normalizeStudioEdits(value) {
       }
     }
     if (changes.removeImage && Object.keys(changes).length !== 1) invalid("Quitar una imagen no admite otras correcciones.");
+    if (changes.removeElement && Object.keys(changes).length !== 1) invalid("Quitar un objeto no admite otras correcciones.");
     if (changes.addImage && (!changes.mediaId || !["x", "y", "width", "height"].every(field => Object.hasOwn(changes, field)))) invalid("La imagen nueva necesita una posición y tamaño.");
     if (changes.mediaId && Object.keys(changes).some(field => !["addImage", "mediaId", "x", "y", "width", "height"].includes(field))) invalid("Corrección de imagen inválida.");
     return { slideIndex, id, ...changes };
@@ -99,18 +100,21 @@ function createStudioHandlers({ db, getProfile, prepareResource, previewSource, 
   }
 
   function visibleDraft(saved, fingerprint) {
+    const sameSource = saved?.sourceFingerprint === fingerprint;
     return {
+      sourceFingerprint: fingerprint,
+      ...(saved?.edits?.length && !sameSource ? { conflictedEditCount: saved.edits.length } : {}),
       revision: saved?.revision || 0,
       reviewRevision: saved?.reviewRevision || 0,
-      appliedRevision: saved?.sourceFingerprint === fingerprint ? saved.appliedRevision || 0 : 0,
-      edits: saved?.sourceFingerprint === fingerprint ? saved.edits : [],
-      appliedEdits: saved?.sourceFingerprint === fingerprint ? saved.appliedEdits || [] : [],
-      status: saved?.sourceFingerprint === fingerprint ? saved.status || "pending" : "pending",
-      priority: saved?.sourceFingerprint === fingerprint ? saved.priority || "normal" : "normal",
-      assigneeUid: saved?.sourceFingerprint === fingerprint ? saved.assigneeUid || "" : "",
-      assigneeName: saved?.sourceFingerprint === fingerprint ? saved.assigneeName || "" : "",
-      notes: saved?.sourceFingerprint === fingerprint ? saved.notes || "" : "",
-      updatedAt: saved?.sourceFingerprint === fingerprint ? saved.updatedAtIso || null : null,
+      appliedRevision: sameSource ? saved.appliedRevision || 0 : 0,
+      edits: sameSource ? saved.edits : [],
+      appliedEdits: sameSource ? saved.appliedEdits || [] : [],
+      status: sameSource ? saved.status || "pending" : "pending",
+      priority: sameSource ? saved.priority || "normal" : "normal",
+      assigneeUid: sameSource ? saved.assigneeUid || "" : "",
+      assigneeName: sameSource ? saved.assigneeName || "" : "",
+      notes: sameSource ? saved.notes || "" : "",
+      updatedAt: sameSource ? saved.updatedAtIso || null : null,
     };
   }
 
@@ -170,7 +174,7 @@ function createStudioHandlers({ db, getProfile, prepareResource, previewSource, 
     },
     async save(request) {
       const { uid, unitId, resourceRef, draftRef } = await authorize(request, "orderMaterial");
-      const { expectedRevision } = request.data;
+      const { expectedRevision, sourceFingerprint } = request.data;
       const edits = normalizeStudioEdits(request.data.edits);
       if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) invalid("Revisión de Studio inválida.");
       return db.runTransaction(async transaction => {
@@ -178,6 +182,9 @@ function createStudioHandlers({ db, getProfile, prepareResource, previewSource, 
         const saved = (await transaction.get(draftRef)).data();
         const fingerprint = verifyResource(resource, unitId);
         if ((saved?.revision || 0) !== expectedRevision) conflict("El borrador de Studio cambió. Recarga para continuar.");
+        if ((sourceFingerprint && sourceFingerprint !== fingerprint) || (!sourceFingerprint && saved && saved.sourceFingerprint !== fingerprint)) {
+          conflict("La presentación de origen cambió. Recarga y revisa los elementos de la nueva versión.");
+        }
         if (!readyProcessing(resource) || pending(resource.processing, clock())) conflict("Espera a que termine la conversión antes de guardar.");
         if (edits.some(edit => !resource.processing.pages?.[edit.slideIndex])) invalid("La diapositiva ya no existe.");
         await studioImages(db, unitId, edits, transaction);
@@ -195,6 +202,9 @@ function createStudioHandlers({ db, getProfile, prepareResource, previewSource, 
         };
         if (sameSource && saved.baseline) draft.baseline = saved.baseline;
         if (sameSource && saved.appliedEdits) draft.appliedEdits = saved.appliedEdits;
+        if (!sameSource && saved?.edits?.length) {
+          transaction.create(draftRef.collection("sourceRevisions").doc(String(saved.revision)), saved);
+        }
         transaction.set(draftRef, draft);
         return visibleDraft(draft, fingerprint);
       });

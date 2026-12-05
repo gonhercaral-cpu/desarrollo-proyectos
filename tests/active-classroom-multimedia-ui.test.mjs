@@ -28,6 +28,20 @@ describe("processingProgress", () => {
     assert.doesNotMatch(processingProgressMessage(processing("converting")), /\d+\s?%/);
   });
 
+  test("avance de animaciones, reintento y verificación usan datos reales del conversor", () => {
+    const resource = processing("converting", SLIDES, "Unit 07");
+    resource.processing.animationProgress = { completed: 125, total: 150, retrying: true };
+    assert.match(processingProgressMessage(resource), /125 de 150 estados [(]83%[)] · Reintentando/);
+    resource.processing.animationProgress = { completed: 150, total: 150 };
+    assert.match(processingProgressMessage(resource), /150 de 150 estados [(]100%[)]/);
+    resource.processing.stage = "verifying";
+    assert.match(processingProgressMessage(resource), /Verificando archivos/);
+    resource.processing = { state: "failed", error: "No se pudo almacenar un estado." };
+    assert.equal(processingProgressMessage(resource), "No se pudo almacenar un estado.");
+    resource.processing = { state: "processing", stage: "converting", animationProgress: { completed: 151, total: 150 } };
+    assert.doesNotMatch(processingProgressMessage(resource), /%/);
+  });
+
   test("importación cuenta archivos terminados, no porcentaje, y cede a la conversión", () => {
     const file = { name: "b.pdf" };
     assert.equal(importProgressLabel({ completed: 1, total: 3, file }), "Importando archivo 2 de 3: b.pdf");
@@ -208,6 +222,95 @@ test("diálogo de importación: doble envío bloqueado, progreso por archivo y g
   await h.waitFor(() => /fallo controlado/.test(h.text()) && h.button("Importar (1)") && !h.button("Importar (1)").disabled, "error mostrado y guarda libre");
   await act(async () => submit().click());
   assert.equal(calls, 2, "la guarda se libera tras la excepción");
+});
+
+test("Studio edita texto en el lienzo, limita los atajos y conserva el borrador al recargar", async t => {
+  const image = { id: "1", image: true, text: "", x: 0, y: 0, width: 600, height: 500 };
+  const box = { id: "2", shape: true, editable: true, text: "Respuesta", x: 50, y: 50, width: 500, height: 300 };
+  const figure = { id: "3", shape: true, text: "", x: 0, y: 600, width: 100, height: 100 };
+  let draft = { revision: 0, appliedRevision: 0, edits: [] };
+  let converted;
+  const mock = {
+    getStudioDraft: async () => draft,
+    inspectStudioSlide: async () => ({ width: 1000, height: 1000, elements: [image, box, figure] }),
+    getBuildPreview: async () => ({ url: "https://cdn.test/full.png" }),
+    previewStudioSlide: async () => ({ png: "iVBORw0KGgo" }),
+    saveStudioEdits: async (_unit, _resource, revision, edits) => {
+      assert.equal(revision, draft.revision);
+      draft = { ...draft, revision: revision + 1, edits };
+      return draft;
+    },
+    loadStudioReviewers: async () => [],
+    reviewStudioDraft: async () => {},
+    getActiveClassroomResourceUrl: async () => "",
+  };
+  const h = await harness(t, mock, HEAVY_CHILDREN);
+  const { default: Studio } = await h.server.ssrLoadModule("/src/active-classroom/components/ConversionStudio.jsx");
+  const page = { index: 0, pageObjectId: "pptx-0", builds: [{ order: 1 }], warnings: [] };
+  const resource = { id: "main", name: "Clase.pptx", mimeType: PPTX, processing: { state: "ready", revision: "raster", pages: [page] } };
+  const props = { resources: [resource], publications: [], unitId: "unit", initialResourceId: "main", canEdit: true, canProcess: true,
+    onDirtyChange() {}, onConvert: async (...args) => { converted = args; } };
+  const mount = async key => { await act(async () => h.root.render(React.createElement(Studio, { ...props, key }))); };
+  const doc = h.dom.window.document;
+  // React probes input support before JSDOM is installed in this test process.
+  h.dom.window.HTMLElement.prototype.attachEvent = () => {};
+  h.dom.window.HTMLElement.prototype.detachEvent = () => {};
+  const element = id => doc.querySelector(`.ac-studio-element[data-element-id="${id}"]`);
+  const inline = () => doc.querySelector(".ac-studio-inline-text");
+  const key = (target, value, extra = {}) => act(async () => target.dispatchEvent(new h.dom.window.KeyboardEvent("keydown", { key: value, bubbles: true, cancelable: true, ...extra })));
+  const click = target => act(async () => target.click());
+  const enterText = async value => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(h.dom.window.HTMLTextAreaElement.prototype, "value").set.call(inline(), value);
+      inline().dispatchEvent(new h.dom.window.InputEvent("input", { bubbles: true, inputType: "insertFromPaste", data: value }));
+    });
+  };
+  await mount("first");
+  await h.waitFor(() => element("2"), "elementos del editor");
+  assert.deepEqual([...doc.querySelectorAll(".ac-studio-element")].map(node => node.dataset.elementId), ["1", "2", "3"]);
+  await act(async () => element("2").dispatchEvent(new h.dom.window.MouseEvent("dblclick", { bubbles: true })));
+  assert.ok(inline());
+  await key(inline(), "Delete");
+  await key(inline(), "Backspace");
+  assert.ok(element("2"));
+  await enterText("Cambios descartados");
+  await key(inline(), "Escape");
+  assert.equal(inline(), null);
+  assert.equal(element("2").getAttribute("aria-label"), "Respuesta");
+
+  await click(h.button("Editar texto"));
+  await enterText("¡Respuesta corregida!\nSegunda línea");
+  await act(async () => doc.querySelector(".ac-studio-canvas").dispatchEvent(new h.dom.window.MouseEvent("pointerdown", { bubbles: true })));
+  assert.equal(inline(), null);
+  await key(element("2"), "z", { ctrlKey: true });
+  assert.equal(element("2").getAttribute("aria-label"), "Respuesta");
+  await key(element("2"), "Z", { ctrlKey: true, shiftKey: true });
+  assert.equal(element("2").getAttribute("aria-label"), "¡Respuesta corregida!\nSegunda línea");
+
+  await click(element("1"));
+  await key(doc.querySelector('select[aria-label="Elemento de la diapositiva"]'), "Delete");
+  assert.ok(element("1"));
+  await key(element("1"), "Delete");
+  assert.equal(element("1"), null);
+  assert.ok(element("2"));
+  await key(doc.querySelector(".ac-studio-zoom"), "z", { ctrlKey: true });
+  assert.ok(element("1"));
+  await key(doc.querySelector(".ac-studio-zoom"), "y", { ctrlKey: true });
+  assert.equal(element("1"), null);
+  await click(element("3"));
+  await click(h.button("Eliminar elemento"));
+  assert.equal(element("3"), null);
+  await click(h.button("Guardar borrador"));
+  assert.deepEqual(draft.edits, [
+    { slideIndex: 0, id: "2", text: "¡Respuesta corregida!\nSegunda línea" },
+    { slideIndex: 0, id: "1", removeElement: true },
+    { slideIndex: 0, id: "3", removeElement: true },
+  ]);
+  await mount("reload");
+  await h.waitFor(() => element("2") && !element("1") && !element("3"), "correcciones recargadas");
+  assert.equal(element("2").getAttribute("aria-label"), "¡Respuesta corregida!\nSegunda línea");
+  await click(h.button("Regenerar conversión"));
+  assert.deepEqual(converted, [resource, draft.revision]);
 });
 
 describe("SlideInteractionEditor vista previa híbrida", () => {
