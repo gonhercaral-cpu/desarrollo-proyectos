@@ -17,6 +17,7 @@ const { getFirestore, FieldValue, Timestamp } = require("firebase-admin/firestor
 const { getStorage } = require("firebase-admin/storage");
 const logger = require("firebase-functions/logger");
 const { createMaterialCorrectionHandlers } = require("./materialCorrections");
+const { findPublicCertificate } = require("./publicCertificateLookup");
 const {
   createPrintRequestWithAssignment: createAssignedPrintRequest,
   normalizePrintRequestAssignments,
@@ -445,6 +446,11 @@ exports.syncPublicCertificateSigner = onDocumentWritten(
       type || "Teacher"
     );
   }
+);
+
+exports.lookupPublicCertificate = onCall(
+  { region: "us-central1", cors: PRINT_REQUEST_CALLABLE_CORS, timeoutSeconds: 30 },
+  async (request) => ({ certificate: await findPublicCertificate(db, request.data?.code) })
 );
 
 exports.listPublicCertificatePeople = onCall(

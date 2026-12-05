@@ -2688,9 +2688,9 @@ service cloud.firestore {
         && (canAccessPrintshop());
       allow get, list: if collectionName in ["certificateSigners", "certificateTemplates"]
         && (hasProfile() || resource.data.active == true);
-      allow get: if collectionName in ["digitalSignageCampaigns", "digitalSignagePairingSessions", "publicCertificateValidations", "publicCredentialValidations"]
+      allow get: if collectionName in ["digitalSignageCampaigns", "digitalSignagePairingSessions", "publicCredentialValidations"]
         && (true);
-      allow list: if collectionName in ["digitalSignageCampaigns", "publicCertificateValidations", "publicCredentialValidations"]
+      allow list: if collectionName in ["digitalSignageCampaigns", "publicCredentialValidations"]
         && (true);
       allow get, list: if collectionName in ["supportTools", "technicalAssetLogs", "technicalAssets", "technicalInstallationTemplates", "technicalInstallations", "technicalLocationReviews", "technicalLocations", "technicalMaintenances", "technicalSparePartMovements", "technicalSpareParts"]
         && (canAccessTechnicalSupport());
@@ -3224,7 +3224,20 @@ service cloud.firestore {
 
     }
 
+    function isInternalCertificateValidation(data) {
+      let requestId = data.get("requestId", "");
+      let parent = requestId is string && requestId.size() > 0 && printRequestExists(requestId)
+        ? get(printRequestPath(requestId)).data
+        : {};
+      return data.get("internalCertificateRequest", false) == true
+        || parent.get("internalCertificateRequest", false) == true
+        || parent.get("requestSource", "") == "internal-certificate";
+    }
+
     match /publicCertificateValidations/{validationId} {
+      allow get: if canAccessPrintshop() || !isInternalCertificateValidation(resource.data);
+      allow list: if canAccessPrintshop();
+
 
 
       allow create, update: if canManageGeneratedCertificateData()

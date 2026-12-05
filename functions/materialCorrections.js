@@ -419,6 +419,30 @@ function getMaterialLevelName(template = {}) {
   return `${level} ${programName}`.trim();
 }
 
+function isPublicMaterialCorrectionLevel(data) {
+  return data?.active === true && data.deleted !== true && data.publicAvailable !== false;
+}
+
+async function listPublicMaterialCorrectionLevels(db) {
+  const snapshot = await db.collection("certificateTemplates").where("active", "==", true).get();
+  const sortedLevels = snapshot.docs
+    .filter((document) => isPublicMaterialCorrectionLevel(document.data()))
+    .map((document) => ({ id: document.id, name: getMaterialLevelName(document.data()) }))
+    .filter((level) => level.name)
+    .sort((first, second) =>
+      first.name.localeCompare(second.name, "es-MX", { numeric: true, sensitivity: "base" })
+      || first.id.localeCompare(second.id, "es-MX", { sensitivity: "base" })
+    );
+
+  const seenNames = new Set();
+  return sortedLevels.filter((level) => {
+    const name = normalizeText(level.name);
+    if (seenNames.has(name)) return false;
+    seenNames.add(name);
+    return true;
+  });
+}
+
 async function resolveActiveMaterialLevel(db, source = {}) {
   const levelId = sanitizeText(source.levelId, 120, {
     required: true,
@@ -429,7 +453,7 @@ async function resolveActiveMaterialLevel(db, source = {}) {
   }
   const snapshot = await db.collection("certificateTemplates").doc(levelId).get();
   const data = snapshot.exists ? snapshot.data() : null;
-  const levelName = data?.active === true ? getMaterialLevelName(data) : "";
+  const levelName = isPublicMaterialCorrectionLevel(data) ? getMaterialLevelName(data) : "";
   if (!levelName) {
     throw new HttpsError("invalid-argument", "Nivel no existe o no está activo.");
   }
@@ -993,6 +1017,10 @@ function createMaterialCorrectionHandlers({ db, bucket, FieldValue }) {
     timeoutSeconds: 60,
     memory: "512MiB",
   };
+
+  const listMaterialCorrectionLevels = onCall(callableOptions, async () => ({
+    levels: await listPublicMaterialCorrectionLevels(db),
+  }));
 
   const createMaterialCorrectionReport = onCall(callableOptions, async (request) => {
     const data = request.data || {};
@@ -1793,6 +1821,7 @@ function createMaterialCorrectionHandlers({ db, bucket, FieldValue }) {
     getMaterialCorrectionEvidenceDownloadUrl,
     deleteMaterialCorrectionEvidence,
     listMaterialCorrectionAssignees,
+    listMaterialCorrectionLevels,
     updateMaterialCorrectionReport,
     addMaterialCorrectionComment,
     reorderMaterialCorrectionReports,
@@ -1800,6 +1829,7 @@ function createMaterialCorrectionHandlers({ db, bucket, FieldValue }) {
 }
 
 module.exports = {
+  listPublicMaterialCorrectionLevels,
   ERROR_TYPES,
   FILE_POLICIES,
   MATERIAL_TYPES,
