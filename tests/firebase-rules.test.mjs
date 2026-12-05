@@ -3186,3 +3186,109 @@ describe("gestor de producción de Imprenta", () => {
     await assertFails(storageAuth("admin").ref("printDocuments/printer/id.pdf").putString("%PDF", "raw", options));
   });
 });
+
+describe("solicitudes internas de certificados y visibilidad de plantillas", () => {
+  async function seedTemplates() {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore();
+      await setDoc(doc(db, "certificateTemplates", "legacy-publica"), validCertificateTemplate());
+      await setDoc(doc(db, "certificateTemplates", "publica-explicita"), validCertificateTemplate({ publicAvailable: true, internalAvailable: true }));
+      await setDoc(doc(db, "certificateTemplates", "solo-interna"), validCertificateTemplate({ publicAvailable: false, internalAvailable: true }));
+    });
+  }
+
+  it("plantilla sin publicAvailable (legado) y pública siguen legibles por el portal; false explícito nunca", async () => {
+    await seedTemplates();
+    await assertSucceeds(getDoc(doc(unauth(), "certificateTemplates", "legacy-publica")));
+    await assertSucceeds(getDoc(doc(unauth(), "certificateTemplates", "publica-explicita")));
+    await assertFails(getDoc(doc(unauth(), "certificateTemplates", "solo-interna")));
+    await assertFails(getDoc(doc(auth("requester"), "certificateTemplates", "solo-interna")));
+    await assertFails(getDoc(doc(auth("collab"), "certificateTemplates", "solo-interna")));
+  });
+
+  it("personal de Imprenta y admin leen plantillas internas; consulta masiva anónima no lista nada", async () => {
+    await seedTemplates();
+    await assertSucceeds(getDoc(doc(auth("printer"), "certificateTemplates", "solo-interna")));
+    await assertSucceeds(getDoc(doc(auth("admin"), "certificateTemplates", "solo-interna")));
+    await assertSucceeds(getDocs(collection(auth("printer"), "certificateTemplates")));
+    await assertFails(getDocs(query(collection(unauth(), "certificateTemplates"), where("active", "==", true))));
+    await assertFails(getDocs(collection(auth("requester"), "certificateTemplates")));
+  });
+
+  it("admin crea plantilla interna sin URL con token y rechaza flags que no son booleanos", async () => {
+    await assertSucceeds(setDoc(
+      doc(auth("admin"), "certificateTemplates", "nueva-interna"),
+      validCertificateTemplate({ templateImageUrl: "", publicAvailable: false, internalAvailable: true })
+    ));
+    await assertFails(setDoc(
+      doc(auth("admin"), "certificateTemplates", "publica-sin-url"),
+      validCertificateTemplate({ templateImageUrl: "", publicAvailable: true })
+    ));
+    await assertFails(setDoc(
+      doc(auth("admin"), "certificateTemplates", "flag-invalida"),
+      validCertificateTemplate({ publicAvailable: "no" })
+    ));
+  });
+
+  it("borradores: solo su autor administrador los lee y nadie los escribe desde el cliente", async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), "internalCertificateDrafts", "d1"), { ownerUid: "admin", status: "draft", draft: { id: "x" } });
+    });
+    await assertSucceeds(getDoc(doc(auth("admin"), "internalCertificateDrafts", "d1")));
+    await assertFails(getDoc(doc(auth("admin2"), "internalCertificateDrafts", "d1")));
+    await assertFails(getDoc(doc(auth("printer"), "internalCertificateDrafts", "d1")));
+    await assertFails(getDoc(doc(unauth(), "internalCertificateDrafts", "d1")));
+    await assertFails(setDoc(doc(auth("admin"), "internalCertificateDrafts", "d2"), { ownerUid: "admin" }));
+    await assertFails(updateDoc(doc(auth("admin"), "internalCertificateDrafts", "d1"), { title: "x" }));
+  });
+
+  it("snapshots de grupo: Imprenta y miembros de la solicitud leen; público y ajenos no; nadie escribe", async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore();
+      await setDoc(doc(db, "printRequests", "internal-1"), {
+        internalCertificateRequest: true,
+        publicTrackingEnabled: false,
+        requestType: "Certificado",
+        assignedUserId: "collab",
+        supportUserId: "tech",
+        students: [],
+      });
+      await setDoc(doc(db, "printRequests", "internal-1", "certificateGroups", "g1"), { groupId: "g1", template: { name: "Interna" } });
+    });
+    const path = ["printRequests", "internal-1", "certificateGroups", "g1"];
+    await assertSucceeds(getDoc(doc(auth("printer"), ...path)));
+    await assertSucceeds(getDoc(doc(auth("admin"), ...path)));
+    await assertSucceeds(getDoc(doc(auth("collab"), ...path)));
+    await assertFails(getDoc(doc(auth("requester"), ...path)));
+    await assertFails(getDoc(doc(unauth(), ...path)));
+    await assertFails(setDoc(doc(auth("admin"), ...path), { groupId: "g1" }));
+    await assertFails(getDoc(doc(unauth(), "printRequests", "internal-1")));
+  });
+
+  it("storage: imágenes privadas de solicitudes internas solo se leen con acceso a la solicitud y nunca se escriben", async () => {
+    const requestImage = "printshop/internal-certificates/requests/internal-1/signatures/g1-principalSignature.png";
+    const draftImage = "printshop/internal-certificates/drafts/admin/d1/g1-teacherSignature.png";
+    const baseImage = "printshop/certificate-templates/admin/base.png";
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), "printRequests", "internal-1"), {
+        internalCertificateRequest: true, assignedUserId: "collab", students: [],
+      });
+      const storage = context.storage();
+      for (const path of [requestImage, draftImage, baseImage]) {
+        await storage.ref(path).putString("png", "raw", { contentType: "image/png" });
+      }
+    });
+    await assertSucceeds(storageAuth("printer").ref(requestImage).getMetadata());
+    await assertSucceeds(storageAuth("collab").ref(requestImage).getMetadata());
+    await assertFails(storageAuth("requester").ref(requestImage).getMetadata());
+    await assertFails(testEnv.unauthenticatedContext().storage().ref(requestImage).getMetadata());
+    await assertFails(storageAuth("admin").ref(requestImage).putString("x", "raw", { contentType: "image/png" }));
+
+    await assertSucceeds(storageAuth("admin").ref(draftImage).getMetadata());
+    await assertFails(storageAuth("admin2").ref(draftImage).getMetadata());
+    await assertFails(storageAuth("printer").ref(draftImage).getMetadata());
+
+    await assertSucceeds(storageAuth("printer").ref(baseImage).getMetadata());
+    await assertFails(storageAuth("requester").ref(baseImage).getMetadata());
+  });
+});

@@ -325,6 +325,8 @@ function selectPublicCertificateTemplate(templates = [], requestData = {}, setti
     template &&
     template.id &&
     template.active === true &&
+    template.deleted !== true &&
+    template.publicAvailable !== false &&
     typeof template.name === "string" &&
     template.name.trim() &&
     matchesPublicCertificateTemplate(template, requestData)

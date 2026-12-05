@@ -37,6 +37,7 @@ const {
   normalizeCertificateSignerType,
 } = require("./certificatePeople");
 const { createCertificatePersonHandlers, serializeCallableResult } = require("./certificatePersonOperations");
+const { createInternalCertificateHandlers, isTemplatePubliclyAvailable } = require("./internalCertificates");
 const {
   backfillAutomaticProductionBatches,
   canActiveProfileAccessPrintshop,
@@ -123,6 +124,22 @@ const certificatePersonHandlers = createCertificatePersonHandlers({
   bucket: storageBucket,
   logger,
 });
+
+const internalCertificateHandlers = createInternalCertificateHandlers({
+  db,
+  FieldValue,
+  Timestamp,
+  bucket: storageBucket,
+  assertAdmin: (request) => assertAdmin(request),
+  getPrintshopAssignmentIds: () => getPrintshopAssignmentIds(),
+  createAssignedPrintRequest,
+  logger,
+});
+const internalCertificateCallable = { region: "us-central1", cors: true, timeoutSeconds: 120, memory: "512MiB" };
+exports.saveInternalCertificateDraft = onCall(internalCertificateCallable, (request) => internalCertificateHandlers.saveDraft(request));
+exports.deleteInternalCertificateDraft = onCall(internalCertificateCallable, (request) => internalCertificateHandlers.deleteDraft(request));
+exports.submitInternalCertificateRequest = onCall(internalCertificateCallable, (request) => internalCertificateHandlers.submit(request));
+exports.generateInternalCertificateFolios = onCall(internalCertificateCallable, (request) => internalCertificateHandlers.generateFolios(request));
 
 exports.notifyProjectOperationalChanges = onDocumentWrittenWithAuthContext(
   { document: "projects/{projectId}", region: "us-central1", retry: false },
@@ -462,6 +479,30 @@ exports.listPublicCertificatePeople = onCall(
           ...signerSnapshot.data(),
         }))
       ),
+    };
+  }
+);
+
+// Niveles de plantillas elegibles públicamente: ausente publicAvailable = legado elegible; false explícito nunca.
+exports.listPublicCertificateTemplateLevels = onCall(
+  {
+    region: "us-central1",
+    cors: PRINT_REQUEST_CALLABLE_CORS,
+    timeoutSeconds: 30,
+  },
+  async () => {
+    const snapshot = await db.collection("certificateTemplates").where("active", "==", true).get();
+    return {
+      templates: snapshot.docs
+        .map((templateSnapshot) => ({ id: templateSnapshot.id, ...templateSnapshot.data() }))
+        .filter((template) => isTemplatePubliclyAvailable(template))
+        .map((template) => ({
+          id: template.id,
+          active: true,
+          level: cleanString(template.level),
+          programName: cleanString(template.programName),
+          name: cleanString(template.name),
+        })),
     };
   }
 );

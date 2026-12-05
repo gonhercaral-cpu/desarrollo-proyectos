@@ -1,11 +1,9 @@
 import {
   collection,
   doc,
-  getDocs,
   onSnapshot,
   orderBy,
   query,
-  where,
 } from "firebase/firestore";
 import { httpsCallable } from "firebase/functions";
 import { db, functions } from "./firebase";
@@ -26,6 +24,7 @@ const updateReportCallable = callable("updateMaterialCorrectionReport");
 const addCommentCallable = callable("addMaterialCorrectionComment");
 const reorderReportsCallable = callable("reorderMaterialCorrectionReports");
 const listAssigneesCallable = callable("listMaterialCorrectionAssignees");
+const listPublicLevelsCallable = callable("listPublicCertificateTemplateLevels");
 
 function dataFrom(result) {
   return result?.data || {};
@@ -264,12 +263,11 @@ export async function listMaterialCorrectionAssignees() {
 }
 
 export async function listActiveMaterialCorrectionLevels() {
-  const snapshot = await getDocs(query(
-    collection(db, "certificateTemplates"),
-    where("active", "==", true)
-  ));
-  return buildActiveMaterialCorrectionLevels(snapshot.docs.map((document) => ({
-    id: document.id,
-    ...document.data(),
-  })));
+  // Callable: las plantillas exclusivamente internas no son legibles por consulta directa.
+  const data = await run(
+    listPublicLevelsCallable,
+    {},
+    "No se pudieron cargar los niveles."
+  );
+  return buildActiveMaterialCorrectionLevels(data.templates || []);
 }

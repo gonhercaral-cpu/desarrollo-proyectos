@@ -429,7 +429,9 @@ async function resolveActiveMaterialLevel(db, source = {}) {
   }
   const snapshot = await db.collection("certificateTemplates").doc(levelId).get();
   const data = snapshot.exists ? snapshot.data() : null;
-  const levelName = data?.active === true ? getMaterialLevelName(data) : "";
+  const levelName = data?.active === true && data.deleted !== true && data.publicAvailable !== false
+    ? getMaterialLevelName(data)
+    : "";
   if (!levelName) {
     throw new HttpsError("invalid-argument", "Nivel no existe o no está activo.");
   }

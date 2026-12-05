@@ -1735,6 +1735,9 @@ function normalizeCertificateTemplate(template) {
       ? template.certificateType
       : "Certificado",
     deleted: template?.deleted === true,
+    // Ausente = legado elegible; solo `false` explícito excluye (portal público / solicitudes internas).
+    publicAvailable: template?.publicAvailable !== false,
+    internalAvailable: template?.internalAvailable !== false,
     bodyText: String(template?.bodyText || DEFAULT_CERTIFICATE_BODY_TEXT),
     bodySegments: normalizeCertificateBodySegments(template?.bodySegments, template?.bodyText),
     customTexts: normalizeTemplateCustomTexts(template?.customTexts),
@@ -6599,7 +6602,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
 
     const source = template?.id ? normalizeCertificateTemplate(template) : null;
 
-    if (!source || !source.templateImageUrl || !source.templateImageDataUrl || !source.storagePath) {
+    if (!source || (!source.templateImageUrl && template?.publicAvailable !== false) || !source.templateImageDataUrl || !source.storagePath) {
       setTemplateMessage("No se pudo duplicar: la plantilla no tiene imagen base guardada.");
       return null;
     }
@@ -6618,8 +6621,11 @@ export default function PrintShop({ operationalNotifications = [] }) {
         customTexts: source.customTexts,
         customImages: normalizeTemplateCustomImages(source.customImages),
         active: false,
+        // La copia nunca hereda visibilidad pública: nace interna.
+        publicAvailable: false,
+        internalAvailable: true,
         notes: source.notes,
-        templateImageUrl: source.templateImageUrl,
+        templateImageUrl: template?.publicAvailable === false ? "" : source.templateImageUrl,
         templateImageDataUrl: source.templateImageDataUrl,
         storagePath: source.storagePath,
         positions: source.positions,
@@ -6729,6 +6735,14 @@ export default function PrintShop({ operationalNotifications = [] }) {
       return false;
     }
 
+    // Visibilidad independiente de `active`. Sin dato en una plantilla existente = legado (no se escribe, no se publica ni se retira).
+    const publicAvailable = typeof templateForm.publicAvailable === "boolean"
+      ? templateForm.publicAvailable
+      : (selectedTemplateId ? undefined : false);
+    const internalAvailable = typeof templateForm.internalAvailable === "boolean"
+      ? templateForm.internalAvailable
+      : (selectedTemplateId ? undefined : true);
+
     try {
       setSavingTemplate(true);
 
@@ -6748,7 +6762,8 @@ export default function PrintShop({ operationalNotifications = [] }) {
         await uploadBytes(fileRef, templateFile, {
           contentType: templateFile.type,
         });
-        templateImageUrl = await getDownloadURL(fileRef);
+        // Plantillas nuevas son internas por defecto: sin URL con token público (la imagen se lee por Storage/dataUri).
+        templateImageUrl = publicAvailable === false ? "" : await getDownloadURL(fileRef);
       }
 
       const customImages = [];
@@ -6804,6 +6819,8 @@ export default function PrintShop({ operationalNotifications = [] }) {
         layerLocks: normalizeCertificateLayerLocks(templateForm.layerLocks),
         backgroundVisible: templateForm.backgroundVisible !== false,
         ...getCertificateTemplateFormatFields({ sheet: templateForm.sheet }),
+        ...(publicAvailable !== undefined ? { publicAvailable } : {}),
+        ...(internalAvailable !== undefined ? { internalAvailable } : {}),
       };
       const payload = {
         ...form,

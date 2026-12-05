@@ -1472,8 +1472,18 @@ service cloud.firestore {
 
     function validCertificateTemplateData() {
       let incomingData = request.resource.data;
-      return validNonEmptyStringTriple(incomingData, "name", "programName", "templateImageUrl")
+      return validNonEmptyStringPair(incomingData, "name", "programName")
+        && (
+          validNonEmptyStringField(incomingData, "templateImageUrl")
+          || (
+            // Plantillas internas nuevas: sin URL con token público; la imagen vive en Storage privado.
+            incomingData.get("publicAvailable", true) == false
+            && validStringField(incomingData, "templateImageUrl")
+          )
+        )
         && validNonEmptyStringPair(incomingData, "templateImageDataUrl", "storagePath")
+        && (!("publicAvailable" in incomingData) || incomingData.publicAvailable is bool)
+        && (!("internalAvailable" in incomingData) || incomingData.internalAvailable is bool)
         && validStringPair(incomingData, "bodyText", "notes")
         && validOptionalListTriple(incomingData, "bodySegments", "customTexts", "customImages")
         && validPrintRequestLevel(incomingData.level)
@@ -2686,7 +2696,7 @@ service cloud.firestore {
         && (canAccessPrintshop());
       allow list: if collectionName in ["certificateRequests", "credentialTemplates", "generatedCredentials", "printFinishedInventory", "printInventoryMovements", "printProductionBatches", "printSupplyItems", "printSupplyMovements", "printshopLogs"]
         && (canAccessPrintshop());
-      allow get, list: if collectionName in ["certificateSigners", "certificateTemplates"]
+      allow get, list: if collectionName in ["certificateSigners"]
         && (hasProfile() || resource.data.active == true);
       allow get: if collectionName in ["digitalSignageCampaigns", "digitalSignagePairingSessions", "publicCertificateValidations", "publicCredentialValidations"]
         && (true);
@@ -3147,7 +3157,14 @@ service cloud.firestore {
     }
 
     match /certificateTemplates/{templateId} {
-
+      // Personal de Imprenta lee todas; el resto de perfiles y el público solo las no excluidas del portal
+      // (publicAvailable ausente = legado elegible; false explícito = interna, nunca legible).
+      // Las consultas masivas públicas pasan por Functions (listPublicCertificateTemplateLevels).
+      allow get, list: if canAccessPrintshop()
+        || (
+          resource.data.get("publicAvailable", true) != false
+          && (hasProfile() || resource.data.active == true)
+        );
 
       allow create: if isAdmin()
         && validCertificateTemplateData();
@@ -3158,6 +3175,11 @@ service cloud.firestore {
         )
         || validPrintshopSoftDeleteUpdate();
 
+    }
+
+    // Borradores de solicitudes internas de certificados: privados del autor; se escriben solo vía Functions.
+    match /internalCertificateDrafts/{draftKey} {
+      allow get, list: if isAdmin() && resource.data.ownerUid == request.auth.uid;
     }
 
     match /credentialTemplates/{templateId} {
@@ -3433,6 +3455,17 @@ service cloud.firestore {
         || validPublicPrintRequestUpdate()
         || validPrintshopSoftDeleteUpdate();
 
+      // Snapshots inmutables por grupo de las solicitudes internas de certificados: solo las escribe Functions.
+      match /certificateGroups/{groupId} {
+        allow get, list: if canAccessPrintshop()
+          || (
+            hasProfile()
+            && (
+              matchesPrintRequestAssignedData(get(/databases/$(database)/documents/printRequests/$(requestId)).data)
+              || matchesPrintRequestSupportData(get(/databases/$(database)/documents/printRequests/$(requestId)).data)
+            )
+          );
+      }
 
     }
 
