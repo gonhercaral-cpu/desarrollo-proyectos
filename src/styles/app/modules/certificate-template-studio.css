@@ -1076,3 +1076,26 @@ html[data-theme="dark"] .certificate-studio :is(.certificate-studio-pending, .ce
   line-height: 1.25 !important;
   overflow-wrap: normal;
 }
+
+.main-content .certificate-studio-catalog-panel > .certificate-studio-panel-heading > h2 {
+  flex: 1 1 0;
+  overflow-wrap: anywhere;
+}
+
+.main-content .certificate-studio-catalog-panel > .certificate-studio-panel-heading > .certificate-studio-icon {
+  flex: none;
+  width: 26px !important;
+  min-width: 26px !important;
+  padding-inline: 0 !important;
+}
+
+.main-content .certificate-studio-sheet .certificate-studio-object-select {
+  border-color: transparent !important;
+  color: inherit !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+.main-content .certificate-studio-sheet .is-selected > .certificate-studio-object-select {
+  border-color: #1363df !important;
+}
