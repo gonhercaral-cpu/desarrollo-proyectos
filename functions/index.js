@@ -531,6 +531,12 @@ async function buildTrustedPublicPrintRequest(payload, createdAt) {
     certificateTemplatePositions: templateData.positions && typeof templateData.positions === "object"
       ? templateData.positions
       : {},
+    ...(templateData.sheet && typeof templateData.sheet === "object" && !Array.isArray(templateData.sheet)
+      ? { certificateTemplateSheet: templateData.sheet }
+      : {}),
+    ...(Array.isArray(templateData.layerOrder) && templateData.layerOrder.length
+      ? { certificateTemplateLayerOrder: templateData.layerOrder }
+      : {}),
     principalSignerName: principal.name,
     principalSignerRole: principalRole,
     principalSignatureUrl: cleanString(principal.data.signatureUrl),

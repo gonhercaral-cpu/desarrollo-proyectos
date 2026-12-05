@@ -1696,6 +1696,63 @@ describe("plantillas de certificados", () => {
       )
     );
   });
+
+  const validSheet = {
+    format: "a4",
+    orientation: "landscape",
+    widthMm: 210,
+    heightMm: 297,
+    unit: "mm",
+    backgroundFit: "contain",
+  };
+
+  it("permite a admin guardar plantilla con hoja A4 horizontal y orden de capas", async () => {
+    await assertSucceeds(
+      setDoc(
+        doc(auth("admin"), "certificateTemplates", "template-a4-horizontal"),
+        validCertificateTemplate({ sheet: validSheet, layerOrder: ["studentName", "qr"] })
+      )
+    );
+  });
+
+  it("conserva plantillas anteriores sin hoja", async () => {
+    await assertSucceeds(
+      setDoc(
+        doc(auth("admin"), "certificateTemplates", "template-sin-hoja"),
+        validCertificateTemplate()
+      )
+    );
+  });
+
+  for (const [descripcion, sheet] of [
+    ["formato desconocido", { ...validSheet, format: "folio" }],
+    ["orientación inválida", { ...validSheet, orientation: "diagonal" }],
+    ["unidad inválida", { ...validSheet, unit: "pt" }],
+    ["ajuste de fondo inválido", { ...validSheet, backgroundFit: "fill" }],
+    ["ancho en cero", { ...validSheet, widthMm: 0 }],
+    ["alto negativo", { ...validSheet, heightMm: -10 }],
+    ["ancho excesivo", { ...validSheet, widthMm: 5000 }],
+    ["ancho no numérico", { ...validSheet, widthMm: "210" }],
+    ["hoja que no es mapa", "a4"],
+  ]) {
+    it(`bloquea plantilla con hoja inválida: ${descripcion}`, async () => {
+      await assertFails(
+        setDoc(
+          doc(auth("admin"), "certificateTemplates", "template-hoja-invalida"),
+          validCertificateTemplate({ sheet })
+        )
+      );
+    });
+  }
+
+  it("bloquea orden de capas que no es lista", async () => {
+    await assertFails(
+      setDoc(
+        doc(auth("admin"), "certificateTemplates", "template-capas-invalidas"),
+        validCertificateTemplate({ layerOrder: "studentName" })
+      )
+    );
+  });
 });
 
 describe("certificados de imprenta", () => {
@@ -1868,6 +1925,28 @@ describe("certificados de imprenta", () => {
         teacherSignatureUrl: "https://example.test/teacher.png",
         teacherSignatureDataUrl: "data:image/png;base64,AA==",
         students: [{ id: "student-1", name: "Alumno Corregido", deliveryType: "Digital", status: "Pendiente" }],
+        updatedAt: Timestamp.now(),
+        updatedByUid: "collab",
+        updatedByName: "Collaborator",
+        updatedByEmail: "collab@test.local",
+      })
+    );
+  });
+
+  it("permite al apoyo guardar la hoja y el orden de capas de la plantilla en la solicitud", async () => {
+    const db = auth("collab");
+
+    await assertSucceeds(
+      updateDoc(doc(db, "printRequests", "cert-request-1"), {
+        certificateTemplateSheet: {
+          format: "custom",
+          orientation: "landscape",
+          widthMm: 300,
+          heightMm: 200,
+          unit: "cm",
+          backgroundFit: "cover",
+        },
+        certificateTemplateLayerOrder: ["studentName", "qr"],
         updatedAt: Timestamp.now(),
         updatedByUid: "collab",
         updatedByName: "Collaborator",
