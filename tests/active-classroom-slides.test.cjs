@@ -194,30 +194,18 @@ test("export PPTX medido sobre el límite usa miniaturas de TODAS las páginas c
   assert.ok(stages.indexOf("export-download") < stages.indexOf("thumbnail-fallback") && stages.includes("thumbnail-fetch") && stages.includes("thumbnail-storage") && stages.includes("presentation-recheck"));
 });
 
-test("presupuesto raster nativo usa miniaturas completas con advertencia de complejidad, idempotente", async () => {
-  const { nativeRasterBudgetError } = require("../drive/activeClassroomProcessingModel");
-  const ids = ["page_z", "page:a", "page_m"]; const warnings = ["animation-export-unavailable-manual", "animation-export-complexity-manual"];
-  for (const states of [104, 155, 156]) {
-    const stages = []; const f = fixture(ids, { rasterize: async () => { throw nativeRasterBudgetError(states); } });
-    const first = await f.processor.render({ profile: {}, resource, revision: `budget-${states}-a`, onStage: async (stage) => { stages.push(stage); } });
-    assert.deepEqual(first.pages.map((page) => page.pageObjectId), ids); assert.deepEqual(first.pages.map((page) => page.index), [0, 1, 2]);
-    assert.equal(first.pageCount, ids.length); assert.equal(f.calls.length, ids.length);
-    for (const page of first.pages) { assert.deepEqual(page.warnings, warnings); assert.equal(page.builds, undefined); }
-    assert.equal(await f.processor.verify(first), first.download);
-    assert.ok(stages.indexOf("export-download") < stages.indexOf("thumbnail-fallback") && stages.includes("presentation-recheck"));
-    const second = await f.processor.render({ profile: {}, resource, revision: `budget-${states}-b` });
-    assert.deepEqual(second.pages.map((page) => [page.pageObjectId, page.index, page.warnings]), first.pages.map((page) => [page.pageObjectId, page.index, page.warnings]));
-  }
-});
-
-test("sin fallback para resource-exhausted falsificado que no es el presupuesto raster tipado", async () => {
+test("sin fallback estático si un lote de revelado no se puede completar", async () => {
   const { HttpsError } = require("node:module").createRequire(require.resolve("../drive/package.json"))("firebase-functions/v2/https");
-  for (const details of [undefined, { reason: "processorRasterStateBudget" }, { reason: "processorRasterStateBudget", stateCount: 0, limit: 100 }, { reason: "processorRasterStateBudget", stateCount: 100, limit: 100 }, { reason: "processorRasterStateBudget", stateCount: 201, limit: 100 }, { reason: "processorRasterStateBudget", stateCount: 150, limit: 200 }, { reason: "other", stateCount: 150, limit: 100 }, { reason: "processorSourceSizeLimit" }]) {
-    const failure = new HttpsError("resource-exhausted", "timeout", details);
-    const f = fixture(["page_a"], { rasterize: async () => { throw failure; } });
-    await assert.rejects(f.processor.render({ profile: {}, resource, revision: "forged" }), (error) => error === failure);
-    assert.equal(f.calls.length, 0); assert.equal(f.bucket.objects.size, 0);
-  }
+  const failure = new HttpsError("deadline-exceeded", "El lote agotó el tiempo");
+  const f = fixture(["page_a"], { rasterize: async ({ onProgress }) => {
+    await onProgress({ done: 51, total: 150, retrying: true });
+    throw failure;
+  } });
+  const progress = [];
+  await assert.rejects(f.processor.render({ profile: {}, resource, revision: "batch-failed", onProgress: async value => { progress.push(value); } }), error => error === failure);
+  assert.deepEqual(progress, [{ done: 51, total: 150, retrying: true }]);
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.bucket.objects.size, 0);
 });
 
 test("sin fallback para 401/403/404, indisponibilidad, corrupción ni errores de tamaño ajenos al límite medido", async () => {

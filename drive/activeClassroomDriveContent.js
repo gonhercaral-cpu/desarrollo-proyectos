@@ -15,7 +15,11 @@ const processorMessages = {
   "external-document-reference": ["failed-precondition", "La presentación contiene recursos vinculados externamente. Incrústalos antes de importar."],
   "file-too-large": ["resource-exhausted", "La presentación supera el tamaño permitido para conversión."],
   "too-many-slides": ["resource-exhausted", "La presentación supera 200 diapositivas. Divídela antes de importar."],
+  "too-many-builds": ["resource-exhausted", "Una diapositiva supera los 50 revelados que admiten los reproductores. Distribúyelos entre diapositivas."],
   "invalid-page-count": ["resource-exhausted", "La presentación convertida requiere entre 1 y 200 páginas."],
+  "studio-timing-conflict": ["failed-precondition", "El elemento controla una animación de otros objetos. Restablece su eliminación para conservar esa secuencia."],
+  "studio-element-not-found": ["aborted", "No se encontró el elemento en este origen. Recarga el Studio y revisa las correcciones."],
+  "studio-edit-unsupported": ["failed-precondition", "La corrección no es compatible con este elemento. Revisa sus propiedades en Studio."],
   "source-size-mismatch": ["data-loss", "El procesador recibió un tamaño distinto al del original. Reintenta."],
   "source-integrity-mismatch": ["data-loss", "El procesador recibió un original con checksum distinto. Reintenta."],
 };

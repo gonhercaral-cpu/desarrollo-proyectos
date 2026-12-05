@@ -47,7 +47,10 @@ test("Studio guarda correcciones con CAS, publica solo la revisión aprobada y r
     db, bucket, getProfile, prepareResource, timestamp,
     convert: async payload => {
       if (renderFails) throw new Error("Conversión interrumpida");
-      assert.equal(payload.studioEdits[0].text, "Respuesta corregida");
+      assert.deepEqual(payload.studioEdits, [
+        { slideIndex: 0, id: "1", width: 2500000, text: "¡Respuesta corregida!\nSegunda línea" },
+        { slideIndex: 0, id: "2", removeElement: true },
+      ]);
       return render(payload.revision, 1);
     },
   });
@@ -72,12 +75,17 @@ test("Studio guarda correcciones con CAS, publica solo la revisión aprobada y r
   await assert.rejects(studio.get(query({ resourceId: "another-unit" })), { code: "not-found" });
   const shape = await studio.inspect(query({ slideIndex: 0 }, "editor"));
   assert.equal(shape.elements[0].id, "1");
-  const edits = [{ slideIndex: 0, id: "1", width: 2500000, text: "Respuesta corregida" }];
-  const results = await Promise.allSettled([studio.save(query({ expectedRevision: 0, edits }, "editor")), studio.save(query({ expectedRevision: 0, edits: [{ ...edits[0], width: 3000000 }] }, "editor"))]);
+  const edits = [
+    { slideIndex: 0, id: "1", width: 2500000, text: "¡Respuesta corregida!\nSegunda línea" },
+    { slideIndex: 0, id: "2", removeElement: true },
+  ];
+  const results = await Promise.allSettled([studio.save(query({ expectedRevision: 0, edits }, "editor")), studio.save(query({ expectedRevision: 0, edits }, "editor"))]);
   assert.equal(results.filter(result => result.status === "fulfilled").length, 1);
   assert.equal(results.find(result => result.status === "rejected").reason.code, "aborted");
   const draft = await studio.get(query({}));
   assert.equal(draft.revision, 1);
+  assert.deepEqual(draft.edits, edits);
+  assert.equal(draft.sourceFingerprint, processingFingerprint(resource));
   await assert.rejects(studio.review(query({ status: "approved", notes: "", expectedRevision: 1, expectedReviewRevision: 1 })), { code: "failed-precondition" });
   await assert.rejects(studio.review(query({ status: "approved", notes: "", expectedRevision: 1, expectedReviewRevision: 1 }, "editor")), { code: "permission-denied" });
 

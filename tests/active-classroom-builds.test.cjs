@@ -136,14 +136,14 @@ for (const failed of [false, true]) test(`cliente privado firma estados exactos 
     async getMetadata() { return [metadata.get(path)]; }, async delete() { deleted.push(path); },
   }; } };
   const plan = { stateCount: 2, slides: [{ index: 0, steps: [["2"]], warnings: [] }] };
-  const convert = createProcessorClient({ bucket, getUrl: () => "https://processor-abc-uc.a.run.app", getClient: async () => ({ async request(request) {
+  const convert = createProcessorClient({ bucket, retryWait: async () => {}, getUrl: () => "https://processor-abc-uc.a.run.app", getClient: async () => ({ async request(request) {
     if (request.url.endsWith("/plan")) return { data: plan };
     assert.equal(request.data.stateUploadUrls.length, 2);
     if (failed) throw new Error("transfer-interrupted");
     return { data: { revision, processorVersion: PPTX_PROCESSOR_VERSION, pageCount: 1, slides: plan.slides, states: Array.from({ length: 2 }, () => ({ sizeBytes: 30, sha256: "b".repeat(64), width: 1, height: 1 })) } };
   } }) });
   const request = { revision, processorVersion: PPTX_PROCESSOR_VERSION, extension: "pptx", original: { path: "original", generation: "1", name: "Unit.pptx" } };
-  if (failed) { await assert.rejects(convert(request), /transfer-interrupted/); assert.deepEqual(deleted, [rasterTargetPath(revision, 0), rasterTargetPath(revision, 1)]); }
+  if (failed) { await assert.rejects(convert(request), /transfer-interrupted/); assert.deepEqual(deleted, Array.from({ length: 3 }, () => [rasterTargetPath(revision, 0), rasterTargetPath(revision, 1)]).flat()); }
   else { const result = await convert(request); assert.equal(result.pages[0].builds[0].download.generation, "7"); assert.equal(deleted.length, 0); }
   for (const grant of signed.filter(item => item.options.contentType === "image/png")) { assert.equal(grant.options.extensionHeaders["x-goog-if-generation-match"], "0"); assert.ok([0, 1].some(index => grant.path === rasterTargetPath(revision, index))); }
 });

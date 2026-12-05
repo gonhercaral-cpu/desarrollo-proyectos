@@ -27,7 +27,7 @@ def public_conversion_error(error):
     if isinstance(error, zipfile.BadZipFile):
         return "invalid-office-file"
     code = str(error) if isinstance(error, ValueError) else ""
-    return code if code in {"invalid-office-file", "invalid-office-archive", "external-document-reference", "file-too-large", "too-many-slides", "invalid-page-count", "source-size-mismatch", "source-integrity-mismatch", "invalid-studio-edits", "invalid-studio-render-slides", "studio-element-not-found", "studio-edit-unsupported"} else "conversion-failed"
+    return code if code in {"invalid-office-file", "invalid-office-archive", "external-document-reference", "file-too-large", "too-many-slides", "too-many-builds", "invalid-page-count", "source-size-mismatch", "source-integrity-mismatch", "invalid-studio-edits", "invalid-studio-render-slides", "studio-element-not-found", "studio-edit-unsupported", "studio-timing-conflict"} else "conversion-failed"
 
 
 def animation_path(revision, slide_index, asset):
@@ -344,8 +344,9 @@ def upload_pngs(data, source, workspace):
     urls = data.get("stateUploadUrls")
     if not isinstance(urls, list) or len(urls) != plan["stateCount"]:
         raise ValueError("invalid-state-capabilities")
+    wanted = set(selected_states)
     for index, raw_url in enumerate(urls):
-        if selection is not None and index not in selected_states:
+        if index not in wanted:
             if raw_url is not None:
                 raise ValueError("invalid-state-capability")
             continue
@@ -371,13 +372,24 @@ def upload_pngs(data, source, workspace):
                     raise ValueError("upload-failed")
         del state["path"]
     # Upload and remove each completed batch before rasterizing the next one.
-    use_full_pdf = selection is not None and plan.get("selectiveSafe") is False
-    render_plan = plan if use_full_pdf else {"slides": chosen, "stateCount": len(selected_states)}
-    render_options = {"raster_indices": selected_states} if use_full_pdf else {}
-    rendered = render_pptx(source, workspace, render_plan, deadline_seconds=min(240, max(1, deadline - time.monotonic())), on_state=lambda local, state: upload_state(selected_states[local], state), **render_options)
+    # A slide-number field needs the offset in the full ordered sequence. Render
+    # each contiguous run separately for legacy callers that request disjoint slides.
+    from itertools import groupby
+    runs = [chosen]
+    if selection is not None and plan.get("selectiveSafe") is False:
+        runs = [[slide for _, slide in run] for _, run in groupby(enumerate(chosen), lambda item: item[1]["index"] - item[0])]
     states = [None] * plan["stateCount"]
-    for index, state in zip(selected_states, rendered):
-        states[index] = state
+    for run in runs:
+        indexes = [first_states[slide["index"]] + step for slide in run for step in range(len(slide["steps"]) + 1)]
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("conversion-deadline")
+        with tempfile.TemporaryDirectory(prefix="raster-", dir=workspace) as directory:
+            rendered = render_pptx(source, Path(directory), {"slides": run, "stateCount": len(indexes)},
+                                   deadline_seconds=min(240, remaining), on_state=lambda local, state: upload_state(indexes[local], state),
+                                   first_slide_offset=indexes[0] if plan.get("selectiveSafe") is False else 0)
+        for index, state in zip(indexes, rendered, strict=True):
+            states[index] = state
     animation_plan = plan
     if selection is not None:
         animation_plan = {**plan, "animationPlan": [item for item in plan["animationPlan"] if item["slideIndex"] in selection]}

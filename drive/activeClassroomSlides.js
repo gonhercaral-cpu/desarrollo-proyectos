@@ -3,7 +3,7 @@ const { setTimeout: sleep } = require("node:timers/promises");
 const { crc32 } = require("node:zlib");
 const { HttpsError } = require("firebase-functions/v2/https");
 const { checkOriginal, descriptor } = require("./activeClassroomFiles");
-const { SLIDES_PROCESSOR_VERSION, LEGACY_SLIDES_PROCESSOR_VERSION, PPTX_PROCESSOR_VERSION, rasterTargetPath, slidesTargetPath, validPageObjectId, isSourceTooLarge, isNativeRasterBudget } = require("./activeClassroomProcessingModel");
+const { SLIDES_PROCESSOR_VERSION, LEGACY_SLIDES_PROCESSOR_VERSION, PPTX_PROCESSOR_VERSION, rasterTargetPath, slidesTargetPath, validPageObjectId, isSourceTooLarge } = require("./activeClassroomProcessingModel");
 
 const MAX_PNG_BYTES = 20 * 1024 * 1024;
 function pngDimensions(bytes) {
@@ -41,14 +41,14 @@ function createGoogleSlidesProcessor({ bucket, resolveFile, getSlides, download 
     if (resource.source !== "drive" || file.mimeType !== "application/vnd.google-apps.presentation" || (!file.version && !file.modifiedTime)) throw new HttpsError("failed-precondition", "Referencia Google Slides inválida.");
     return { provider: "drive", fileId: file.id, name: file.name, mimeType: file.mimeType, version: String(file.version || ""), modifiedTime: file.modifiedTime || "" };
   }
-  async function render({ profile, resource, revision, studioEdits, studioMedia, previous, editedSlides, onStage = async () => {} }) {
+  async function render({ profile, resource, revision, studioEdits, studioMedia, previous, editedSlides, onStage = async () => {}, onProgress }) {
     await onStage("planning");
     await onStage("original-check");
     await original(profile, resource); // Existing Nube AES ACL, no new auth system.
     await onStage("presentation-read");
     const slides = await getSlides(); const presentationId = resource.driveFileId;
     const uploaded = []; const pages = []; let bytesTotal = 0;
-    const deadline = clock() + 450000; let oversize = false; let complexity = false;
+    const deadline = clock() + 450000; let oversize = false;
     async function retry(operation) {
       for (let attempt = 0; ; attempt++) {
         if (clock() > deadline) throw new HttpsError("deadline-exceeded", "Procesamiento Google Slides agotó el tiempo.");
@@ -67,15 +67,13 @@ function createGoogleSlidesProcessor({ bucket, resolveFile, getSlides, download 
       if (rasterize) {
         let result;
         await onStage("export-download");
-        try { result = await rasterize({ profile, resource, revision, studioEdits, studioMedia, previous, editedSlides, onStage }); }
+        try { result = await rasterize({ profile, resource, revision, studioEdits, studioMedia, previous, editedSlides, onStage, onProgress }); }
         catch (error) {
-          // Only an unsupported export, an export measured above the processor cap or a typed raster-state
-          // preflight budget may use static thumbnails. 401/403/404, outages, transfer/conversion/integrity errors must fail, never
-          // silently lose builds.
+          // Preserve the existing static fallback for unsupported or oversized exports.
+          // A render or integrity failure must never silently lose builds.
           if (previous || studioEdits?.length) throw error;
           if (error.code === "unimplemented") await onStage("thumbnail-fallback");
           else if (isSourceTooLarge(error)) { await onStage("thumbnail-fallback"); oversize = true; }
-          else if (isNativeRasterBudget(error)) { await onStage("thumbnail-fallback"); complexity = true; }
           else throw error;
         }
         if (result) {
@@ -111,7 +109,7 @@ function createGoogleSlidesProcessor({ bucket, resolveFile, getSlides, download 
         const [metadata] = await file.getMetadata(); const frozen = descriptor(path, metadata);
         const [stored] = await bucket.file(path, { generation: frozen.generation }).download();
         if (stored.length !== bytes.length || frozen.sizeBytes !== bytes.length || createHash("sha256").update(stored).digest("hex") !== sha256) throw new HttpsError("data-loss", "PNG almacenada corrupta.");
-        pages.push({ warnings: ["animation-export-unavailable-manual", ...(oversize ? ["animation-export-too-large-manual"] : []), ...(complexity ? ["animation-export-complexity-manual"] : [])], pageObjectId: slide.objectId, index, storagePath: path, size: bytes.length, sha256, ...dimensions, download: frozen });
+        pages.push({ warnings: ["animation-export-unavailable-manual", ...(oversize ? ["animation-export-too-large-manual"] : [])], pageObjectId: slide.objectId, index, storagePath: path, size: bytes.length, sha256, ...dimensions, download: frozen });
       }
       await onStage("presentation-recheck");
       const after = await read();

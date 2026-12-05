@@ -40,11 +40,11 @@ class AnalyzeStatesTests(TempCase):
     def build_deck(self, slides, name="builds.pptx"):
         return make_pptx(self.root / name, [(text_xml(100), {}, timing_xml(["100"])) for _ in range(slides)])
 
-    def test_over_200_states_with_200_or_fewer_slides_degrades_to_static(self):
+    def test_over_200_states_keeps_every_build_without_degrading(self):
         plan = analyze_pptx(self.build_deck(101))
-        self.assertEqual(plan["stateCount"], 101)
+        self.assertEqual(plan["stateCount"], 202)
         for slide in plan["slides"]:
-            self.assertEqual((slide["steps"], slide["warnings"]), ([], ["states-limit-static"]))
+            self.assertEqual((slide["steps"], slide["warnings"]), ([["100"]], []))
 
     def test_exactly_200_states_keeps_builds(self):
         plan = analyze_pptx(self.build_deck(100))
