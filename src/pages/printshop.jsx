@@ -52,9 +52,17 @@ import {
 import {
   CERTIFICATE_PAGE,
   CERTIFICATE_PAGE_VERSION,
-  CERTIFICATE_STAGE_STYLE,
-  isLetterPortraitPdf,
+  CERTIFICATE_SHEET_FORMATS,
+  getCertificatePage,
+  getCertificatePageDataAttributes,
+  getCertificatePageFromElement,
+  getCertificatePageFromPdfMetadata,
+  getCertificateStageStyle,
+  isCertificatePdfPage,
+  isValidCertificateSheet,
+  normalizeCertificateSheet,
 } from "../utils/certificatePage";
+import "../styles/app/modules/certificate-template-studio.css";
 import { findMatchingCertificateTemplateInList } from "../utils/certificateTemplateMatching";
 import {
   createPrintRequestWithAssignment,
@@ -507,6 +515,10 @@ const templateFormInitialState = {
   storagePath: "",
   positions: getDefaultCertificateTemplatePositions(),
   positionsVersion: 2,
+  sheet: normalizeCertificateSheet(null),
+  layerOrder: [],
+  layerLocks: {},
+  backgroundVisible: true,
 };
 
 const credentialTemplateFormInitialState = {
@@ -589,6 +601,9 @@ const requestFormInitialState = {
   certificateTemplateImageDataUrl: "",
   certificateTemplateStoragePath: "",
   certificateTemplatePositions: getDefaultCertificateTemplatePositions(),
+  certificateTemplateSheet: null,
+  certificateTemplateLayerOrder: [],
+  certificateTemplateBackgroundVisible: true,
   notes: "",
   level: "No aplica",
   group: "",
@@ -1149,6 +1164,35 @@ function getCertificateSignatureWidthFromHeight(height) {
   return Number((safeHeight * CERTIFICATE_SIGNATURE_ASPECT_RATIO).toFixed(2));
 }
 
+function normalizeCertificateTextAppearance(value) {
+  const appearance = {};
+  if (typeof value.fontFamily === "string" && value.fontFamily.trim()) {
+    appearance.fontFamily = value.fontFamily.trim().slice(0, 120);
+  }
+  if (typeof value.color === "string" && /^#[0-9a-f]{3,8}$/i.test(value.color)) {
+    appearance.color = value.color;
+  }
+  if (["left", "center", "right"].includes(value.textAlign)) {
+    appearance.textAlign = value.textAlign;
+  }
+  for (const property of ["bold", "italic", "underline"]) {
+    if (typeof value[property] === "boolean") appearance[property] = value[property];
+  }
+  return appearance;
+}
+
+function getCertificateTextAppearanceStyle(value) {
+  const { fontFamily, color, textAlign, bold, italic, underline } = value;
+  return {
+    ...(fontFamily ? { fontFamily } : {}),
+    ...(color ? { color } : {}),
+    ...(textAlign ? { textAlign } : {}),
+    ...(typeof bold === "boolean" ? { fontWeight: bold ? 700 : 400 } : {}),
+    ...(typeof italic === "boolean" ? { fontStyle: italic ? "italic" : "normal" } : {}),
+    ...(typeof underline === "boolean" ? { textDecoration: underline ? "underline" : "none" } : {}),
+  };
+}
+
 function normalizeTemplatePosition(position, fallback) {
   const current = position && typeof position === "object" ? position : {};
   const safeFallback = fallback || {};
@@ -1160,6 +1204,7 @@ function normalizeTemplatePosition(position, fallback) {
     height: Number.isFinite(Number(current.height)) ? Number(current.height) : Number(safeFallback.height || 0),
     size: Number.isFinite(Number(current.size)) ? Number(current.size) : Number(safeFallback.size || safeFallback.width || 10),
     fontSize: Number.isFinite(Number(current.fontSize)) ? Number(current.fontSize) : Number(safeFallback.fontSize || 12),
+    ...normalizeCertificateTextAppearance(current),
     active: current.active === false ? false : safeFallback.active !== false,
   };
 }
@@ -1283,6 +1328,7 @@ function getTemplateTextStyle(position, extra = {}) {
   const normalized = normalizeTemplatePosition(position, {});
   return getTemplateElementStyle(normalized, {
     fontSize: `${normalized.fontSize}px`,
+    ...getCertificateTextAppearanceStyle(normalized),
     ...extra,
   });
 }
@@ -1394,6 +1440,7 @@ function normalizeTemplateCustomText(customText, index = 0) {
     textAlign: ["left", "center", "right"].includes(source.textAlign)
       ? source.textAlign
       : fallback.textAlign,
+    ...normalizeCertificateTextAppearance(source),
     active: source.active === false ? false : true,
     segments: normalizeCertificateBodySegments(source.segments, source.text || "Texto adicional"),
   };
@@ -1437,6 +1484,7 @@ function getTemplateCustomTextStyle(customText) {
     textAlign: normalized.textAlign,
     fontSize: `${normalized.fontSize}px`,
     color: normalized.color,
+    ...getCertificateTextAppearanceStyle(normalized),
   };
 }
 function createTemplateCustomImageId() {
@@ -1599,6 +1647,81 @@ function splitBodyTextForRendering(text) {
   };
 }
 
+// Las plantillas anteriores no tienen hoja: se conserva null (carta vertical implícita) hasta que se edite el formato.
+function normalizeCertificateTemplateSheet(sheet) {
+  return sheet && typeof sheet === "object" && !Array.isArray(sheet)
+    ? normalizeCertificateSheet(sheet)
+    : null;
+}
+
+function normalizeCertificateLayerLocks(locks) {
+  if (!locks || typeof locks !== "object" || Array.isArray(locks)) return {};
+
+  return Object.fromEntries(Object.entries(locks).filter(([key, locked]) =>
+    locked === true && /^[a-z][a-z0-9:-]{0,120}$/i.test(key)
+  ));
+}
+
+function normalizeCertificateLayerOrder(layerOrder) {
+  if (!Array.isArray(layerOrder)) return [];
+
+  return [...new Set(layerOrder.filter((key) => typeof key === "string" && key.trim()))];
+}
+
+// Campos de formato de una plantilla; se omiten cuando no existen para no alterar plantillas anteriores.
+function getCertificateTemplateFormatFields(source) {
+  const sheet = normalizeCertificateTemplateSheet(source?.sheet);
+  const layerOrder = normalizeCertificateLayerOrder(source?.layerOrder);
+
+  return {
+    ...(sheet ? { sheet } : {}),
+    ...(layerOrder.length ? { layerOrder } : {}),
+  };
+}
+
+// Mismos campos con el prefijo con el que se guardan en la solicitud (snapshot).
+function getCertificateTemplateSnapshotFormat(source) {
+  const { sheet, layerOrder } = getCertificateTemplateFormatFields(source);
+
+  return {
+    ...(sheet ? { certificateTemplateSheet: sheet } : {}),
+    ...(layerOrder ? { certificateTemplateLayerOrder: layerOrder } : {}),
+    ...(typeof source?.backgroundVisible === "boolean"
+      ? { certificateTemplateBackgroundVisible: source.backgroundVisible }
+      : {}),
+  };
+}
+
+// Hoja con la que se dibuja un certificado: la de la plantilla vigente o, sin ella, la copiada en la solicitud.
+function resolveCertificateTemplateSheet(certificateTemplate, request) {
+  return normalizeCertificateTemplateSheet(
+    certificateTemplate ? certificateTemplate.sheet : request?.certificateTemplateSheet
+  );
+}
+
+function resolveCertificateTemplateLayerOrder(certificateTemplate, request) {
+  return normalizeCertificateLayerOrder(
+    certificateTemplate ? certificateTemplate.layerOrder : request?.certificateTemplateLayerOrder
+  );
+}
+
+function isCertificateTemplateBackgroundVisible(certificateTemplate, request) {
+  return (certificateTemplate ? certificateTemplate.backgroundVisible : request?.certificateTemplateBackgroundVisible) !== false;
+}
+
+function getCertificateRenderPage(certificateTemplate, request) {
+  return getCertificatePage(resolveCertificateTemplateSheet(certificateTemplate, request));
+}
+
+function getCertificatePdfPageFields(page) {
+  return {
+    pdfPageVersion: CERTIFICATE_PAGE_VERSION,
+    pdfPageWidthPt: page.widthPt,
+    pdfPageHeightPt: page.heightPt,
+    pdfPageOrientation: page.orientation,
+  };
+}
+
 function normalizeCertificateTemplate(template) {
   return {
     id: template?.id || "",
@@ -1625,6 +1748,10 @@ function normalizeCertificateTemplate(template) {
       template?.positionsVersion === 2 ? template?.positions : null
     ),
     positionsVersion: Number(template?.positionsVersion || 0),
+    sheet: normalizeCertificateTemplateSheet(template?.sheet),
+    layerOrder: normalizeCertificateLayerOrder(template?.layerOrder),
+    layerLocks: normalizeCertificateLayerLocks(template?.layerLocks),
+    backgroundVisible: template?.backgroundVisible !== false,
     createdAt: template?.createdAt || "",
     updatedAt: template?.updatedAt || "",
   };
@@ -1896,7 +2023,12 @@ async function readSignatureFileData(file) {
 }
 
 
-async function readTemplateFileAsDataUrl(file) {
+const TEMPLATE_IMAGE_MAX_SIDE_PX = 1200;
+
+// Con hoja explícita la imagen conserva su proporción original (sin recortar ni girar):
+// el ajuste a la hoja se resuelve al dibujar con backgroundFit. Sin hoja se mantiene el
+// recorte a carta vertical de las plantillas anteriores.
+async function readTemplateFileAsDataUrl(file, sheet = null) {
   if (!file) return "";
 
   const objectUrl = URL.createObjectURL(file);
@@ -1912,8 +2044,16 @@ async function readTemplateFileAsDataUrl(file) {
     });
 
     const canvas = document.createElement("canvas");
-    const targetWidth = CERTIFICATE_PAGE.widthPx;
-    const targetHeight = CERTIFICATE_PAGE.heightPx;
+    const preserveRatio = Boolean(sheet);
+    const scaleToMaxSide = preserveRatio
+      ? Math.min(1, TEMPLATE_IMAGE_MAX_SIDE_PX / Math.max(image.naturalWidth, image.naturalHeight))
+      : 1;
+    const targetWidth = preserveRatio
+      ? Math.max(1, Math.round(image.naturalWidth * scaleToMaxSide))
+      : CERTIFICATE_PAGE.widthPx;
+    const targetHeight = preserveRatio
+      ? Math.max(1, Math.round(image.naturalHeight * scaleToMaxSide))
+      : CERTIFICATE_PAGE.heightPx;
 
     canvas.width = targetWidth;
     canvas.height = targetHeight;
@@ -5983,6 +6123,9 @@ export default function PrintShop({ operationalNotifications = [] }) {
           certificateTemplateImageDataUrl: selectedTemplate?.templateImageDataUrl || "",
           certificateTemplateStoragePath: selectedTemplate?.storagePath || "",
           certificateTemplatePositions: normalizeCertificateTemplatePositions(selectedTemplate?.positions),
+          certificateTemplateSheet: normalizeCertificateTemplateSheet(selectedTemplate?.sheet),
+          certificateTemplateLayerOrder: normalizeCertificateLayerOrder(selectedTemplate?.layerOrder),
+          certificateTemplateBackgroundVisible: selectedTemplate?.backgroundVisible !== false,
           level: selectedTemplate?.level || current.level,
         };
       }
@@ -6444,6 +6587,75 @@ export default function PrintShop({ operationalNotifications = [] }) {
     }));
   }
 
+  // Crea una plantilla independiente a partir de otra; la copia queda inactiva para no competir
+  // con la original al elegir plantilla en las solicitudes. Devuelve el id nuevo o null.
+  async function duplicateCertificateTemplate(template) {
+    setTemplateMessage("");
+
+    if (!isAdmin) {
+      setTemplateMessage("Solo los administradores pueden administrar plantillas.");
+      return null;
+    }
+
+    const source = template?.id ? normalizeCertificateTemplate(template) : null;
+
+    if (!source || !source.templateImageUrl || !source.templateImageDataUrl || !source.storagePath) {
+      setTemplateMessage("No se pudo duplicar: la plantilla no tiene imagen base guardada.");
+      return null;
+    }
+
+    try {
+      const auditUser = getAuditUser();
+      const name = `${source.name || "Plantilla"} (copia)`;
+      const newTemplateRef = await addDoc(collection(db, "certificateTemplates"), {
+        name,
+        level: source.level || "No aplica",
+        programName: source.programName,
+        audience: source.audience,
+        certificateType: source.certificateType,
+        bodyText: source.bodyText,
+        bodySegments: source.bodySegments,
+        customTexts: source.customTexts,
+        customImages: normalizeTemplateCustomImages(source.customImages),
+        active: false,
+        notes: source.notes,
+        templateImageUrl: source.templateImageUrl,
+        templateImageDataUrl: source.templateImageDataUrl,
+        storagePath: source.storagePath,
+        positions: source.positions,
+        positionsVersion: 2,
+        layerOrder: source.layerOrder,
+        layerLocks: source.layerLocks,
+        backgroundVisible: source.backgroundVisible,
+        ...getCertificateTemplateFormatFields(source),
+        createdAt: serverTimestamp(),
+        createdByUid: auditUser.uid,
+        createdByName: auditUser.name,
+        createdByEmail: auditUser.email,
+        updatedAt: serverTimestamp(),
+        updatedByUid: auditUser.uid,
+        updatedByName: auditUser.name,
+        updatedByEmail: auditUser.email,
+      });
+      await createPrintshopLog({
+        type: "TEMPLATE_CREATED",
+        module: "templates",
+        title: "Plantilla duplicada",
+        description: `Se duplicó la plantilla ${source.name} como ${name}.`,
+        referenceType: "template",
+        referenceId: newTemplateRef.id,
+        productName: name,
+        level: source.level || "",
+      });
+      setTemplateMessage("Plantilla duplicada. La copia quedó inactiva.");
+      return newTemplateRef.id;
+    } catch (error) {
+      console.error("No se pudo duplicar la plantilla:", error);
+      setTemplateMessage("No se pudo duplicar la plantilla. Revisa reglas de Firestore.");
+      return null;
+    }
+  }
+
   function resetTemplateForm() {
     setSelectedTemplateId(null);
     setTemplateForm(templateFormInitialState);
@@ -6472,6 +6684,10 @@ export default function PrintShop({ operationalNotifications = [] }) {
       storagePath: template.storagePath || "",
       positions: normalizeCertificateTemplatePositions(template.positions),
       positionsVersion: 2,
+      layerLocks: normalizeCertificateLayerLocks(template.layerLocks),
+      backgroundVisible: template.backgroundVisible !== false,
+      sheet: normalizeCertificateTemplateSheet(template.sheet),
+      layerOrder: normalizeCertificateLayerOrder(template.layerOrder),
     });
   }
 
@@ -6481,7 +6697,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
 
     if (!isAdmin) {
       setTemplateMessage("Solo los administradores pueden administrar plantillas.");
-      return;
+      return false;
     }
 
     const auditUser = getAuditUser();
@@ -6490,22 +6706,27 @@ export default function PrintShop({ operationalNotifications = [] }) {
 
     if (!name) {
       setTemplateMessage("Indica el nombre de la plantilla.");
-      return;
+      return false;
     }
 
     if (!programName) {
       setTemplateMessage("Indica el nombre del programa o curso.");
-      return;
+      return false;
     }
 
     if (!selectedTemplateId && !templateFile) {
       setTemplateMessage("Sube la imagen base de la plantilla.");
-      return;
+      return false;
     }
 
     if (templateFile && !isValidCertificateTemplateFile(templateFile)) {
       setTemplateMessage("La plantilla debe ser PNG, JPG o WEBP y pesar menos de 12 MB.");
-      return;
+      return false;
+    }
+
+    if (templateForm.sheet && !isValidCertificateSheet(templateForm.sheet)) {
+      setTemplateMessage("La hoja debe tener un formato válido y un ancho y alto entre 50 y 1200 mm.");
+      return false;
     }
 
     try {
@@ -6516,7 +6737,10 @@ export default function PrintShop({ operationalNotifications = [] }) {
       let storagePath = templateForm.storagePath || "";
 
       if (templateFile) {
-        templateImageDataUrl = await readTemplateFileAsDataUrl(templateFile);
+        templateImageDataUrl = await readTemplateFileAsDataUrl(
+          templateFile,
+          normalizeCertificateTemplateSheet(templateForm.sheet)
+        );
         const safeName = sanitizeStorageFileName(templateFile.name);
         storagePath = `printshop/certificate-templates/${auditUser.uid}/${Date.now()}-${safeName}`;
         const fileRef = storageRef(storage, storagePath);
@@ -6553,7 +6777,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
         customImages.push(nextImage);
       }
 
-      const payload = {
+      const form = {
         name,
         level: templateForm.level || "No aplica",
         programName,
@@ -6576,12 +6800,20 @@ export default function PrintShop({ operationalNotifications = [] }) {
         storagePath,
         positions: normalizeCertificateTemplatePositions(templateForm.positions),
         positionsVersion: 2,
+        layerOrder: normalizeCertificateLayerOrder(templateForm.layerOrder),
+        layerLocks: normalizeCertificateLayerLocks(templateForm.layerLocks),
+        backgroundVisible: templateForm.backgroundVisible !== false,
+        ...getCertificateTemplateFormatFields({ sheet: templateForm.sheet }),
+      };
+      const payload = {
+        ...form,
         updatedAt: serverTimestamp(),
         updatedByUid: auditUser.uid,
         updatedByName: auditUser.name,
         updatedByEmail: auditUser.email,
       };
 
+      let savedId = selectedTemplateId;
       if (selectedTemplateId) {
         await updateDoc(doc(db, "certificateTemplates", selectedTemplateId), payload);
         await createPrintshopLog({
@@ -6603,6 +6835,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
           createdByName: auditUser.name,
           createdByEmail: auditUser.email,
         });
+        savedId = newTemplateRef.id;
         await createPrintshopLog({
           type: "TEMPLATE_CREATED",
           module: "templates",
@@ -6616,10 +6849,14 @@ export default function PrintShop({ operationalNotifications = [] }) {
         setTemplateMessage("Plantilla creada correctamente.");
       }
 
-      resetTemplateForm();
+      setSelectedTemplateId(savedId);
+      setTemplateForm(form);
+      setTemplateFile(null);
+      return { form };
     } catch (error) {
       console.error("No se pudo guardar la plantilla:", error);
       setTemplateMessage("No se pudo guardar la plantilla. Revisa reglas de Firestore y Storage.");
+      return false;
     } finally {
       setSavingTemplate(false);
     }
@@ -7544,6 +7781,12 @@ export default function PrintShop({ operationalNotifications = [] }) {
       certificateTemplateImageDataUrl: request.certificateTemplateImageDataUrl || matchingTemplate?.templateImageDataUrl || "",
       certificateTemplateStoragePath: request.certificateTemplateStoragePath || matchingTemplate?.storagePath || "",
       certificateTemplatePositions: normalizeCertificateTemplatePositions(request.certificateTemplatePositions || matchingTemplate?.positions),
+      certificateTemplateSheet: normalizeCertificateTemplateSheet(request.certificateTemplateSheet || matchingTemplate?.sheet),
+      certificateTemplateLayerOrder: normalizeCertificateLayerOrder(
+        request.certificateTemplateLayerOrder || matchingTemplate?.layerOrder
+      ),
+      certificateTemplateBackgroundVisible:
+        (request.certificateTemplateBackgroundVisible ?? matchingTemplate?.backgroundVisible) !== false,
       notes: request.notes || "",
       level: requestLevel || matchingTemplate?.level || "No aplica",
       group: requestGroup,
@@ -7735,6 +7978,13 @@ export default function PrintShop({ operationalNotifications = [] }) {
       certificateTemplateImageDataUrl: resolvedTemplate?.templateImageDataUrl || requestForm.certificateTemplateImageDataUrl || "",
       certificateTemplateStoragePath: resolvedTemplate?.storagePath || requestForm.certificateTemplateStoragePath || "",
       certificateTemplatePositions: normalizeCertificateTemplatePositions(resolvedTemplate?.positions || requestForm.certificateTemplatePositions),
+      ...getCertificateTemplateSnapshotFormat(
+        resolvedTemplate || {
+          sheet: requestForm.certificateTemplateSheet,
+          layerOrder: requestForm.certificateTemplateLayerOrder,
+          backgroundVisible: requestForm.certificateTemplateBackgroundVisible,
+        }
+      ),
       notes: requestForm.notes || "",
       level: requestForm.level || resolvedTemplate?.level || "No aplica",
       group: requestForm.group.trim(),
@@ -7791,6 +8041,15 @@ export default function PrintShop({ operationalNotifications = [] }) {
               certificateTemplateImageDataUrl: basePayload.certificateTemplateImageDataUrl,
               certificateTemplateStoragePath: basePayload.certificateTemplateStoragePath,
               certificateTemplatePositions: basePayload.certificateTemplatePositions,
+              ...(basePayload.certificateTemplateSheet
+                ? { certificateTemplateSheet: basePayload.certificateTemplateSheet }
+                : {}),
+              ...(basePayload.certificateTemplateLayerOrder
+                ? { certificateTemplateLayerOrder: basePayload.certificateTemplateLayerOrder }
+                : {}),
+              ...(typeof basePayload.certificateTemplateBackgroundVisible === "boolean"
+                ? { certificateTemplateBackgroundVisible: basePayload.certificateTemplateBackgroundVisible }
+                : {}),
               level: basePayload.level,
               group: basePayload.group,
               teacherName: basePayload.teacherName,
@@ -8630,10 +8889,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
       pdfStoragePath: pdfStoragePath || existingCertificate?.pdfStoragePath || "",
       ...(pdfStoragePath || pdfUrl ? {
         pdfSavedAt: serverTimestamp(),
-        pdfPageVersion: CERTIFICATE_PAGE_VERSION,
-        pdfPageWidthPt: CERTIFICATE_PAGE.widthPt,
-        pdfPageHeightPt: CERTIFICATE_PAGE.heightPt,
-        pdfPageOrientation: CERTIFICATE_PAGE.orientation,
+        ...getCertificatePdfPageFields(getCertificateRenderPage(certificateTemplate, request)),
       } : {}),
       generatedAt: existingCertificate?.generatedAt || student.certificateGeneratedAt || student.generatedAt || serverTimestamp(),
       generatedByUid: existingCertificate?.generatedByUid || auditUser.uid,
@@ -8763,10 +9019,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
       pdfStoragePath: pdfStoragePath || existingCertificate?.pdfStoragePath || "",
       ...(pdfStoragePath || pdfUrl ? {
         pdfSavedAt: serverTimestamp(),
-        pdfPageVersion: CERTIFICATE_PAGE_VERSION,
-        pdfPageWidthPt: CERTIFICATE_PAGE.widthPt,
-        pdfPageHeightPt: CERTIFICATE_PAGE.heightPt,
-        pdfPageOrientation: CERTIFICATE_PAGE.orientation,
+        ...getCertificatePdfPageFields(getCertificateRenderPage(certificateTemplate, request)),
       } : {}),
       generatedAt: existingCertificate?.generatedAt || student.certificateGeneratedAt || student.generatedAt || serverTimestamp(),
       generatedByUid: existingCertificate?.generatedByUid || auditUser.uid,
@@ -9144,10 +9397,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
       ...(certificate.pdfStoragePath !== pdfSource.storagePath ? { pdfStoragePath: pdfSource.storagePath } : {}),
       ...(certificate.pdfPath !== pdfSource.storagePath ? { pdfPath: pdfSource.storagePath } : {}),
       ...(regenerated ? {
-        pdfPageVersion: CERTIFICATE_PAGE_VERSION,
-        pdfPageWidthPt: CERTIFICATE_PAGE.widthPt,
-        pdfPageHeightPt: CERTIFICATE_PAGE.heightPt,
-        pdfPageOrientation: CERTIFICATE_PAGE.orientation,
+        ...getCertificatePdfPageFields(getCertificateRenderPage(null, request)),
         pdfRepairVersion: CERTIFICATE_PAGE_VERSION,
       } : {}),
     };
@@ -9187,7 +9437,8 @@ export default function PrintShop({ operationalNotifications = [] }) {
         openCertificatePdfBlob(
           pdfWindow,
           pdfDocument.blob,
-          certificate.pdfFileName || `${certificate.folio || "certificado"}.pdf`
+          certificate.pdfFileName || `${certificate.folio || "certificado"}.pdf`,
+          getCertificatePageFromPdfMetadata(certificate) || getCertificateRenderPage(null, association.request)
         );
       }
       setGeneratedCertificateActionMessage(
@@ -9266,7 +9517,8 @@ export default function PrintShop({ operationalNotifications = [] }) {
       renderCertificatePrintWindow(
         printWindow,
         pdfDocument.blob,
-        certificate.pdfFileName || `${certificate.folio || "certificado"}.pdf`
+        certificate.pdfFileName || `${certificate.folio || "certificado"}.pdf`,
+        getCertificatePageFromPdfMetadata(certificate) || getCertificateRenderPage(null, association.request)
       );
       setGeneratedCertificateActionMessage(
         pdfDocument.source === "storage"
@@ -12002,7 +12254,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
       ) : activeSection === "templates" && isAdmin ? (
         <PrintshopTemplatesView
           certificateTemplatesProps={{
-            templates: activeCertificateTemplates,
+            templates: certificateTemplates,
             loadingTemplates,
             templatesError,
             templateForm,
@@ -12013,6 +12265,9 @@ export default function PrintShop({ operationalNotifications = [] }) {
             templateMessage,
             isAdmin,
             onTemplateInputChange: handleTemplateInputChange,
+            onTemplateFormChange: setTemplateForm,
+            principalSigner: activePrincipalSigners[0],
+            teacherSigner: activeTeacherSigners[0],
             onTemplateBodySegmentChange: handleTemplateBodySegmentChange,
             onAddTemplateBodySegment: addTemplateBodySegment,
             onRemoveTemplateBodySegment: removeTemplateBodySegment,
@@ -12029,6 +12284,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
             onTemplatePositionChange: handleTemplatePositionChange,
             onTemplateEditorLayerMove: handleTemplateEditorLayerMove,
             onResetTemplatePositions: resetTemplatePositions,
+            onDuplicateTemplate: duplicateCertificateTemplate,
             onTemplateFileChange: setTemplateFile,
             onSaveTemplate: saveCertificateTemplate,
             onSelectTemplate: selectTemplate,
@@ -18151,7 +18407,9 @@ function CertificatesWorkspaceView({
         try {
           const pdfSource = await resolveStoredCertificatePdf(certificate, request, student);
           const storedBlob = await loadStoredCertificatePdfBlob(pdfSource);
-          if (!isLetterPortraitPdf(await storedBlob.arrayBuffer())) nonLetterCount += 1;
+          const expectedPage =
+            getCertificatePageFromPdfMetadata(certificate) || getCertificateRenderPage(null, request);
+          if (!isCertificatePdfPage(await storedBlob.arrayBuffer(), expectedPage)) nonLetterCount += 1;
           await onPersistCertificatePdfRepair?.(certificate, request, pdfSource, false);
           normalizedCount += 1;
         } catch (error) {
@@ -18163,7 +18421,7 @@ function CertificatesWorkspaceView({
       const consistency = await onRepairCertificateHistoryConsistency?.() || { synchronized: 0, dated: 0, metadata: 0 };
 
       setCertificateRepairMessage(
-        `Reparación terminada: ${normalizedCount} PDFs vinculados, ${consistency.metadata} lotes enriquecidos, ${consistency.synchronized} estados sincronizados, ${consistency.dated} fechas recuperadas, ${nonLetterCount} PDFs no Carta detectados y ${skippedCount} omitidos.`
+        `Reparación terminada: ${normalizedCount} PDFs vinculados, ${consistency.metadata} lotes enriquecidos, ${consistency.synchronized} estados sincronizados, ${consistency.dated} fechas recuperadas, ${nonLetterCount} PDFs con tamaño distinto al registrado y ${skippedCount} omitidos.`
       );
     } catch (error) {
       console.error("No se pudo reparar el historial de certificados:", error);
@@ -18249,6 +18507,7 @@ function CertificatesWorkspaceView({
         certificateTemplateImageDataUrl: certificateTemplate.templateImageDataUrl,
         certificateTemplateStoragePath: certificateTemplate.storagePath,
         certificateTemplatePositions: certificateTemplate.positions,
+        ...getCertificateTemplateSnapshotFormat(certificateTemplate),
         level: certificateGeneratorForm.level || certificateTemplate.level || "No aplica",
         group: certificateGeneratorForm.group,
         teacherName: certificateGeneratorForm.teacherName || teacherSigner?.name || "",
@@ -19597,10 +19856,11 @@ function RequestDetailCard({
         `Preparando PDF consolidado con ${certificateStudentsWithFolios.length} certificados...`
       );
 
+      const bulkPage = getCertificateRenderPage(selectedCertificateTemplate, request);
       const pdf = new jsPDF({
-        orientation: CERTIFICATE_PAGE.orientation,
+        orientation: bulkPage.orientation,
         unit: "pt",
-        format: [CERTIFICATE_PAGE.widthPt, CERTIFICATE_PAGE.heightPt],
+        format: [bulkPage.widthPt, bulkPage.heightPt],
       });
 
       for (let index = 0; index < certificateStudentsWithFolios.length; index += 1) {
@@ -20696,7 +20956,6 @@ function openCertificateActionWindow(message) {
         <title>Certificado</title>
         <style>
           * { box-sizing: border-box; }
-          @page { size: Letter portrait; margin: 0; }
           html, body { width: 100%; min-height: 100%; margin: 0; padding: 0; }
           body { display: grid; place-items: center; font-family: Arial, sans-serif; color: #17345f; background: #f5f8fb; }
           body.ready { display: block; background: #fff; }
@@ -20707,13 +20966,9 @@ function openCertificateActionWindow(message) {
           .print-controls button { min-height: 38px; padding: 8px 14px; cursor: pointer; }
           body.print-mode { justify-items: center; }
           body.print-mode .print-controls { display: block; }
-          body.print-mode iframe { width: ${CERTIFICATE_PAGE.widthIn}in; height: ${CERTIFICATE_PAGE.heightIn}in; margin: 0 auto; }
-          @media print {
-            html, body { width: ${CERTIFICATE_PAGE.widthIn}in; height: ${CERTIFICATE_PAGE.heightIn}in; overflow: hidden; }
-            .print-controls { display: none !important; }
-            iframe { width: ${CERTIFICATE_PAGE.widthIn}in !important; height: ${CERTIFICATE_PAGE.heightIn}in !important; }
-          }
+          @media print { .print-controls { display: none !important; } }
         </style>
+        <style id="certificate-page-style">${buildCertificatePrintPageCss(CERTIFICATE_PAGE)}</style>
       </head>
       <body>
         <main id="certificate-status"><h1>${escapePrintableHtml(message)}</h1><p>No cierres esta pestaña.</p></main>
@@ -20732,6 +20987,9 @@ function openCertificateActionWindow(message) {
               if (!objectUrl) return;
               URL.revokeObjectURL(objectUrl);
               objectUrl = '';
+            };
+            const applyPageCss = (css) => {
+              if (typeof css === 'string') document.getElementById('certificate-page-style').textContent = css;
             };
             const showError = (technicalMessage, port) => {
               window.clearTimeout(loadTimer);
@@ -20757,6 +21015,7 @@ function openCertificateActionWindow(message) {
               window.clearTimeout(releaseTimer);
               releaseObjectUrl();
               objectUrl = URL.createObjectURL(payload.blob);
+              applyPageCss(payload.pageCss);
               document.title = payload.fileName || 'Certificado.pdf';
               frame.title = payload.fileName || 'Certificado PDF';
               document.body.classList.toggle('print-mode', Boolean(payload.print));
@@ -20811,15 +21070,34 @@ function renderCertificateActionWindowError(actionWindow, message) {
   actionWindow.document.close();
 }
 
-function openCertificatePdfBlob(actionWindow, pdfBlob, fileName = "certificado.pdf") {
-  deliverCertificatePdfToWindow(actionWindow, pdfBlob, { fileName, print: false });
+// CSS de impresión de la pestaña del PDF con la hoja física del documento (carta vertical por defecto).
+function buildCertificatePrintPageCss(page = CERTIFICATE_PAGE) {
+  const width = `${page.widthIn}in`;
+  const height = `${page.heightIn}in`;
+
+  return `
+    @page { size: ${width} ${height}; margin: 0; }
+    body.print-mode iframe { width: ${width}; height: ${height}; margin: 0 auto; }
+    @media print {
+      html, body { width: ${width}; height: ${height}; overflow: hidden; }
+      iframe { width: ${width} !important; height: ${height} !important; }
+    }
+  `;
 }
 
-function renderCertificatePrintWindow(printWindow, pdfBlob, fileName) {
-  deliverCertificatePdfToWindow(printWindow, pdfBlob, { fileName, print: true });
+function openCertificatePdfBlob(actionWindow, pdfBlob, fileName = "certificado.pdf", page = CERTIFICATE_PAGE) {
+  deliverCertificatePdfToWindow(actionWindow, pdfBlob, { fileName, print: false, page });
 }
 
-function deliverCertificatePdfToWindow(actionWindow, pdfBlob, { fileName = "certificado.pdf", print = false } = {}) {
+function renderCertificatePrintWindow(printWindow, pdfBlob, fileName, page = CERTIFICATE_PAGE) {
+  deliverCertificatePdfToWindow(printWindow, pdfBlob, { fileName, print: true, page });
+}
+
+function deliverCertificatePdfToWindow(
+  actionWindow,
+  pdfBlob,
+  { fileName = "certificado.pdf", print = false, page = CERTIFICATE_PAGE } = {}
+) {
   if (!actionWindow || actionWindow.closed) {
     throw new Error("La pestaña del PDF se cerró antes de recibir el archivo.");
   }
@@ -20842,7 +21120,7 @@ function deliverCertificatePdfToWindow(actionWindow, pdfBlob, { fileName = "cert
 
   try {
     actionWindow.postMessage(
-      { type: "certificate-pdf", blob: pdfBlob, fileName, print },
+      { type: "certificate-pdf", blob: pdfBlob, fileName, print, pageCss: buildCertificatePrintPageCss(page) },
       window.location.origin,
       [channel.port2]
     );
@@ -20917,6 +21195,35 @@ function buildGeneratedCertificatePdfStoragePath(request, student, fileName) {
   return `printshop/generated-certificates/${requestSegment}/${year}/${safeCode}.pdf`;
 }
 
+// html2canvas dibuja las imágenes en el rectángulo del elemento sin aplicar object-fit.
+function fitCertificatePdfImages(originalStage, clonedStage, exportWidth, exportHeight) {
+  const selector = ".certificate-template-background, .certificate-template-custom-image, .certificate-template-signature img";
+  const originals = [...originalStage.querySelectorAll(selector)];
+  const images = [...clonedStage.querySelectorAll(selector)];
+
+  images.forEach((image, index) => {
+    const original = originals[index];
+    if (!original?.naturalWidth || !original.naturalHeight) return;
+
+    const isBackground = image.classList.contains("certificate-template-background");
+    const computed = image.ownerDocument.defaultView.getComputedStyle(image);
+    const width = isBackground ? exportWidth : Number.parseFloat(computed.width);
+    const height = isBackground ? exportHeight : Number.parseFloat(computed.height);
+    if (!(width > 0) || !(height > 0)) return;
+
+    const scale = computed.objectFit === "cover"
+      ? Math.max(width / original.naturalWidth, height / original.naturalHeight)
+      : Math.min(width / original.naturalWidth, height / original.naturalHeight);
+    const fittedWidth = original.naturalWidth * scale;
+    const fittedHeight = original.naturalHeight * scale;
+    image.style.setProperty("width", `${fittedWidth}px`, "important");
+    image.style.setProperty("height", `${fittedHeight}px`, "important");
+    if (isBackground) {
+      image.style.inset = `${(height - fittedHeight) / 2}px auto auto ${(width - fittedWidth) / 2}px`;
+    }
+  });
+}
+
 async function appendCertificateElementToPdf(pdf, element, addPage = false) {
   if (!element) {
     throw new Error("No se encontró el certificado para generar el PDF.");
@@ -20935,10 +21242,18 @@ async function appendCertificateElementToPdf(pdf, element, addPage = false) {
   previewViewport?.classList.add("pdf-export-active");
 
   try {
-    const exportWidth = CERTIFICATE_PAGE.widthPx;
-    const exportHeight = CERTIFICATE_PAGE.heightPx;
+    const page = getCertificatePageFromElement(element);
+    const exportWidth = page.widthPx;
+    const exportHeight = page.heightPx;
     const canvas = await html2canvas(element, {
-      scale: 3,
+      scale: Math.min(
+        3,
+        4096 / Math.max(exportWidth, exportHeight),
+        Math.sqrt(12_000_000 / (exportWidth * exportHeight))
+      ),
+      onclone: (_clonedDocument, clonedStage) => {
+        fitCertificatePdfImages(element, clonedStage, exportWidth, exportHeight);
+      },
       useCORS: true,
       allowTaint: false,
       backgroundColor: "#ffffff",
@@ -20954,7 +21269,7 @@ async function appendCertificateElementToPdf(pdf, element, addPage = false) {
     const imageData = canvas.toDataURL("image/png", 1.0);
 
     if (addPage) {
-      pdf.addPage([CERTIFICATE_PAGE.widthPt, CERTIFICATE_PAGE.heightPt], CERTIFICATE_PAGE.orientation);
+      pdf.addPage([page.widthPt, page.heightPt], page.orientation);
     }
 
     const pageWidth = pdf.internal.pageSize.getWidth();
@@ -20969,10 +21284,11 @@ async function appendCertificateElementToPdf(pdf, element, addPage = false) {
 }
 
 async function buildCertificatePdfBlobFromElement(element) {
+  const page = getCertificatePageFromElement(element);
   const pdf = new jsPDF({
-    orientation: CERTIFICATE_PAGE.orientation,
+    orientation: page.orientation,
     unit: "pt",
-    format: [CERTIFICATE_PAGE.widthPt, CERTIFICATE_PAGE.heightPt],
+    format: [page.widthPt, page.heightPt],
   });
 
   await appendCertificateElementToPdf(pdf, element, false);
@@ -20987,6 +21303,7 @@ async function buildDetachedCertificatePdfBlob({
   teacherSigner,
   certificateTemplate,
 }) {
+  const page = getCertificateRenderPage(certificateTemplate, request);
   const host = document.createElement("div");
   host.className = "bulk-certificate-render-zone";
   host.setAttribute("aria-hidden", "true");
@@ -20994,8 +21311,8 @@ async function buildDetachedCertificatePdfBlob({
     position: "fixed",
     left: "-12000px",
     top: "0",
-    width: `${CERTIFICATE_PAGE.widthPx}px`,
-    height: `${CERTIFICATE_PAGE.heightPx}px`,
+    width: `${page.widthPx}px`,
+    height: `${page.heightPx}px`,
     overflow: "hidden",
     pointerEvents: "none",
     zIndex: "-1",
@@ -21242,6 +21559,8 @@ function HiddenBulkCertificateStages({
 }) {
   if (!request || !Array.isArray(students) || students.length === 0) return null;
 
+  const page = getCertificateRenderPage(certificateTemplate, request);
+
   return (
     <div
       className="bulk-certificate-render-zone"
@@ -21250,8 +21569,8 @@ function HiddenBulkCertificateStages({
         position: "fixed",
         left: "-12000px",
         top: 0,
-        width: `${CERTIFICATE_PAGE.widthPx}px`,
-        height: `${CERTIFICATE_PAGE.heightPx}px`,
+        width: `${page.widthPx}px`,
+        height: `${page.heightPx}px`,
         overflow: "hidden",
         pointerEvents: "none",
         opacity: 0,
@@ -21322,12 +21641,16 @@ function CertificateStaticStage({
   const templatePositions = normalizeCertificateTemplatePositions(
     certificateTemplate?.positions || request.certificateTemplatePositions
   );
+  const templateSheet = resolveCertificateTemplateSheet(certificateTemplate, request);
+  const templateLayerOrder = resolveCertificateTemplateLayerOrder(certificateTemplate, request);
+  const templateBackgroundVisible = isCertificateTemplateBackgroundVisible(certificateTemplate, request);
 
   return (
     <div
       ref={elementRef}
       className={`certificate-preview-stage ${templateImageUrl ? "template-mode" : ""}`}
-      style={{ ...CERTIFICATE_STAGE_STYLE, "--certificate-level-color": levelColor }}
+      style={{ ...getCertificateStageStyle(templateSheet), "--certificate-level-color": levelColor }}
+      {...getCertificatePageDataAttributes(templateSheet)}
     >
       {!templateImageUrl && (certificateTemplate || request.certificateTemplateId) ? (
         <div className="certificate-template-loading">
@@ -21336,6 +21659,9 @@ function CertificateStaticStage({
       ) : templateImageUrl ? (
         <CertificateTemplateOverlay
           templateImageUrl={templateImageUrl}
+          sheet={templateSheet}
+          layerOrder={templateLayerOrder}
+          backgroundVisible={templateBackgroundVisible}
           positions={templatePositions}
           student={student}
           issueDate={issueDate}
@@ -21498,6 +21824,10 @@ function CertificatePreviewCard({
   const templatePositions = normalizeCertificateTemplatePositions(
     certificateTemplate?.positions || safeRequest.certificateTemplatePositions
   );
+  const templateSheet = resolveCertificateTemplateSheet(certificateTemplate, safeRequest);
+  const templateLayerOrder = resolveCertificateTemplateLayerOrder(certificateTemplate, safeRequest);
+  const templateBackgroundVisible = isCertificateTemplateBackgroundVisible(certificateTemplate, safeRequest);
+  const templatePage = getCertificatePage(templateSheet);
 
   useEffect(() => {
     let cancelled = false;
@@ -21553,8 +21883,8 @@ function CertificatePreviewCard({
       if (!availableWidth || !availableHeight) return;
 
       const nextScale = Math.min(
-        availableWidth / CERTIFICATE_PAGE.widthPx,
-        availableHeight / CERTIFICATE_PAGE.heightPx,
+        availableWidth / templatePage.widthPx,
+        availableHeight / templatePage.heightPx,
         1
       );
       setPreviewScale((current) => Math.abs(current - nextScale) > 0.001 ? nextScale : current);
@@ -21571,7 +21901,7 @@ function CertificatePreviewCard({
       resizeObserver?.disconnect();
       window.removeEventListener("resize", updatePreviewScale);
     };
-  }, []);
+  }, [templatePage.widthPx, templatePage.heightPx]);
 
   if (!request || !student) return null;
 
@@ -21684,7 +22014,8 @@ function CertificatePreviewCard({
       openCertificatePdfBlob(
         previewWindow,
         pdfBlob,
-        `${sanitizePdfFileName(`${student.certificateFolio || "certificado"}-${student.name || "alumno"}`)}.pdf`
+        `${sanitizePdfFileName(`${student.certificateFolio || "certificado"}-${student.name || "alumno"}`)}.pdf`,
+        templatePage
       );
     } catch (error) {
       console.error("No se pudo abrir la vista completa del certificado:", error);
@@ -21712,7 +22043,8 @@ function CertificatePreviewCard({
       renderCertificatePrintWindow(
         printWindow,
         pdfBlob,
-        `${sanitizePdfFileName(`${student.certificateFolio || "certificado"}-${student.name || "alumno"}`)}.pdf`
+        `${sanitizePdfFileName(`${student.certificateFolio || "certificado"}-${student.name || "alumno"}`)}.pdf`,
+        templatePage
       );
     } catch (error) {
       console.error("No se pudo imprimir el certificado:", error);
@@ -21759,19 +22091,24 @@ function CertificatePreviewCard({
 
       {generationMessage && <div className="message-box certificate-generation-message">{generationMessage}</div>}
 
-      <div ref={previewViewportRef} className="certificate-preview-viewport">
+      <div
+        ref={previewViewportRef}
+        className="certificate-preview-viewport"
+        style={{ aspectRatio: `${templatePage.widthPx} / ${templatePage.heightPx}` }}
+      >
         <div
           className="certificate-preview-scale-layer"
           style={{
-            width: `${CERTIFICATE_PAGE.widthPx}px`,
-            height: `${CERTIFICATE_PAGE.heightPx}px`,
+            width: `${templatePage.widthPx}px`,
+            height: `${templatePage.heightPx}px`,
             transform: `translate(-50%, -50%) scale(${previewScale})`,
           }}
         >
           <div
             ref={certificateRef}
             className={`certificate-preview-stage ${templateImageUrl ? "template-mode" : ""}`}
-            style={{ ...CERTIFICATE_STAGE_STYLE, "--certificate-level-color": levelColor }}
+            style={{ ...getCertificateStageStyle(templateSheet), "--certificate-level-color": levelColor }}
+            {...getCertificatePageDataAttributes(templateSheet)}
           >
         {!templateImageUrl && (certificateTemplate || request.certificateTemplateId) ? (
           <div className="certificate-template-loading">
@@ -21780,6 +22117,9 @@ function CertificatePreviewCard({
         ) : templateImageUrl ? (
           <CertificateTemplateOverlay
             templateImageUrl={templateImageUrl}
+            sheet={templateSheet}
+            layerOrder={templateLayerOrder}
+            backgroundVisible={templateBackgroundVisible}
             positions={templatePositions}
             student={student}
             issueDate={issueDate}
@@ -21890,8 +22230,18 @@ function CertificatePreviewCard({
   );
 }
 
+// Orden de capas del certificado: la primera clave queda al fondo y la última al frente.
+function getCertificateLayerStyle(layerOrder, elementKey) {
+  const index = Array.isArray(layerOrder) ? layerOrder.indexOf(elementKey) : -1;
+
+  return index >= 0 ? { zIndex: 10 + index } : {};
+}
+
 function CertificateTemplateOverlay({
   templateImageUrl,
+  sheet = null,
+  layerOrder = [],
+  backgroundVisible = true,
   positions,
   student,
   issueDate,
@@ -21913,18 +22263,35 @@ function CertificateTemplateOverlay({
     programLabel
   );
 
+  const layerStyle = (elementKey) => getCertificateLayerStyle(layerOrder, elementKey);
+
   return (
     <div className="certificate-template-stage">
-      <img
-        src={templateImageUrl}
-        alt="Plantilla de certificado"
-        className="certificate-template-background"
-      />
+      {backgroundVisible && (sheet ? (
+        // html2canvas no soporta object-fit: con hoja explícita el fondo se ajusta con background-size.
+        <div
+          role="img"
+          aria-label="Plantilla de certificado"
+          className="certificate-template-background"
+          style={{
+            backgroundImage: `url("${templateImageUrl}")`,
+            backgroundSize: sheet.backgroundFit,
+            backgroundPosition: "center",
+            backgroundRepeat: "no-repeat",
+          }}
+        />
+      ) : (
+        <img
+          src={templateImageUrl}
+          alt="Plantilla de certificado"
+          className="certificate-template-background"
+        />
+      ))}
 
       {positions.studentName?.active !== false && (
         <div
           className="certificate-template-student-name"
-          style={getTemplateTextStyle(positions.studentName)}
+          style={{ ...getTemplateTextStyle(positions.studentName), ...layerStyle("studentName") }}
         >
           {student.name}
         </div>
@@ -21933,7 +22300,7 @@ function CertificateTemplateOverlay({
       {positions.bodyText?.active !== false && (
         <div
           className="certificate-template-body-text"
-          style={getTemplateTextStyle(positions.bodyText)}
+          style={{ ...getTemplateTextStyle(positions.bodyText), ...layerStyle("bodyText") }}
         >
           <CertificateBodySegments segments={resolvedBodySegments} />
         </div>
@@ -21942,7 +22309,7 @@ function CertificateTemplateOverlay({
       {positions.date?.active !== false && (
         <div
           className="certificate-template-date"
-          style={getTemplateTextStyle(positions.date)}
+          style={{ ...getTemplateTextStyle(positions.date), ...layerStyle("date") }}
         >
           {issueDate}
         </div>
@@ -21951,7 +22318,7 @@ function CertificateTemplateOverlay({
       {positions.principalSignature?.active !== false && (
         <div
           className="certificate-template-signature"
-          style={getTemplateSignatureBoxStyle(positions.principalSignature)}
+          style={{ ...getTemplateSignatureBoxStyle(positions.principalSignature), ...layerStyle("principalSignature") }}
         >
           <img src={principalSignatureUrl} alt={`Firma de ${principalName}`} />
         </div>
@@ -21960,7 +22327,7 @@ function CertificateTemplateOverlay({
       {positions.principalName?.active !== false && (
         <div
           className="certificate-template-signer-name"
-          style={getTemplateTextStyle(positions.principalName)}
+          style={{ ...getTemplateTextStyle(positions.principalName), ...layerStyle("principalName") }}
         >
           <strong>{principalName}</strong>
           <span>{principalRole}</span>
@@ -21970,7 +22337,7 @@ function CertificateTemplateOverlay({
       {positions.teacherSignature?.active !== false && (
         <div
           className="certificate-template-signature"
-          style={getTemplateSignatureBoxStyle(positions.teacherSignature)}
+          style={{ ...getTemplateSignatureBoxStyle(positions.teacherSignature), ...layerStyle("teacherSignature") }}
         >
           <img src={teacherSignatureUrl} alt={`Firma de ${teacherName}`} />
         </div>
@@ -21979,7 +22346,7 @@ function CertificateTemplateOverlay({
       {positions.teacherName?.active !== false && (
         <div
           className="certificate-template-signer-name"
-          style={getTemplateTextStyle(positions.teacherName)}
+          style={{ ...getTemplateTextStyle(positions.teacherName), ...layerStyle("teacherName") }}
         >
           <strong>{teacherName}</strong>
           <span>{teacherRole}</span>
@@ -21991,14 +22358,14 @@ function CertificateTemplateOverlay({
           src={student.qrDataUrl}
           alt={`QR de validación de ${student.name}`}
           className="certificate-template-qr"
-          style={getTemplateElementStyle(positions.qr, { size: true })}
+          style={{ ...getTemplateElementStyle(positions.qr, { size: true }), ...layerStyle("qr") }}
         />
       )}
 
       {positions.folio?.active !== false && (
         <div
           className="certificate-template-folio"
-          style={getTemplateTextStyle(positions.folio)}
+          style={{ ...getTemplateTextStyle(positions.folio), ...layerStyle("folio") }}
         >
           <strong>Verify certificate</strong>
           <span>{student.certificateFolio}</span>
@@ -22012,7 +22379,10 @@ function CertificateTemplateOverlay({
             src={customImage.imageDataUrl || customImage.imageUrl}
             alt={customImage.label || "Imagen personalizada"}
             className="certificate-template-custom-image"
-            style={getTemplateCustomImageStyle(customImage)}
+            style={{
+              ...getTemplateCustomImageStyle(customImage),
+              ...layerStyle(getTemplateCustomImageKey(customImage.id)),
+            }}
           />
         )
       )}
@@ -22022,7 +22392,10 @@ function CertificateTemplateOverlay({
           <div
             key={customText.id}
             className="certificate-template-custom-text"
-            style={getTemplateCustomTextStyle(customText)}
+            style={{
+              ...getTemplateCustomTextStyle(customText),
+              ...layerStyle(getTemplateCustomTextKey(customText.id)),
+            }}
           >
             <CertificateBodySegments segments={getResolvedCustomTextSegments(customText, programLabel)} />
           </div>
@@ -22105,639 +22478,983 @@ function PrintshopTemplatesView({ certificateTemplatesProps, credentialTemplates
   );
 }
 
-function CertificateTemplatesView({
-  templates,
-  loadingTemplates,
-  templatesError,
-  templateForm,
-  selectedTemplate,
-  selectedTemplateId,
-  templateFile,
-  savingTemplate,
-  templateMessage,
-  isAdmin,
-  onTemplateInputChange,
-  onTemplateBodySegmentChange,
-  onAddTemplateBodySegment,
-  onRemoveTemplateBodySegment,
-  onResetTemplateBodySegments,
-  onTemplateCustomTextChange,
-  onAddTemplateCustomText,
-  onRemoveTemplateCustomText,
-  onTemplateCustomTextSegmentChange,
-  onAddTemplateCustomTextSegment,
-  onRemoveTemplateCustomTextSegment,
-  onAddTemplateCustomImage,
-  onTemplateCustomImageChange,
-  onRemoveTemplateCustomImage,
-  onTemplatePositionChange,
-  onTemplateEditorLayerMove,
-  onResetTemplatePositions,
-  onTemplateFileChange,
-  onSaveTemplate,
-  onSelectTemplate,
-  onResetTemplateForm,
-  onToggleTemplateStatus,
-  onSoftDeleteTemplate,
-}) {
-  const [selectedEditorElement, setSelectedEditorElement] = useState("studentName");
-  const [templateFocusOpen, setTemplateFocusOpen] = useState(false);
+const certificateStudioTabs = [
+  ["settings", "Configuración"],
+  ["segments", "Segmentos de texto"],
+  ["layers", "Capas y elementos"],
+];
 
-  function openTemplateFocus(template = null) {
-    if (template) {
-      onSelectTemplate(template);
-    } else {
-      onResetTemplateForm();
-    }
-    setTemplateFocusOpen(true);
+const certificateStudioUnits = { mm: 1, cm: 10, in: 25.4 };
+const certificateStudioUnitNames = { mm: "Milímetros", cm: "Centímetros", in: "Pulgadas" };
+
+function CertificateTemplatesView(props) {
+  const [editing, setEditing] = useState(false);
+  const [session, setSession] = useState(0);
+  const { isAdmin, onSelectTemplate, onResetTemplateForm } = props;
+
+  function open(template) {
+    if (template) onSelectTemplate(template);
+    else onResetTemplateForm();
+    setSession((current) => current + 1);
+    setEditing(true);
   }
 
-  function closeTemplateFocus() {
+  function close() {
+    setEditing(false);
     onResetTemplateForm();
-    setTemplateFocusOpen(false);
-    setSelectedEditorElement("studentName");
   }
 
-  const activeTemplates = templates.filter((template) => template.deleted !== true && template.active !== false);
-  const adultTemplates = activeTemplates.filter((template) => template.audience === "Adultos");
-  const kidsTemplates = activeTemplates.filter((template) => template.audience === "Kids");
-  const editorPositions = normalizeCertificateTemplatePositions(templateForm.positions);
-  const customTexts = normalizeTemplateCustomTexts(templateForm.customTexts);
-  const customImages = normalizeTemplateCustomImages(templateForm.customImages, { keepFile: true });
-  const selectedCustomTextId = isTemplateCustomTextKey(selectedEditorElement)
-    ? getTemplateCustomTextIdFromKey(selectedEditorElement)
-    : "";
-  const selectedCustomImageId = isTemplateCustomImageKey(selectedEditorElement)
-    ? getTemplateCustomImageIdFromKey(selectedEditorElement)
-    : "";
-  const selectedCustomText = customTexts.find((customText) => customText.id === selectedCustomTextId) || null;
-  const selectedCustomImage = customImages.find((image) => image.id === selectedCustomImageId) || null;
-  const currentEditorPosition = selectedCustomText
-    ? selectedCustomText
-    : selectedCustomImage
-      ? selectedCustomImage
-      : editorPositions[selectedEditorElement] ||
-        normalizeTemplatePosition(null, getDefaultCertificateTemplatePositions()[selectedEditorElement]);
-  const selectedEditorMeta = selectedCustomText
-    ? { key: selectedEditorElement, label: selectedCustomText.label || "Texto personalizado", kind: "customText" }
-    : selectedCustomImage
-      ? { key: selectedEditorElement, label: selectedCustomImage.label || "Imagen personalizada", kind: "customImage" }
-      : certificateTemplateEditorElements.find((element) => element.key === selectedEditorElement) ||
-        certificateTemplateEditorElements[0];
-  const editorElementOptions = [
-    ...certificateTemplateEditorElements,
-    ...customTexts.map((customText, index) => ({
-      key: getTemplateCustomTextKey(customText.id),
-      label: customText.label || `Texto adicional ${index + 1}`,
-      kind: "customText",
-    })),
-    ...customImages.map((image, index) => ({
-      key: getTemplateCustomImageKey(image.id),
-      label: image.label || `Imagen adicional ${index + 1}`,
-      kind: "customImage",
-    })),
-  ];
-  const templatePreviewImage = templateForm.templateImageDataUrl || templateForm.templateImageUrl || "";
-  const previewProgramLabel = templateForm.programName || templateForm.level || "basic English A1";
-  const previewBodySegments = getResolvedCertificateBodySegments(
-    templateForm.bodySegments,
-    templateForm.bodyText,
-    previewProgramLabel
-  );
-
-  function updateSelectedPosition(field, value) {
-    if (selectedCustomText) {
-      onTemplateCustomTextChange(selectedCustomText.id, field, value);
-      return;
-    }
-
-    if (selectedCustomImage) {
-      onTemplateCustomImageChange(selectedCustomImage.id, field, value);
-      return;
-    }
-
-    onTemplatePositionChange(selectedEditorElement, field, value);
-  }
-
-  function handleAddCustomImage(event) {
-    const file = event.target.files?.[0] || null;
-    onAddTemplateCustomImage(file);
-    event.target.value = "";
-  }
-
-  function handleAddCustomText() {
-    onAddTemplateCustomText();
-  }
-
-  function handleRemoveSelectedCustomText() {
-    if (!selectedCustomText) return;
-    onRemoveTemplateCustomText(selectedCustomText.id);
-    setSelectedEditorElement("studentName");
-  }
-
-  function handleRemoveSelectedCustomImage() {
-    if (!selectedCustomImage) return;
-    onRemoveTemplateCustomImage(selectedCustomImage.id);
-    setSelectedEditorElement("studentName");
+  if (editing) {
+    return (
+      <CertificateTemplateStudio
+        key={`${session}:${props.selectedTemplateId || "new"}`}
+        {...props}
+        onOpen={open}
+        onClose={close}
+      />
+    );
   }
 
   return (
-    <section className="certificate-templates-section printshop-tab-redesign templates-redesign-page">
-      <div className="printshop-section-heading">
-        <div>
-          <p className="section-kicker printshop-kicker">Plantillas de certificados</p>
-          <h2>Imágenes base para certificados y diplomas</h2>
-          <p>
-            Sube el diseño completo del certificado. El sistema colocará encima el nombre
-            del alumno, fecha, firmas, folio, QR y textos personalizados.
-          </p>
-        </div>
+    <section className="certificate-studio-catalog">
+      <CertificateStudioCatalog {...props} onOpen={open} onCreate={isAdmin ? () => open() : null} />
+    </section>
+  );
+}
 
-        {isAdmin && (
-          <button type="button" className="visual-primary-button" onClick={() => openTemplateFocus()}>
-            + Nueva plantilla
-          </button>
-        )}
+function CertificateStudioCatalog({
+  templates,
+  loadingTemplates,
+  templatesError,
+  selectedTemplateId,
+  isAdmin,
+  onOpen,
+  onCreate,
+  onToggleTemplateStatus,
+  onSoftDeleteTemplate,
+  onDuplicateTemplate,
+  collapsed = false,
+  onCollapse,
+}) {
+  const [query, setQuery] = useState("");
+  const [status, setStatus] = useState("all");
+  const [actionId, setActionId] = useState("");
+  const search = normalizeCertificateHistoryText(query);
+  const visible = templates.filter((template) => {
+    const matchesStatus = status === "all" || (template.active !== false) === (status === "active");
+    const text = normalizeCertificateHistoryText([
+      template.name, template.programName, template.certificateType, template.level, template.audience,
+    ].filter(Boolean).join(" "));
+    return matchesStatus && text.includes(search);
+  });
+
+  return (
+    <aside className="certificate-studio-panel certificate-studio-catalog-panel" aria-label="Plantillas registradas">
+      <div className="certificate-studio-panel-heading">
+        {!collapsed && <><h2>Plantillas registradas</h2><span className="certificate-studio-count">{templates.length}</span></>}
+        {onCreate && !collapsed && <CertificateStudioIconButton label="Nueva plantilla" icon="＋" onClick={onCreate} />}
+        {onCollapse && <CertificateStudioIconButton label={collapsed ? "Expandir plantillas" : "Contraer plantillas"} icon={collapsed ? "»" : "«"} onClick={onCollapse} />}
       </div>
-
-      <div className="catalog-metrics-grid template-metrics-grid">
-        <CatalogMetric tone="blue" icon="▧" label="Plantillas" value={templates.length} />
-        <CatalogMetric tone="green" icon="✓" label="Activas" value={activeTemplates.length} />
-        <CatalogMetric tone="teal" icon="A" label="Adultos" value={adultTemplates.length} />
-        <CatalogMetric tone="orange" icon="K" label="Kids" value={kidsTemplates.length} />
-      </div>
-
-      <div className={`printshop-batches-layout template-admin-layout ${templateFocusOpen ? "printshop-focused-layout" : ""}`}>
-        <div className="printshop-batches-main">
-          <Panel title="Plantillas registradas" icon="▧" actionLabel={`${templates.length} plantillas`}>
-            {loadingTemplates ? (
-              <div className="empty-state small">
-                <div>⌛</div>
-                <p>Cargando plantillas...</p>
-              </div>
-            ) : templatesError ? (
-              <div className="message-box">{templatesError}</div>
-            ) : templates.length === 0 ? (
-              <div className="empty-state small">
-                <div><PrintshopIcon name="batches" /></div>
-                <p>No hay plantillas registradas todavía.</p>
-              </div>
-            ) : (
-              <div className="template-cards-grid">
-                {templates.map((template) => (
-                  <article
-                    key={template.id}
-                    className={`template-card ${template.active === false ? "inactive" : ""}`}
-                  >
-                    <div className="template-card-preview">
-                      {template.templateImageDataUrl || template.templateImageUrl ? (
-                        <img
-                          src={template.templateImageDataUrl || template.templateImageUrl}
-                          alt={template.name}
-                        />
-                      ) : (
-                        <span>Sin imagen</span>
+      {!collapsed && (
+        <>
+          <div className="certificate-studio-search">
+            <input type="search" aria-label="Buscar plantilla" placeholder="Buscar plantilla…" value={query} onChange={(event) => setQuery(event.target.value)} />
+            <select aria-label="Filtrar plantillas por estado" value={status} onChange={(event) => setStatus(event.target.value)}>
+              <option value="all">Todas</option><option value="active">Activas</option><option value="inactive">Inactivas</option>
+            </select>
+          </div>
+          <div className="certificate-studio-scroll certificate-studio-library">
+            {loadingTemplates ? <p role="status">Cargando plantillas…</p> : templatesError ? (
+              <p role="alert">{templatesError}</p>
+            ) : visible.length === 0 ? (
+              <p>{templates.length ? "No hay coincidencias." : "Todavía no hay plantillas."}</p>
+            ) : visible.map((template) => {
+              const source = template.templateImageDataUrl || template.templateImageUrl;
+              const isSelected = selectedTemplateId === template.id;
+              return (
+                <article key={template.id} className={`certificate-studio-record ${isSelected ? "is-selected" : ""}`}>
+                  <button type="button" className="certificate-studio-record-open" onClick={() => onOpen(template)} aria-current={isSelected || undefined}>
+                    <span className="certificate-studio-thumb">{source && <img src={source} alt="" loading="lazy" />}</span>
+                    <span className="certificate-studio-record-copy">
+                      <strong>{template.name}</strong>
+                      <small>{[template.certificateType, template.level || template.audience].filter(Boolean).join(" · ")}</small>
+                      <StatusBadge tone={template.active === false ? "gray" : "green"}>{template.active === false ? "Inactiva" : "Activa"}</StatusBadge>
+                    </span>
+                  </button>
+                  {isAdmin && (
+                    <div className="certificate-studio-record-actions">
+                      <button type="button" className="certificate-studio-icon" aria-expanded={actionId === template.id} aria-label={`Acciones de ${template.name}`} onClick={() => setActionId((current) => current === template.id ? "" : template.id)}>⋮</button>
+                      {actionId === template.id && (
+                        <div className="certificate-studio-menu">
+                          <button type="button" onClick={() => { setActionId(""); onOpen(template); }}>Editar</button>
+                          {onDuplicateTemplate && <button type="button" onClick={() => { setActionId(""); onDuplicateTemplate(template); }}>Duplicar</button>}
+                          <button type="button" onClick={() => { setActionId(""); onToggleTemplateStatus(template); }}>{template.active === false ? "Activar" : "Desactivar"}</button>
+                          <button type="button" className="certificate-studio-danger" onClick={() => { setActionId(""); onSoftDeleteTemplate(template); }}>Eliminar</button>
+                        </div>
                       )}
                     </div>
-                    <div className="template-card-body">
-                      <div>
-                        <strong>{template.name}</strong>
-                        <p>
-                          {template.programName || "Sin programa"} - {template.level || "Sin nivel"} - {template.audience}
-                        </p>
-                      </div>
-                      <div className="template-card-badges">
-                        <StatusBadge tone={template.active === false ? "red" : "green"}>
-                          {template.active === false ? "Inactiva" : "Activa"}
-                        </StatusBadge>
-                        <StatusBadge tone="blue">{template.certificateType}</StatusBadge>
-                      </div>
-                      {template.notes && <small>{template.notes}</small>}
-                      <div className="table-actions">
-                        <button type="button" onClick={() => openTemplateFocus(template)}>
-                          Editar
-                        </button>
-                        <button
-                          type="button"
-                          className={template.active === false ? "" : "danger-table-button"}
-                          onClick={() => onToggleTemplateStatus(template)}
-                        >
-                          {template.active === false ? "Activar" : "Desactivar"}
-                        </button>
-                        <button
-                          type="button"
-                          className="danger-table-button"
-                          onClick={() => onSoftDeleteTemplate(template)}
-                        >
-                          Eliminar
-                        </button>
-                      </div>
-                    </div>
-                  </article>
+                  )}
+                </article>
+              );
+            })}
+          </div>
+        </>
+      )}
+    </aside>
+  );
+}
+
+function CertificateStudioIconButton({ label, icon, pressed, ...props }) {
+  return <button type="button" className="certificate-studio-icon" aria-label={label} title={label} aria-pressed={pressed} {...props}>{icon}</button>;
+}
+
+function getCertificateStudioLayerList(form, positions, customTexts, customImages) {
+  const defaults = [
+    ...certificateTemplateEditorElements.map((element) => ({ ...element, data: positions[element.key] })),
+    ...customImages.map((data) => ({ key: getTemplateCustomImageKey(data.id), label: data.label, kind: "customImage", data })),
+    ...customTexts.map((data) => ({ key: getTemplateCustomTextKey(data.id), label: data.label, kind: "customText", data })),
+  ];
+  const byKey = new Map(defaults.map((element) => [element.key, element]));
+  const hasOrder = Array.isArray(form.layerOrder) && form.layerOrder.length > 0;
+  const customOrder = hasOrder ? form.layerOrder : [];
+  const orderedKeys = [...new Set([...customOrder, ...byKey.keys()])];
+  return orderedKeys.map((key) => byKey.get(key)).filter(Boolean);
+}
+
+function getCertificateStudioSheet(sheet) {
+  const normalized = normalizeCertificateSheet(sheet);
+  return { ...CERTIFICATE_SHEET_FORMATS.letter, orientation: "portrait", format: "letter", backgroundFit: "contain", ...normalized, ...sheet };
+}
+
+function CertificateTemplateStudio(props) {
+  const {
+    templateForm, selectedTemplateId, selectedTemplate, templateFile, isAdmin,
+    savingTemplate, templateMessage, onTemplateFormChange, onTemplateFileChange,
+    onSaveTemplate, onDuplicateTemplate, onOpen, onClose,
+  } = props;
+  const [selectedKey, setSelectedKey] = useState("studentName");
+  const [tab, setTab] = useState("settings");
+  const [tool, setTool] = useState("move");
+  const [leftCollapsed, setLeftCollapsed] = useState(false);
+  const [rightCollapsed, setRightCollapsed] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [uploadUrl, setUploadUrl] = useState("");
+  const [imageRatio, setImageRatio] = useState(null);
+  const [sampleQr, setSampleQr] = useState("");
+  const [history, setHistory] = useState({ past: [], future: [] });
+  const rootRef = useRef(null);
+  const customImageInput = useRef(null);
+  const previewDialog = useRef(null);
+  const [original, setOriginal] = useState({ form: templateForm, file: templateFile });
+  const modified = templateForm !== original.form || templateFile !== original.file;
+  const dirty = modified && !savingTemplate;
+  const disabled = !isAdmin || savingTemplate;
+  const sheet = getCertificateStudioSheet(templateForm.sheet);
+  const page = getCertificatePage(sheet);
+  const validSheet = isValidCertificateSheet(sheet);
+  const positions = normalizeCertificateTemplatePositions(templateForm.positions);
+  const textBoxes = normalizeTemplateCustomTexts(templateForm.customTexts);
+  const images = normalizeTemplateCustomImages(templateForm.customImages, { keepFile: true });
+  const layers = getCertificateStudioLayerList(templateForm, positions, textBoxes, images);
+  const selected = layers.find((layer) => layer.key === selectedKey);
+  const selectedLocked = templateForm.layerLocks?.[selectedKey] === true;
+  const imageUrl = uploadUrl || templateForm.templateImageDataUrl || templateForm.templateImageUrl || "";
+  const exampleRequest = { level: templateForm.level, certificateIssueDate: "2026-06-18" };
+  const programLabel = getCertificateProgramLabel(exampleRequest);
+  const sampleStudent = { name: "Nombre del alumno", certificateFolio: "CERT-MUESTRA-0001", qrDataUrl: sampleQr };
+  const samplePrincipal = props.principalSigner;
+  const sampleTeacher = props.teacherSigner;
+
+  useEffect(() => {
+    if (!templateFile) return undefined;
+    const url = URL.createObjectURL(templateFile);
+    queueMicrotask(() => setUploadUrl(url));
+    return () => { URL.revokeObjectURL(url); queueMicrotask(() => setUploadUrl("")); };
+  }, [templateFile]);
+
+  useEffect(() => {
+    let active = true;
+    QRCode.toDataURL("https://example.invalid/certificado/muestra", { margin: 1 }).then((url) => {
+      if (active) setSampleQr(url);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) return undefined;
+    function measure() {
+      root.style.setProperty("--certificate-studio-top", `${Math.max(0, root.getBoundingClientRect().top)}px`);
+    }
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(document.documentElement);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [expanded]);
+
+  useEffect(() => {
+    if (!dirty) return undefined;
+    function beforeUnload(event) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
+    function guardNavigation(event) {
+      const target = event.target.closest?.("a[href], button");
+      if (!target || rootRef.current?.contains(target)) return;
+      if (!target.closest(".printshop-template-hub-tabs, .printshop-section-tabs, .sidebar-nav, .mobile-bottom-nav") && target.tagName !== "A") return;
+      if (target.matches(".active, [aria-current=page]")) return;
+      if (!window.confirm("Hay cambios sin guardar. ¿Quieres salir del editor?")) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    }
+    window.addEventListener("beforeunload", beforeUnload);
+    document.addEventListener("click", guardNavigation, true);
+    return () => {
+      window.removeEventListener("beforeunload", beforeUnload);
+      document.removeEventListener("click", guardNavigation, true);
+    };
+  }, [dirty]);
+
+  function confirmLoss() {
+    return !dirty || window.confirm("Hay cambios sin guardar. ¿Quieres descartarlos?");
+  }
+
+  function remember() {
+    setHistory(({ past }) => ({ past: [...past.slice(-39), { form: templateForm, file: templateFile }], future: [] }));
+  }
+
+  function change(updater) {
+    remember();
+    onTemplateFormChange(updater);
+  }
+
+  function undo() {
+    const previous = history.past.at(-1);
+    if (!previous) return;
+    setHistory({ past: history.past.slice(0, -1), future: [{ form: templateForm, file: templateFile }, ...history.future] });
+    onTemplateFormChange(previous.form);
+    onTemplateFileChange(previous.file);
+  }
+
+  function redo() {
+    const next = history.future[0];
+    if (!next) return;
+    setHistory({ past: [...history.past, { form: templateForm, file: templateFile }], future: history.future.slice(1) });
+    onTemplateFormChange(next.form);
+    onTemplateFileChange(next.file);
+  }
+
+  async function save(event) {
+    event.preventDefault();
+    if (disabled || !validSheet) return;
+    const saved = await onSaveTemplate(event);
+    if (saved) {
+      const nextForm = typeof saved === "object" && saved.form ? saved.form : templateForm;
+      setOriginal({ form: nextForm, file: typeof saved === "object" && saved.form ? null : templateFile });
+      setHistory({ past: [], future: [] });
+    }
+  }
+
+  function openTemplate(template) {
+    if ((template && template.id === selectedTemplateId) || !confirmLoss()) return;
+    onOpen(template);
+  }
+
+  function changeDocument(event) {
+    remember();
+    props.onTemplateInputChange(event);
+  }
+
+  function setSheet(patch) {
+    change((current) => ({ ...current, sheet: { ...getCertificateStudioSheet(current.sheet), ...patch } }));
+  }
+
+  function updateLayer(layer, patch) {
+    if (!layer) return;
+    change((current) => {
+      if (layer.kind === "customText" || layer.kind === "customImage") {
+        const key = layer.kind === "customText" ? "customTexts" : "customImages";
+        return { ...current, [key]: current[key].map((entry) => entry.id === layer.data.id ? { ...entry, ...patch } : entry) };
+      }
+      const position = { ...layer.data, ...current.positions[layer.key], ...patch };
+      if (layer.kind === "image") {
+        if ("height" in patch) position.width = getCertificateSignatureWidthFromHeight(patch.height);
+        position.height = getCertificateSignatureHeightFromWidth(position.width);
+      }
+      return { ...current, positions: { ...current.positions, [layer.key]: position }, positionsVersion: 2 };
+    });
+  }
+
+  function toggleVisibility(layer) {
+    if (layer.key === "background") change((current) => ({ ...current, backgroundVisible: current.backgroundVisible === false }));
+    else updateLayer(layer, { active: layer.data.active === false });
+  }
+
+  function toggleLock(key) {
+    change((current) => ({ ...current, layerLocks: { ...current.layerLocks, [key]: current.layerLocks?.[key] !== true } }));
+  }
+
+  function addText() {
+    const customText = createDefaultTemplateCustomText(textBoxes.length);
+    change((current) => ({ ...current, customTexts: [...current.customTexts, customText] }));
+    setSelectedKey(getTemplateCustomTextKey(customText.id));
+    setRightCollapsed(false);
+    setTab("settings");
+  }
+
+  function addImage(event) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    remember();
+    props.onAddTemplateCustomImage(file);
+    setRightCollapsed(false);
+    setTab("layers");
+  }
+
+  function showPredefined(key) {
+    const layer = layers.find((item) => item.key === key);
+    if (!layer) return;
+    if (layer.data.active === false) toggleVisibility(layer);
+    setSelectedKey(key);
+    setTab("settings");
+    setRightCollapsed(false);
+  }
+
+  function duplicateLayer(layer) {
+    if (!layer || !["customText", "customImage"].includes(layer.kind)) return;
+    const isText = layer.kind === "customText";
+    const key = isText ? "customTexts" : "customImages";
+    const id = isText ? createTemplateCustomTextId() : createTemplateCustomImageId();
+    const copyKey = isText ? getTemplateCustomTextKey(id) : getTemplateCustomImageKey(id);
+    const copy = { ...layer.data, id, label: `${layer.label} (copia)`, x: Math.min(100, layer.data.x + 2), y: Math.min(100, layer.data.y + 2) };
+    change((current) => ({ ...current, [key]: [...current[key], copy], layerOrder: [...layers.map((item) => item.key), copyKey] }));
+    setSelectedKey(copyKey);
+  }
+
+  function removeLayer(layer) {
+    if (!layer || templateForm.layerLocks?.[layer.key]) return;
+    if (layer.kind === "customText" || layer.kind === "customImage") {
+      const key = layer.kind === "customText" ? "customTexts" : "customImages";
+      change((current) => ({
+        ...current,
+        [key]: current[key].filter((item) => item.id !== layer.data.id),
+        layerOrder: current.layerOrder?.filter((item) => item !== layer.key) || [],
+      }));
+      setSelectedKey("");
+    } else {
+      updateLayer(layer, { active: false });
+    }
+  }
+
+  function reorderLayer(key, direction) {
+    const keys = layers.map((layer) => layer.key);
+    const index = keys.indexOf(key);
+    if (index < 0) return;
+    const cursor = direction === "front" ? keys.length - 1 : direction === "back" ? 0 : index + direction;
+    if (cursor < 0 || cursor >= keys.length || cursor === index) return;
+    keys.splice(index, 1);
+    keys.splice(cursor, 0, key);
+    change((current) => ({ ...current, layerOrder: keys }));
+  }
+
+  function keyboard(event) {
+    if (disabled || event.target.closest("input, textarea, select, [contenteditable], dialog[open]")) return;
+    const key = event.key;
+    if ((event.ctrlKey || event.metaKey) && key.toLowerCase() === "z") {
+      event.preventDefault();
+      if (event.shiftKey) redo();
+      else undo();
+      return;
+    }
+    if (key === "Escape" && expanded) { setExpanded(false); return; }
+    if (!selected || selectedLocked) return;
+    if (key === "Delete" || key === "Backspace") {
+      event.preventDefault();
+      removeLayer(selected);
+      return;
+    }
+    const directions = { ArrowLeft: ["x", -1], ArrowRight: ["x", 1], ArrowUp: ["y", -1], ArrowDown: ["y", 1] };
+    if (!directions[key]) return;
+    event.preventDefault();
+    const [axis, direction] = directions[key];
+    const value = selected.data[axis] + direction * (event.shiftKey ? 5 : 0.5);
+    updateLayer(selected, { [axis]: Math.min(100, Math.max(0, value)) });
+  }
+
+  function segmentsChanged(isCustom, segments) {
+    if (isCustom) updateLayer(selected, { segments });
+    else change((current) => ({ ...current, bodySegments: segments, bodyText: segments.map((segment) => segment.text).join("") }));
+  }
+
+  function switchCatalogAction(callback, template) {
+    if (selectedTemplateId === template.id && !confirmLoss()) return;
+    callback?.(template);
+  }
+
+  return (
+    <form
+      className={`certificate-studio ${expanded ? "is-expanded" : ""} ${leftCollapsed ? "is-left-collapsed" : ""} ${rightCollapsed ? "is-right-collapsed" : ""}`}
+      ref={rootRef} onSubmit={save} onKeyDown={keyboard}
+    >
+      <div className="certificate-studio-top">
+        <nav aria-label="Ubicación"><span>Imprenta</span><span aria-hidden="true">/</span><button type="button" onClick={() => { if (confirmLoss()) onClose(); }}>Plantillas</button><span aria-hidden="true">/</span><strong>{templateForm.name || "Nueva plantilla"}</strong></nav>
+        <div className="certificate-studio-top-actions">
+          {dirty && <span className="certificate-studio-pending" role="status">Cambios pendientes</span>}
+          <label className="certificate-studio-status"><input type="checkbox" role="switch" name="active" checked={templateForm.active !== false} onChange={changeDocument} disabled={disabled} />{templateForm.active === false ? "Inactiva" : "Activa"}</label>
+          {selectedTemplate && onDuplicateTemplate && <button type="button" onClick={() => onDuplicateTemplate(selectedTemplate)} disabled={disabled}>Duplicar</button>}
+          <button type="button" onClick={() => previewDialog.current?.showModal()}>Vista previa</button>
+          <button type="submit" className="certificate-studio-primary" disabled={disabled || !validSheet}>{savingTemplate ? "Guardando…" : selectedTemplateId ? "Guardar cambios" : "Crear plantilla"}</button>
+        </div>
+      </div>
+      {templateMessage && <p className="certificate-studio-message" role="status">{templateMessage}</p>}
+      <div className="certificate-studio-workspace">
+        <CertificateStudioCatalog {...props} onOpen={openTemplate} onCreate={() => openTemplate()} collapsed={leftCollapsed} onCollapse={() => setLeftCollapsed((current) => !current)} onToggleTemplateStatus={(template) => switchCatalogAction(props.onToggleTemplateStatus, template)} onSoftDeleteTemplate={(template) => switchCatalogAction(props.onSoftDeleteTemplate, template)} />
+        <div className="certificate-studio-panel certificate-studio-canvas">
+          <CertificateStudioCanvas
+            page={page} sheet={sheet} imageUrl={imageUrl} templateForm={templateForm}
+            layers={layers} selectedKey={selectedKey} selectLayer={setSelectedKey}
+            sampleQr={sampleQr} programLabel={programLabel}
+            onImageSize={setImageRatio}
+            onChangeLayer={updateLayer} onDuplicateLayer={duplicateLayer} onRemoveLayer={removeLayer}
+            onToggleLayer={toggleVisibility} onReorder={reorderLayer}
+            tool={tool} setTool={setTool} disabled={disabled}
+            onAddText={addText} onAddImage={() => customImageInput.current?.click()}
+            onShowPredefined={showPredefined} onEditText={(key) => { setSelectedKey(key); setRightCollapsed(false); setTab("segments"); }}
+            onUndo={undo} onRedo={redo} canUndo={history.past.length > 0} canRedo={history.future.length > 0}
+            expanded={expanded} onExpand={() => setExpanded((current) => !current)}
+          />
+        </div>
+        <aside className="certificate-studio-panel certificate-studio-inspector" aria-label="Propiedades de la plantilla">
+          <div className="certificate-studio-tabs">
+            {!rightCollapsed && (
+              <div role="tablist" aria-label="Propiedades de la plantilla">
+                {certificateStudioTabs.map(([id, label]) => (
+                  <button type="button" key={id} id={`studio-tab-${id}`} role="tab" aria-controls="studio-inspector-panel" aria-selected={tab === id} onClick={() => setTab(id)}>{label}</button>
                 ))}
               </div>
             )}
-          </Panel>
-
-          <Panel title="Editor visual de posiciones" icon="◎" actionLabel={selectedTemplateId ? "Arrastrar" : "Vista previa"}>
-            <div className="certificate-template-editor">
-              <div className="certificate-template-editor-preview">
-                {templatePreviewImage ? (
-                  <CertificateTemplateEditorPreview
-                    templateImageUrl={templatePreviewImage}
-                    positions={editorPositions}
-                    customTexts={customTexts}
-                    customImages={customImages}
-                    selectedElement={selectedEditorElement}
-                    bodySegments={previewBodySegments}
-                    programLabel={previewProgramLabel}
-                    onSelectElement={setSelectedEditorElement}
-                    onLayerMove={onTemplateEditorLayerMove}
-                    disabled={!isAdmin}
-                  />
-                ) : (
-                  <div className="empty-state small">
-                    <div><PrintshopIcon name="batches" /></div>
-                    <p>Sube o selecciona una plantilla para editar posiciones.</p>
-                  </div>
-                )}
-              </div>
-
-              <div className="certificate-template-editor-controls">
-                <label>
-                  <span>Elemento</span>
-                  <select
-                    value={selectedEditorElement}
-                    onChange={(event) => setSelectedEditorElement(event.target.value)}
-                    disabled={!isAdmin}
-                  >
-                    {editorElementOptions.map((element) => (
-                      <option key={element.key} value={element.key}>
-                        {element.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                <div className="template-editor-actions-row">
-                  <button type="button" className="visual-primary-button" onClick={handleAddCustomText} disabled={!isAdmin}>
-                    Agregar cuadro de texto
-                  </button>
-                  {selectedCustomText && (
-                    <button type="button" className="danger-table-button" onClick={handleRemoveSelectedCustomText} disabled={!isAdmin}>
-                      Quitar texto
-                    </button>
-                  )}
-                </div>
-
-                <div className="template-editor-actions-row">
-                  <label className="visual-outline-button template-image-upload-button">
-                    Agregar imagen
-                    <input
-                      type="file"
-                      accept="image/png,image/jpeg,image/webp"
-                      onChange={handleAddCustomImage}
-                      disabled={!isAdmin}
-                    />
-                  </label>
-                  {selectedCustomImage && (
-                    <button type="button" className="danger-table-button" onClick={handleRemoveSelectedCustomImage} disabled={!isAdmin}>
-                      Quitar imagen
-                    </button>
-                  )}
-                </div>
-
-                {selectedCustomText && (
-                  <>
-                    <label>
-                      <span>Etiqueta del cuadro</span>
-                      <input
-                        value={selectedCustomText.label}
-                        onChange={(event) => onTemplateCustomTextChange(selectedCustomText.id, "label", event.target.value)}
-                        disabled={!isAdmin}
-                      />
-                    </label>
-
-                    <div className="template-editor-mini-grid">
-                      <label>
-                        <span>Color</span>
-                        <input
-                          type="color"
-                          value={selectedCustomText.color || "#111827"}
-                          onChange={(event) => onTemplateCustomTextChange(selectedCustomText.id, "color", event.target.value)}
-                          disabled={!isAdmin}
-                        />
-                      </label>
-                      <label>
-                        <span>Alineación</span>
-                        <select
-                          value={selectedCustomText.textAlign || "center"}
-                          onChange={(event) => onTemplateCustomTextChange(selectedCustomText.id, "textAlign", event.target.value)}
-                          disabled={!isAdmin}
-                        >
-                          <option value="left">Izquierda</option>
-                          <option value="center">Centro</option>
-                          <option value="right">Derecha</option>
-                        </select>
-                      </label>
+            <CertificateStudioIconButton label={rightCollapsed ? "Expandir propiedades" : "Contraer propiedades"} icon={rightCollapsed ? "«" : "»"} onClick={() => setRightCollapsed((current) => !current)} />
+          </div>
+          {!rightCollapsed && (
+            <div className="certificate-studio-scroll certificate-studio-inspector-body" id="studio-inspector-panel" role="tabpanel" aria-labelledby={`studio-tab-${tab}`}>
+              {tab === "settings" && (
+                <div className="certificate-studio-settings">
+                  <section className="certificate-studio-card">
+                    <h3>Documento</h3>
+                    <div className="certificate-studio-fields">
+                      <label className="is-wide">Nombre de plantilla<input name="name" value={templateForm.name} onChange={changeDocument} disabled={disabled} required /></label>
+                      <label>Tipo<select name="certificateType" value={templateForm.certificateType} onChange={changeDocument} disabled={disabled}>{certificateTemplateTypes.map((type) => <option key={type}>{type}</option>)}</select></label>
+                      <label>Público<select name="audience" value={templateForm.audience} onChange={changeDocument} disabled={disabled}>{certificateTemplateAudiences.map((audience) => <option key={audience}>{audience}</option>)}</select></label>
+                      <label>Nivel<select name="level" value={templateForm.level} onChange={changeDocument} disabled={disabled}>{levels.map((level) => <option key={level}>{level}</option>)}</select></label>
+                      <label>Programa<input name="programName" value={templateForm.programName} onChange={changeDocument} disabled={disabled} required /></label>
+                      <details className="is-wide"><summary>Notas internas</summary><textarea aria-label="Notas internas" name="notes" value={templateForm.notes} onChange={changeDocument} disabled={disabled} /></details>
                     </div>
-                  </>
-                )}
-
-                {selectedCustomImage && (
-                  <>
-                    <label>
-                      <span>Etiqueta de la imagen</span>
-                      <input
-                        value={selectedCustomImage.label}
-                        onChange={(event) => onTemplateCustomImageChange(selectedCustomImage.id, "label", event.target.value)}
-                        disabled={!isAdmin}
-                      />
-                    </label>
-
-                    <div className="template-editor-mini-grid">
-                      <TemplatePositionNumberInput
-                        label="Alto"
-                        value={selectedCustomImage.height}
-                        onChange={(value) => onTemplateCustomImageChange(selectedCustomImage.id, "height", value)}
-                        disabled={!isAdmin}
-                      />
-                      <TemplatePositionNumberInput
-                        label="Opacidad"
-                        value={selectedCustomImage.opacity}
-                        onChange={(value) => onTemplateCustomImageChange(selectedCustomImage.id, "opacity", value)}
-                        disabled={!isAdmin}
-                      />
-                      <TemplatePositionNumberInput
-                        label="Capa"
-                        value={selectedCustomImage.zIndex}
-                        onChange={(value) => onTemplateCustomImageChange(selectedCustomImage.id, "zIndex", value)}
-                        disabled={!isAdmin}
-                      />
+                  </section>
+                  <CertificateStudioSheet sheet={sheet} valid={validSheet} onChange={setSheet} disabled={disabled} />
+                  <section className="certificate-studio-card">
+                    <h3>Elementos</h3>
+                    <div className="certificate-studio-element-buttons">
+                      <button type="button" onClick={addText} disabled={disabled}>Agregar texto</button>
+                      <button type="button" onClick={() => customImageInput.current?.click()} disabled={disabled}>Agregar imagen</button>
+                      <button type="button" onClick={() => showPredefined("qr")} disabled={disabled}>Agregar QR</button>
+                      <button type="button" onClick={() => showPredefined(selectedKey === "principalSignature" ? "teacherSignature" : "principalSignature")} disabled={disabled}>Agregar firma</button>
                     </div>
-                  </>
-                )}
-
-                <div className="template-editor-mini-grid">
-                  <TemplatePositionNumberInput
-                    label="X"
-                    value={currentEditorPosition.x}
-                    onChange={(value) => updateSelectedPosition("x", value)}
-                    disabled={!isAdmin}
-                  />
-                  <TemplatePositionNumberInput
-                    label="Y"
-                    value={currentEditorPosition.y}
-                    onChange={(value) => updateSelectedPosition("y", value)}
-                    disabled={!isAdmin}
-                  />
-                  {selectedEditorMeta.kind === "qr" ? (
-                    <TemplatePositionNumberInput
-                      label="Tamaño"
-                      value={currentEditorPosition.size}
-                      onChange={(value) => updateSelectedPosition("size", value)}
-                      disabled={!isAdmin}
-                    />
-                  ) : (
-                    <TemplatePositionNumberInput
-                      label="Ancho"
-                      value={currentEditorPosition.width}
-                      onChange={(value) => updateSelectedPosition("width", value)}
-                      disabled={!isAdmin}
-                    />
-                  )}
-                  {(selectedEditorMeta.kind === "text" || selectedEditorMeta.kind === "customText") && (
-                    <TemplatePositionNumberInput
-                      label="Fuente"
-                      value={currentEditorPosition.fontSize}
-                      onChange={(value) => updateSelectedPosition("fontSize", value)}
-                      disabled={!isAdmin}
-                    />
-                  )}
-                  {selectedEditorMeta.kind === "image" && (
-                    <TemplatePositionNumberInput
-                      label="Alto auto 2:1"
-                      value={currentEditorPosition.height}
-                      onChange={(value) => updateSelectedPosition("height", value)}
-                      disabled={!isAdmin}
-                    />
-                  )}
-                </div>
-
-                <label className="toggle-row">
-                  <input
-                    type="checkbox"
-                    checked={currentEditorPosition.active !== false}
-                    onChange={(event) => updateSelectedPosition("active", event.target.checked)}
-                    disabled={!isAdmin}
-                  />
-                  <span>Mostrar este elemento</span>
-                </label>
-
-                <div className="template-editor-nudge-grid">
-                  <button type="button" onClick={() => updateSelectedPosition("y", Number(currentEditorPosition.y) - 1)} disabled={!isAdmin}>
-                    ↑
-                  </button>
-                  <button type="button" onClick={() => updateSelectedPosition("x", Number(currentEditorPosition.x) - 1)} disabled={!isAdmin}>
-                    ←
-                  </button>
-                  <button type="button" onClick={() => updateSelectedPosition("x", Number(currentEditorPosition.x) + 1)} disabled={!isAdmin}>
-                    →
-                  </button>
-                  <button type="button" onClick={() => updateSelectedPosition("y", Number(currentEditorPosition.y) + 1)} disabled={!isAdmin}>
-                    ↓
-                  </button>
-                </div>
-
-                {selectedCustomText && (
-                  <TemplateBodySegmentsEditor
-                    title="Texto personalizado por segmentos"
-                    description="Edita el cuadro seleccionado y aplica negritas, cursiva o subrayado por partes."
-                    segments={selectedCustomText.segments}
-                    disabled={!isAdmin}
-                    onSegmentChange={(segmentId, field, value) =>
-                      onTemplateCustomTextSegmentChange(selectedCustomText.id, segmentId, field, value)
-                    }
-                    onAddSegment={() => onAddTemplateCustomTextSegment(selectedCustomText.id)}
-                    onRemoveSegment={(segmentId) => onRemoveTemplateCustomTextSegment(selectedCustomText.id, segmentId)}
-                    onResetSegments={() => {
-                      onTemplateCustomTextChange(selectedCustomText.id, "segments", createDefaultTemplateCustomText(0).segments);
-                    }}
-                  />
-                )}
-
-                <button
-                  type="button"
-                  className="visual-outline-button"
-                  onClick={onResetTemplatePositions}
-                  disabled={!isAdmin}
-                >
-                  Restaurar posiciones base
-                </button>
-
-                <p className="inventory-side-help">
-                  Puedes arrastrar los elementos directamente sobre el certificado. Los valores X/Y están en porcentaje de la hoja.
-                </p>
-              </div>
-            </div>
-          </Panel>
-        </div>
-
-        <aside className="printshop-batches-side">
-          {templateFocusOpen && (
-            <div className="printshop-focused-header">
-              <button type="button" className="visual-outline-button" onClick={closeTemplateFocus}>
-                ← Regresar a plantillas
-              </button>
-              <span>{selectedTemplateId ? "Vista enfocada de edición" : "Vista enfocada de alta"}</span>
-            </div>
-          )}
-
-          <Panel
-            title={selectedTemplateId ? "Editar plantilla" : "Nueva plantilla"}
-            icon={selectedTemplateId ? "✎" : "＋"}
-            actionLabel={selectedTemplateId ? "Edición" : "Alta"}
-          >
-            <form className="printshop-product-form template-form" onSubmit={onSaveTemplate}>
-              <label className="full">
-                <span>Nombre de plantilla</span>
-                <input
-                  name="name"
-                  value={templateForm.name}
-                  onChange={onTemplateInputChange}
-                  placeholder="Ej. Certificado Journey A1"
-                  disabled={!isAdmin}
-                />
-              </label>
-
-              <label>
-                <span>Nivel</span>
-                <select name="level" value={templateForm.level} onChange={onTemplateInputChange} disabled={!isAdmin}>
-                  {levels.map((level) => (
-                    <option key={level}>{level}</option>
-                  ))}
-                </select>
-              </label>
-
-              <label>
-                <span>Programa</span>
-                <input
-                  name="programName"
-                  value={templateForm.programName}
-                  onChange={onTemplateInputChange}
-                  placeholder="Journey, Explore, Kids 1..."
-                  disabled={!isAdmin}
-                />
-              </label>
-
-              <label>
-                <span>Público</span>
-                <select name="audience" value={templateForm.audience} onChange={onTemplateInputChange} disabled={!isAdmin}>
-                  {certificateTemplateAudiences.map((audience) => (
-                    <option key={audience}>{audience}</option>
-                  ))}
-                </select>
-              </label>
-
-              <label>
-                <span>Tipo</span>
-                <select name="certificateType" value={templateForm.certificateType} onChange={onTemplateInputChange} disabled={!isAdmin}>
-                  {certificateTemplateTypes.map((type) => (
-                    <option key={type}>{type}</option>
-                  ))}
-                </select>
-              </label>
-
-              <TemplateBodySegmentsEditor
-                title="Texto principal por segmentos"
-                description="Divide el texto en partes y aplica negritas, cursiva o subrayado solo donde lo necesites."
-                segments={normalizeCertificateBodySegments(templateForm.bodySegments, templateForm.bodyText)}
-                disabled={!isAdmin}
-                onSegmentChange={onTemplateBodySegmentChange}
-                onAddSegment={onAddTemplateBodySegment}
-                onRemoveSegment={onRemoveTemplateBodySegment}
-                onResetSegments={onResetTemplateBodySegments}
-              />
-
-              <label className="full template-body-text-output">
-                <span>Texto completo generado</span>
-                <textarea
-                  name="bodyText"
-                  value={templateForm.bodyText}
-                  onChange={onTemplateInputChange}
-                  placeholder={DEFAULT_CERTIFICATE_BODY_TEXT}
-                  disabled={!isAdmin}
-                />
-                <small>
-                  Usa {"{program}"} dentro de cualquier segmento para insertar el programa seleccionado, por ejemplo basic English A1.
-                </small>
-              </label>
-
-              <label className="full">
-                <span>Imagen base</span>
-                <input
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  onChange={(event) => onTemplateFileChange(event.target.files?.[0] || null)}
-                  disabled={!isAdmin}
-                />
-                <small>
-                  Recomendado: imagen vertical tamaño carta, PNG o JPG, máximo 12 MB.
-                </small>
-              </label>
-
-              {(templateFile || templateForm.templateImageDataUrl || templateForm.templateImageUrl) && (
-                <div className="template-selected-preview full">
-                  <span>{templateFile ? templateFile.name : "Imagen actual"}</span>
-                  {(templateForm.templateImageDataUrl || templateForm.templateImageUrl) && !templateFile && (
-                    <img
-                      src={templateForm.templateImageDataUrl || templateForm.templateImageUrl}
-                      alt="Plantilla actual"
-                    />
-                  )}
+                    <label className="certificate-studio-field">Campos dinámicos
+                      <select value={certificateTemplateEditorElements.some((item) => item.key === selectedKey) ? selectedKey : ""} onChange={(event) => showPredefined(event.target.value)} disabled={disabled}>
+                        <option value="">Seleccionar campo…</option>
+                        {certificateTemplateEditorElements.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}
+                      </select>
+                    </label>
+                    <button type="button" onClick={() => { remember(); props.onResetTemplatePositions(); }} disabled={disabled}>Restaurar posiciones</button>
+                  </section>
+                  <section className="certificate-studio-card">
+                    <h3>Propiedades del elemento</h3>
+                    {selected && (
+                      <CertificateStudioLayerProperties layer={selected} onChange={(patch) => updateLayer(selected, patch)} disabled={disabled || selectedLocked} onSegments={() => setTab("segments")} />
+                    )}
+                    {!selected && selectedKey !== "background" && <p>Selecciona un elemento del lienzo.</p>}
+                    {selectedKey === "background" && <p>Imagen base de la plantilla</p>}
+                  </section>
+                  <section className="certificate-studio-card certificate-studio-background">
+                    <h3>Imagen base</h3>
+                    <div className="certificate-studio-fields">
+                      <label className="is-wide">{imageUrl ? "Reemplazar imagen" : "Subir imagen"}<input type="file" accept="image/png,image/jpeg,image/webp" onChange={(event) => { remember(); onTemplateFileChange(event.target.files?.[0] || null); }} disabled={disabled} /></label>
+                      <label>Ajuste<select value={sheet.backgroundFit} onChange={(event) => setSheet({ backgroundFit: event.target.value })} disabled={disabled || !imageUrl}><option value="contain">Ajustar proporcionalmente</option><option value="cover">Rellenar hoja</option></select></label>
+                      {imageUrl && <label className="certificate-studio-check"><input type="checkbox" checked={templateForm.backgroundVisible !== false} onChange={() => toggleVisibility({ key: "background" })} disabled={disabled} />Mostrar imagen base</label>}
+                      {imageRatio?.url === imageUrl && Math.abs(imageRatio.value / (page.widthIn / page.heightIn) - 1) > 0.02 && (
+                        <p className="certificate-studio-warning is-wide">La imagen y la hoja tienen proporciones distintas. Ajusta, rellena o reemplaza la imagen.</p>
+                      )}
+                    </div>
+                  </section>
                 </div>
               )}
-
-              <label className="full">
-                <span>Notas</span>
-                <textarea
-                  name="notes"
-                  value={templateForm.notes}
-                  onChange={onTemplateInputChange}
-                  placeholder="Notas internas sobre la plantilla"
-                  disabled={!isAdmin}
+              {tab === "segments" && (
+                <CertificateStudioSegments
+                  key={selected?.kind === "customText" ? selected.key : "body"}
+                  mainSegments={templateForm.bodySegments}
+                  customText={selected?.kind === "customText" ? (templateForm.customTexts.find((item) => item.id === selected.data.id) || null) : null}
+                  programLabel={programLabel} disabled={disabled}
+                  disabledCustom={selectedLocked} onChange={segmentsChanged}
+                  onReset={() => { remember(); props.onResetTemplateBodySegments(); }}
                 />
-              </label>
-
-              <label className="toggle-row full">
-                <input
-                  type="checkbox"
-                  name="active"
-                  checked={templateForm.active}
-                  onChange={onTemplateInputChange}
-                  disabled={!isAdmin}
+              )}
+              {tab === "layers" && (
+                <CertificateStudioLayers
+                  layers={layers} imageUrl={imageUrl} backgroundVisible={templateForm.backgroundVisible !== false}
+                  selectedKey={selectedKey} locks={templateForm.layerLocks || {}}
+                  onSelect={setSelectedKey} onToggle={toggleVisibility} onLock={toggleLock}
+                  onRename={(layer, label) => updateLayer(layer, { label })} onDuplicate={duplicateLayer} onDelete={removeLayer} onReorder={reorderLayer} disabled={disabled}
                 />
-                <span>Plantilla activa</span>
-              </label>
-
-              {templateMessage && <div className="message-box full">{templateMessage}</div>}
-
-              <div className="printshop-form-actions full">
-                {selectedTemplateId && (
-                  <button type="button" className="visual-outline-button" onClick={onResetTemplateForm}>
-                    Nueva plantilla
-                  </button>
-                )}
-
-                <button type="submit" className="visual-primary-button" disabled={savingTemplate || !isAdmin}>
-                  {savingTemplate ? "Guardando..." : selectedTemplateId ? "Guardar cambios" : "Crear plantilla"}
-                </button>
-              </div>
-            </form>
-          </Panel>
+              )}
+            </div>
+          )}
         </aside>
       </div>
+      <input type="file" hidden ref={customImageInput} accept="image/png,image/jpeg,image/webp" onChange={addImage} />
+      <dialog ref={previewDialog} className="certificate-studio-preview-dialog" onClick={(event) => { if (event.target === event.currentTarget) previewDialog.current?.close(); }}>
+        <div className="certificate-studio-panel-heading"><h2>Vista previa del documento</h2><CertificateStudioIconButton label="Cerrar vista previa" icon="×" onClick={() => previewDialog.current?.close()} /></div>
+        <CertificateStudioPreview page={page} certificateTemplate={{ ...templateForm, templateImageDataUrl: imageUrl }} request={exampleRequest} student={sampleStudent} principalSigner={samplePrincipal} teacherSigner={sampleTeacher} />
+      </dialog>
+    </form>
+  );
+}
+
+function CertificateStudioSheet({ sheet, valid, disabled, onChange }) {
+  const unit = sheet.unit || "in";
+  const multiplier = certificateStudioUnits[unit];
+  const number = new Intl.NumberFormat("es-MX", { maximumFractionDigits: 4 });
+  const landscape = sheet.orientation === "landscape";
+  const width = (landscape ? sheet.heightMm : sheet.widthMm) / multiplier;
+  const height = (landscape ? sheet.widthMm : sheet.heightMm) / multiplier;
+
+  function editDimension(axis, event) {
+    const value = event.target.value;
+    const field = axis === "width" ? (landscape ? "heightMm" : "widthMm") : (landscape ? "widthMm" : "heightMm");
+    onChange({ [field]: value === "" ? 0 : Number(value) * multiplier });
+  }
+
+  function changeFormat(event) {
+    const format = event.target.value;
+    const preset = CERTIFICATE_SHEET_FORMATS[format];
+    onChange(format === "custom" ? { format } : { format, widthMm: preset.widthMm, heightMm: preset.heightMm, unit: preset.unit });
+  }
+
+  return (
+    <section className="certificate-studio-card">
+      <h3>Formato de hoja</h3>
+      <div className="certificate-studio-fields">
+        <fieldset className="is-wide certificate-studio-orientations" disabled={disabled}>
+          <legend>Orientación</legend>
+          {[["portrait", "Vertical"], ["landscape", "Horizontal"]].map(([value, label]) => (
+            <button type="button" aria-pressed={sheet.orientation === value} key={value} onClick={() => onChange({ orientation: value })}>
+              <span className={`certificate-studio-page-symbol is-${value}`} aria-hidden="true" />{label}
+            </button>
+          ))}
+        </fieldset>
+        <label className="is-wide">Tamaño
+          <select value={sheet.format} onChange={changeFormat} disabled={disabled}>
+            {Object.entries(CERTIFICATE_SHEET_FORMATS).filter(([code]) => code !== "custom").map(([code, preset]) => (
+              <option value={code} key={code}>{preset.label} — {number.format(preset.widthMm / certificateStudioUnits[preset.unit])} × {number.format(preset.heightMm / certificateStudioUnits[preset.unit])} {preset.unit}</option>
+            ))}
+            <option value="custom">Personalizado</option>
+          </select>
+        </label>
+        {sheet.format === "custom" && (
+          <>
+            <label>Ancho<input type="number" min="0.0001" step="any" value={width ? Number(width.toFixed(5)) : ""} onChange={(event) => editDimension("width", event)} disabled={disabled} required /></label>
+            <label>Alto<input type="number" min="0.0001" step="any" value={height ? Number(height.toFixed(5)) : ""} onChange={(event) => editDimension("height", event)} disabled={disabled} required /></label>
+            <label className="is-wide">Unidad<select value={unit} onChange={(event) => onChange({ unit: event.target.value })} disabled={disabled}>{Object.entries(certificateStudioUnitNames).map(([code, label]) => <option value={code} key={code}>{label}</option>)}</select></label>
+          </>
+        )}
+        {valid ? (
+          <output className="certificate-studio-size is-wide">Tamaño de hoja: {number.format(width)} × {number.format(height)} {unit}</output>
+        ) : (
+          <p className="certificate-studio-warning is-wide" role="alert">Introduce un ancho y un alto válidos para generar el PDF.</p>
+        )}
+      </div>
     </section>
+  );
+}
+
+function CertificateStudioLayerProperties({ layer, onChange, onSegments, disabled }) {
+  const { data, kind } = layer;
+  const isText = kind === "text" || kind === "customText";
+  const isCustom = kind === "customText" || kind === "customImage";
+
+  function numeric(label, field, min, max, step = 0.1) {
+    return (
+      <label key={field}>{label}
+        <input type="number" min={min} max={max} step={step} value={data[field] ?? ""} disabled={disabled} onChange={(event) => {
+          const value = event.target.value;
+          if (value !== "") onChange({ [field]: Math.max(min, Math.min(max, Number(value))) });
+        }} />
+      </label>
+    );
+  }
+
+  return (
+    <div className="certificate-studio-fields">
+      {isCustom ? (
+        <label className="is-wide">Nombre de la capa<input value={data.label} onChange={(event) => onChange({ label: event.target.value })} disabled={disabled} /></label>
+      ) : <strong className="certificate-studio-layer-name is-wide">{layer.label}</strong>}
+      <div className="certificate-studio-position-fields is-wide">
+        {numeric("X (%)", "x", 0, 100)}
+        {numeric("Y (%)", "y", 0, 100)}
+        {kind === "qr" ? numeric("Tamaño", "size", 1, 100) : numeric("Ancho", "width", 1, 100)}
+        {(kind === "image" || kind === "customImage") && numeric("Alto", "height", 0.5, 100)}
+        {isText && numeric("Fuente", "fontSize", 1, 200, 1)}
+      </div>
+      {isText && (
+        <>
+          <label>Tipografía<select value={data.fontFamily || ""} disabled={disabled} onChange={(event) => onChange({ fontFamily: event.target.value })}>
+            <option value="">Predeterminada</option><option>Montserrat</option><option>Arial</option><option>Georgia</option><option>Times New Roman</option>
+          </select></label>
+          <label>Color<input type="color" value={data.color || "#111827"} disabled={disabled} onChange={(event) => onChange({ color: event.target.value })} /></label>
+          <label>Alineación<select value={data.textAlign || "center"} disabled={disabled} onChange={(event) => onChange({ textAlign: event.target.value })}>
+            <option value="left">Izquierda</option><option value="center">Centro</option><option value="right">Derecha</option>
+          </select></label>
+          <div className="certificate-studio-font-actions" aria-label="Estilos del texto">
+            {Object.entries({ bold: "Negritas", italic: "Cursiva", underline: "Subrayado" }).map(([field, label]) => (
+              <button type="button" key={field} title={label} aria-label={label} aria-pressed={data[field] === true} disabled={disabled} onClick={() => onChange({ [field]: data[field] !== true })}>{label[0]}</button>
+            ))}
+          </div>
+        </>
+      )}
+      {kind === "customImage" && numeric("Opacidad", "opacity", 0, 1, 0.05)}
+      <label className="certificate-studio-check"><input type="checkbox" checked={data.active !== false} disabled={disabled} onChange={(event) => onChange({ active: event.target.checked })} />Mostrar</label>
+      {(kind === "customText" || layer.key === "bodyText") && <button type="button" onClick={onSegments}>Editar texto</button>}
+    </div>
+  );
+}
+
+function CertificateStudioSegments({ mainSegments, customText, programLabel, disabled, disabledCustom, onChange, onReset }) {
+  const [scope, setScope] = useState(customText ? "custom" : "main");
+  const [focusedSegment, setFocusedSegment] = useState("");
+  const isCustom = scope === "custom" && Boolean(customText);
+  const segments = isCustom ? customText.segments : mainSegments;
+  const rows = segments?.length ? segments : getDefaultCertificateBodySegments();
+  const focusedIndex = Math.max(0, rows.findIndex((segment) => segment.id === focusedSegment));
+  const editable = !disabled && !(isCustom && disabledCustom);
+
+  function replace(index, patch) {
+    onChange(isCustom, rows.map((row, current) => index === current ? { ...row, ...patch } : row));
+  }
+
+  function move(index, direction) {
+    const moved = [...rows];
+    const [row] = moved.splice(index, 1);
+    moved.splice(index + direction, 0, row);
+    onChange(isCustom, moved);
+  }
+
+  function add() {
+    const segment = { id: createTemplateBodySegmentId(), text: "Nuevo texto", bold: false, italic: false, underline: false };
+    onChange(isCustom, [...rows, segment]);
+    setFocusedSegment(segment.id);
+  }
+
+  return (
+    <section className="certificate-studio-card">
+      <div className="certificate-studio-segment-heading">
+        <h3>{isCustom ? customText.label : "Texto principal por segmentos"}</h3>
+        <button type="button" className="certificate-studio-accent" disabled={!editable} onClick={add}>＋ Agregar segmento</button>
+      </div>
+      {customText && (
+        <label className="certificate-studio-field">Contenido
+          <select value={isCustom ? "custom" : "main"} onChange={(event) => setScope(event.target.value)}>
+            <option value="main">Texto principal</option><option value="custom">{customText.label}</option>
+          </select>
+        </label>
+      )}
+      <div className="certificate-studio-scroll">
+        <table className="certificate-studio-segments">
+          <thead><tr><th scope="col">Orden</th><th scope="col">Texto</th><th scope="col" title="Negritas">N</th><th scope="col" title="Cursiva">C</th><th scope="col" title="Subrayado">S</th><th scope="col"><span className="certificate-studio-sr-only">Quitar</span></th></tr></thead>
+          <tbody>
+            {rows.map((segment, index) => (
+              <tr key={segment.id}>
+                <td><div className="certificate-studio-segment-order">
+                  <CertificateStudioIconButton label={`Subir segmento ${index + 1}`} icon="↑" disabled={!editable || index === 0} onClick={() => move(index, -1)} />
+                  <CertificateStudioIconButton label={`Bajar segmento ${index + 1}`} icon="↓" disabled={!editable || index === rows.length - 1} onClick={() => move(index, 1)} />
+                </div></td>
+                <td><textarea rows={1} value={segment.text} aria-label={`Texto del segmento ${index + 1}`} onFocus={() => setFocusedSegment(segment.id)} onChange={(event) => replace(index, { text: event.target.value })} disabled={!editable} /></td>
+                {Object.entries({ bold: "Negritas", italic: "Cursiva", underline: "Subrayado" }).map(([field, label]) => (
+                  <td key={field}><input type="checkbox" aria-label={`${label} en segmento ${index + 1}`} checked={segment[field] === true} onChange={(event) => replace(index, { [field]: event.target.checked })} disabled={!editable} /></td>
+                ))}
+                <td><CertificateStudioIconButton label={`Quitar segmento ${index + 1}`} icon="×" disabled={!editable || rows.length <= 1} onClick={() => onChange(isCustom, rows.filter((_, current) => current !== index))} /></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="certificate-studio-element-buttons">
+        <button type="button" disabled={!editable} onClick={() => replace(focusedIndex, { text: `${rows[focusedIndex].text}{program}` })}>Insertar {"{program}"}</button>
+        {!isCustom && <button type="button" disabled={!editable} onClick={onReset}>Restaurar texto base</button>}
+      </div>
+      <div className="certificate-studio-size"><strong>Texto completo</strong><div><CertificateBodySegments segments={getResolvedCertificateBodySegments(rows, "", programLabel)} /></div></div>
+    </section>
+  );
+}
+
+function CertificateStudioLayers({ layers, imageUrl, backgroundVisible, selectedKey, locks, onSelect, onToggle, onLock, onRename, onDuplicate, onDelete, onReorder, disabled }) {
+  const [actions, setActions] = useState("");
+  const items = [...layers].reverse();
+  if (imageUrl) items.push({ key: "background", label: "Imagen base", kind: "background", data: { active: backgroundVisible } });
+
+  return (
+    <section className="certificate-studio-card">
+      <h3>Capas y elementos</h3>
+      <div className="certificate-studio-layer-list">
+        {items.map((layer, index) => {
+          const isBackground = layer.kind === "background";
+          const isCustom = layer.kind === "customText" || layer.kind === "customImage";
+          const isOpen = actions === layer.key;
+          const isLocked = locks[layer.key] === true;
+          return (
+            <div className={`certificate-studio-layer-row ${selectedKey === layer.key ? "is-selected" : ""}`} key={layer.key}>
+              <button type="button" className="certificate-studio-layer-select" onClick={() => onSelect(layer.key)} aria-pressed={selectedKey === layer.key}>
+                <span aria-hidden="true">{layer.kind === "qr" ? "▦" : layer.kind.includes("mage") || isBackground ? "▧" : "T"}</span><span>{layer.label}</span>
+              </button>
+              <CertificateStudioIconButton label={`${layer.data.active === false ? "Mostrar" : "Ocultar"} ${layer.label}`} icon={layer.data.active === false ? "◌" : "◉"} pressed={layer.data.active !== false} disabled={disabled} onClick={() => onToggle(layer)} />
+              <CertificateStudioIconButton label={`${isLocked ? "Desbloquear" : "Bloquear"} ${layer.label}`} icon={isLocked ? "▣" : "□"} pressed={isLocked} disabled={disabled} onClick={() => onLock(layer.key)} />
+              {!isBackground && <CertificateStudioIconButton label={`Acciones de ${layer.label}`} icon="⋮" pressed={isOpen} onClick={() => setActions(isOpen ? "" : layer.key)} />}
+              {isOpen && !isBackground && (
+                <div className="certificate-studio-layer-more">
+                  {isCustom && <label className="certificate-studio-field">Nombre de la capa<input value={layer.label} onChange={(event) => onRename(layer, event.target.value)} disabled={disabled || isLocked} /></label>}
+                  {isCustom && <button type="button" disabled={disabled} onClick={() => onDuplicate(layer)}>Duplicar</button>}
+                  <button type="button" disabled={disabled || index === 0} onClick={() => onReorder(layer.key, 1)}>Subir</button>
+                  <button type="button" disabled={disabled || index === layers.length - 1} onClick={() => onReorder(layer.key, -1)}>Bajar</button>
+                  <button type="button" disabled={disabled || index === 0} onClick={() => onReorder(layer.key, "front")}>Traer al frente</button>
+                  <button type="button" disabled={disabled || index === layers.length - 1} onClick={() => onReorder(layer.key, "back")}>Enviar al fondo</button>
+                  {isCustom && <button type="button" className="certificate-studio-danger" disabled={disabled || isLocked} onClick={() => onDelete(layer)}>Eliminar</button>}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+function useCertificateStudioViewport() {
+  const viewport = useRef(null);
+  const [size, setSize] = useState({ width: 0, height: 0 });
+
+  useEffect(() => {
+    const node = viewport.current;
+    if (!node) return undefined;
+    const observer = new ResizeObserver(([{ contentRect }]) => {
+      setSize({ width: contentRect.width, height: contentRect.height });
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+
+  return [viewport, size];
+}
+
+function CertificateStudioRuler({ vertical = false, total, step }) {
+  const tickCount = Math.floor(total / step);
+  const ticks = Array.from({ length: tickCount + 1 }, (_, index) => index);
+  return (
+    <div className={`certificate-studio-ruler ${vertical ? "is-vertical" : "is-horizontal"}`} aria-hidden="true">
+      {ticks.map((tick) => {
+        const position = `${100 * tick * step / total}%`;
+        return <i key={tick} className={tick % 4 === 0 ? "is-major" : ""} style={vertical ? { top: position } : { left: position }}>{tick % 4 === 0 && <span>{+(tick * step).toFixed(2)}</span>}</i>;
+      })}
+    </div>
+  );
+}
+
+function CertificateStudioCanvas({
+  page, sheet, imageUrl, templateForm, layers, selectedKey, selectLayer, sampleQr, programLabel,
+  onImageSize, onChangeLayer, onDuplicateLayer, onRemoveLayer, onToggleLayer, onReorder,
+  tool, setTool, disabled, onAddText, onAddImage, onShowPredefined, onEditText,
+  onUndo, onRedo, canUndo, canRedo, expanded, onExpand,
+}) {
+  const [viewport, size] = useCertificateStudioViewport();
+  const stage = useRef(null);
+  const pointer = useRef(null);
+  const [gesture, setGesture] = useState(null);
+  const [zoom, setZoom] = useState("fit");
+  const fit = Math.max(0.015, Math.min((size.width - 48) / page.widthPx, (size.height - 46) / page.heightPx, 2));
+  const scale = zoom === "fit" ? fit : Number(zoom);
+  const zoomChoices = [...new Set([0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, zoom === "fit" ? 1 : Number(zoom)])].sort((a, b) => a - b);
+  const step = sheet.unit === "mm" ? 2.5 : 0.25;
+  const unitsPerInch = 25.4 / certificateStudioUnits[sheet.unit || "in"];
+  const stageWidth = page.widthPx * scale;
+  const stageHeight = page.heightPx * scale;
+
+  function zoomBy(amount) {
+    setZoom(String(Math.min(2, Math.max(0.1, Math.round((scale + amount) * 100) / 100))));
+  }
+
+  function begin(event, layer, mode) {
+    if (event.button !== 0) return;
+    event.stopPropagation();
+    selectLayer(layer.key);
+    if (disabled || (mode === "move" && tool !== "move") || templateForm.layerLocks?.[layer.key]) return;
+    event.preventDefault();
+    event.currentTarget.focus();
+    const node = stage.current;
+    const { width, height } = node.getBoundingClientRect();
+    pointer.current = { id: event.pointerId, layer, mode, width, height, x: event.clientX, y: event.clientY, patch: null };
+    node.setPointerCapture(event.pointerId);
+  }
+
+  function move(event) {
+    const active = pointer.current;
+    if (!active || active.id !== event.pointerId) return;
+    const dx = (event.clientX - active.x) * 100 / active.width;
+    const dy = (event.clientY - active.y) * 100 / active.height;
+    if (!active.patch && Math.abs(dx) < 0.1 && Math.abs(dy) < 0.1) return;
+    const { data, kind, key } = active.layer;
+    const clamp = (value, min) => Math.round(Math.max(min, Math.min(100, value)) * 100) / 100;
+    let patch;
+    if (active.mode === "move") {
+      const x = clamp(data.x + dx, 0);
+      const y = clamp(data.y + dy, 0);
+      patch = { x: Math.abs(x - 50) < 0.7 ? 50 : x, y: Math.abs(y - 50) < 0.7 ? 50 : y };
+    } else if (kind === "qr") {
+      patch = { size: clamp(data.size + dx * 2, 1) };
+    } else {
+      patch = { width: clamp(data.width + dx * 2, 1) };
+      if (kind === "customImage") patch.height = clamp(data.height + dy * 2, 1);
+    }
+    pointer.current.patch = patch;
+    setGesture({ key, patch });
+  }
+
+  function finish(event, commit) {
+    const active = pointer.current;
+    if (!active || active.id !== event.pointerId) return;
+    pointer.current = null;
+    setGesture(null);
+    if (commit && active.patch) onChangeLayer(active.layer, active.patch);
+  }
+
+  const bodySegments = getResolvedCertificateBodySegments(templateForm.bodySegments, templateForm.bodyText, programLabel);
+  const examples = {
+    studentName: "Nombre del alumno",
+    bodyText: <CertificateBodySegments segments={bodySegments} />,
+    date: formatCertificatePreviewDate("2026-06-18"),
+    principalSignature: "Firma principal",
+    principalName: <>{CERTIFICATE_PRINCIPAL_NAME}<br /><small>{CERTIFICATE_PRINCIPAL_ROLE}</small></>,
+    teacherSignature: "Firma teacher",
+    teacherName: <>Nombre del docente<br /><small>Teacher</small></>,
+    qr: sampleQr ? <img src={sampleQr} alt="QR de muestra" draggable="false" /> : "QR",
+    folio: <>Verify certificate<br />CERT-MUESTRA-0001</>,
+  };
+
+  return (
+    <>
+      <div className="certificate-studio-toolbar" aria-label="Herramientas de edición">
+        <div className="certificate-studio-tool-group">
+          <CertificateStudioIconButton label="Seleccionar" icon="↖" pressed={tool === "select"} onClick={() => setTool("select")} />
+          <CertificateStudioIconButton label="Mover" icon="✥" pressed={tool === "move"} onClick={() => setTool("move")} />
+          <CertificateStudioIconButton label="Agregar texto" icon="T" onClick={onAddText} disabled={disabled} />
+          <CertificateStudioIconButton label="Agregar imagen" icon="▧" onClick={onAddImage} disabled={disabled} />
+          <CertificateStudioIconButton label="Agregar QR" icon="▦" onClick={() => onShowPredefined("qr")} disabled={disabled} />
+          <CertificateStudioIconButton label="Agregar firma" icon="✎" onClick={() => onShowPredefined(selectedKey === "principalSignature" ? "teacherSignature" : "principalSignature")} disabled={disabled} />
+        </div>
+        <div className="certificate-studio-tool-group">
+          <CertificateStudioIconButton label="Deshacer" icon="↶" onClick={onUndo} disabled={disabled || !canUndo} />
+          <CertificateStudioIconButton label="Rehacer" icon="↷" onClick={onRedo} disabled={disabled || !canRedo} />
+        </div>
+        <div className="certificate-studio-tool-group certificate-studio-zoom">
+          <select aria-label="Zoom del lienzo" value={zoom} onChange={(event) => setZoom(event.target.value)}>
+            <option value="fit">Ajustar ({Math.round(fit * 100)} %)</option>
+            {zoomChoices.map((value) => <option key={value} value={String(value)}>{Math.round(value * 100)} %</option>)}
+          </select>
+          <CertificateStudioIconButton label="Alejar" icon="−" onClick={() => zoomBy(-0.1)} disabled={scale <= 0.1} />
+          <CertificateStudioIconButton label="Acercar" icon="+" onClick={() => zoomBy(0.1)} disabled={scale >= 2} />
+          <CertificateStudioIconButton label={expanded ? "Salir de pantalla ampliada" : "Expandir área de edición"} icon={expanded ? "×" : "⛶"} pressed={expanded} onClick={onExpand} />
+        </div>
+      </div>
+      <div className="certificate-studio-canvas-viewport" ref={viewport}>
+        <div className="certificate-studio-workboard" style={{ minWidth: `max(100%, ${stageWidth + 47}px)`, minHeight: `max(100%, ${stageHeight + 46}px)` }}>
+          <div className="certificate-studio-page-frame" style={{ width: stageWidth, height: stageHeight }}>
+            <span className="certificate-studio-ruler-unit" aria-hidden="true">{sheet.unit}</span>
+            <CertificateStudioRuler total={page.widthIn * unitsPerInch} step={step} />
+            <CertificateStudioRuler vertical total={page.heightIn * unitsPerInch} step={step} />
+            <div
+              className={`certificate-studio-sheet ${selectedKey === "background" ? "is-background-selected" : ""} ${tool === "select" ? "is-selecting" : ""}`}
+              ref={stage} style={{ width: page.widthPx, height: page.heightPx, transform: `scale(${scale})` }}
+              onPointerDown={(event) => { if (event.target === event.currentTarget) selectLayer(imageUrl ? "background" : ""); }}
+              onPointerMove={move}
+              onPointerUp={(event) => finish(event, true)}
+              onPointerCancel={(event) => finish(event, false)}
+              onLostPointerCapture={(event) => finish(event, false)}
+            >
+              {imageUrl && <img className="certificate-studio-sheet-image" alt="" src={imageUrl} draggable="false" style={{ objectFit: !templateForm.sheet ? "cover" : sheet.backgroundFit, visibility: templateForm.backgroundVisible === false ? "hidden" : undefined }} onLoad={(event) => { const image = event.currentTarget; onImageSize({ url: imageUrl, value: image.naturalWidth / image.naturalHeight }); }} />}
+              {!imageUrl && <span className="certificate-studio-sheet-placeholder">Sube una imagen base</span>}
+              {gesture?.patch.x === 50 && <span className="certificate-studio-guide is-vertical" />}
+              {gesture?.patch.y === 50 && <span className="certificate-studio-guide is-horizontal" />}
+              {layers.map((layer, index) => {
+                if (layer.data.active === false) return null;
+                const data = gesture?.key === layer.key ? { ...layer.data, ...gesture.patch } : layer.data;
+                const isLocked = templateForm.layerLocks?.[layer.key] === true;
+                const isSelected = layer.key === selectedKey;
+                const canDuplicate = layer.kind === "customImage" || layer.kind === "customText";
+                const rawStyle = layer.kind === "qr" ? { ...getTemplateElementStyle(data, { size: true }), aspectRatio: 1 } :
+                  layer.kind === "image" ? getTemplateSignatureBoxStyle(data) :
+                    layer.kind === "customImage" ? getTemplateCustomImageStyle(data) :
+                      layer.kind === "customText" ? getTemplateCustomTextStyle(data) : getTemplateTextStyle(data);
+                const style = {
+                  ...rawStyle, zIndex: isSelected ? layers.length + 4 : index + 2,
+                  fontFamily: data.fontFamily || rawStyle.fontFamily,
+                  color: data.color || rawStyle.color,
+                  textAlign: data.textAlign || rawStyle.textAlign,
+                  fontWeight: typeof data.bold === "boolean" ? data.bold ? 700 : 400 : rawStyle.fontWeight,
+                  fontStyle: data.italic ? "italic" : rawStyle.fontStyle,
+                  textDecoration: data.underline ? "underline" : rawStyle.textDecoration,
+                };
+                const contents = layer.kind === "customImage" ? <img src={data.imageDataUrl || data.imageUrl} alt="" draggable="false" /> :
+                  layer.kind === "customText" ? <CertificateBodySegments segments={getResolvedCustomTextSegments(data, programLabel)} /> : examples[layer.key];
+                return (
+                  <div key={layer.key} className={`certificate-studio-object is-${layer.kind} is-${layer.key.replace(/[^a-zA-Z]/g, "")} ${isSelected ? "is-selected" : ""} ${isLocked ? "is-locked" : ""}`} style={style}>
+                    <button type="button" className="certificate-studio-object-select" aria-label={layer.label} aria-pressed={isSelected} onClick={() => selectLayer(layer.key)} onPointerDown={(event) => begin(event, layer, "move")} onDoubleClick={layer.key === "bodyText" || layer.kind === "customText" ? () => onEditText(layer.key) : undefined}>{contents}</button>
+                    {isSelected && !disabled && (
+                      <>
+                        <div className={`certificate-studio-object-actions ${data.y < 13 ? "is-below" : ""}`} style={{ "--certificate-studio-controls-scale": 1 / scale }}>
+                          {canDuplicate && <CertificateStudioIconButton label="Duplicar elemento" icon="▣" onClick={() => onDuplicateLayer(layer)} />}
+                          <CertificateStudioIconButton label="Subir capa" icon="↑" onClick={() => onReorder(layer.key, 1)} />
+                          <CertificateStudioIconButton label="Bajar capa" icon="↓" onClick={() => onReorder(layer.key, -1)} />
+                          <CertificateStudioIconButton label="Ocultar elemento" icon="◉" onClick={() => onToggleLayer(layer)} />
+                          {canDuplicate && <CertificateStudioIconButton label="Eliminar elemento" icon="×" onClick={() => onRemoveLayer(layer)} disabled={isLocked} />}
+                        </div>
+                        {!isLocked && <button type="button" aria-label="Redimensionar elemento" className="certificate-studio-resize" style={{ "--certificate-studio-controls-scale": 1 / scale }} onPointerDown={(event) => begin(event, layer, "resize")} />}
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </div>
+    </>
+  );
+}
+
+function CertificateStudioPreview({ page, ...stageProps }) {
+  const [viewport, size] = useCertificateStudioViewport();
+  const scale = Math.max(0.01, Math.min((size.width - 24) / page.widthPx, (size.height - 24) / page.heightPx, 1));
+
+  return (
+    <div className="certificate-studio-preview-viewport" ref={viewport}>
+      <div className="certificate-studio-preview-frame" style={{ width: page.widthPx * scale, height: page.heightPx * scale }}>
+        <div style={{ width: page.widthPx, height: page.heightPx, transform: `scale(${scale})` }}>
+          <CertificateStaticStage {...stageProps} />
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -23982,200 +24699,6 @@ async function appendCredentialSideToPdf(pdf, element, addPage = false, pdfSize 
   }
 
   pdf.addImage(imageData, "JPEG", 0, 0, pdfSize.width, pdfSize.height);
-}
-
-function CertificateTemplateEditorPreview({
-  templateImageUrl,
-  positions,
-  customTexts,
-  customImages,
-  selectedElement,
-  bodySegments,
-  programLabel,
-  onSelectElement,
-  onLayerMove,
-  disabled,
-}) {
-  const stageRef = useRef(null);
-  const sampleQr = "data:image/svg+xml;utf8," + encodeURIComponent(`
-    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80">
-      <rect width="80" height="80" fill="white"/>
-      <rect x="8" y="8" width="18" height="18" fill="#111827"/>
-      <rect x="54" y="8" width="18" height="18" fill="#111827"/>
-      <rect x="8" y="54" width="18" height="18" fill="#111827"/>
-      <rect x="34" y="16" width="8" height="8" fill="#111827"/>
-      <rect x="46" y="34" width="8" height="8" fill="#111827"/>
-      <rect x="30" y="50" width="10" height="10" fill="#111827"/>
-      <rect x="54" y="54" width="8" height="8" fill="#111827"/>
-    </svg>
-  `);
-
-  function handleLayerPointerDown(event, elementKey) {
-    if (disabled || !stageRef.current) return;
-
-    event.preventDefault();
-    event.stopPropagation();
-    onSelectElement(elementKey);
-
-    const stage = stageRef.current;
-    const pointerId = event.pointerId;
-    stage.setPointerCapture?.(pointerId);
-
-    function moveLayer(moveEvent) {
-      const rect = stage.getBoundingClientRect();
-      const nextX = Math.min(100, Math.max(0, ((moveEvent.clientX - rect.left) / rect.width) * 100));
-      const nextY = Math.min(100, Math.max(0, ((moveEvent.clientY - rect.top) / rect.height) * 100));
-
-      onLayerMove(elementKey, {
-        x: Number(nextX.toFixed(2)),
-        y: Number(nextY.toFixed(2)),
-      });
-    }
-
-    function stopDrag() {
-      stage.releasePointerCapture?.(pointerId);
-      window.removeEventListener("pointermove", moveLayer);
-      window.removeEventListener("pointerup", stopDrag);
-      window.removeEventListener("pointercancel", stopDrag);
-    }
-
-    moveLayer(event);
-    window.addEventListener("pointermove", moveLayer);
-    window.addEventListener("pointerup", stopDrag);
-    window.addEventListener("pointercancel", stopDrag);
-  }
-
-  return (
-    <div className="certificate-template-editor-stage" ref={stageRef}>
-      <img src={templateImageUrl} alt="Vista previa de plantilla" draggable="false" />
-
-      <EditorTemplateLayer
-        elementKey="studentName"
-        selectedElement={selectedElement}
-        position={positions.studentName}
-        className="editor-layer-text strong"
-        onSelectElement={onSelectElement}
-        onPointerDown={handleLayerPointerDown}
-      >
-        Nombre del alumno
-      </EditorTemplateLayer>
-
-      <EditorTemplateLayer
-        elementKey="bodyText"
-        selectedElement={selectedElement}
-        position={positions.bodyText}
-        className="editor-layer-text body"
-        onSelectElement={onSelectElement}
-        onPointerDown={handleLayerPointerDown}
-      >
-        <CertificateBodySegments segments={bodySegments} />
-      </EditorTemplateLayer>
-
-      <EditorTemplateLayer
-        elementKey="date"
-        selectedElement={selectedElement}
-        position={positions.date}
-        className="editor-layer-text"
-        onSelectElement={onSelectElement}
-        onPointerDown={handleLayerPointerDown}
-      >
-        June 18, 2026
-      </EditorTemplateLayer>
-
-      <EditorTemplateLayer
-        elementKey="principalSignature"
-        selectedElement={selectedElement}
-        position={positions.principalSignature}
-        className="editor-layer-signature"
-        onSelectElement={onSelectElement}
-        onPointerDown={handleLayerPointerDown}
-        isImage
-      >
-        Firma principal
-      </EditorTemplateLayer>
-
-      <EditorTemplateLayer
-        elementKey="principalName"
-        selectedElement={selectedElement}
-        position={positions.principalName}
-        className="editor-layer-text small"
-        onSelectElement={onSelectElement}
-        onPointerDown={handleLayerPointerDown}
-      >
-        Keyla Ruelas<br />
-        <small>Principal</small>
-      </EditorTemplateLayer>
-
-      <EditorTemplateLayer
-        elementKey="teacherSignature"
-        selectedElement={selectedElement}
-        position={positions.teacherSignature}
-        className="editor-layer-signature"
-        onSelectElement={onSelectElement}
-        onPointerDown={handleLayerPointerDown}
-        isImage
-      >
-        Firma teacher
-      </EditorTemplateLayer>
-
-      <EditorTemplateLayer
-        elementKey="teacherName"
-        selectedElement={selectedElement}
-        position={positions.teacherName}
-        className="editor-layer-text small"
-        onSelectElement={onSelectElement}
-        onPointerDown={handleLayerPointerDown}
-      >
-        Manuel Martínez<br />
-        <small>Teacher</small>
-      </EditorTemplateLayer>
-
-      <EditorTemplateLayer
-        elementKey="qr"
-        selectedElement={selectedElement}
-        position={positions.qr}
-        className="editor-layer-qr"
-        onSelectElement={onSelectElement}
-        onPointerDown={handleLayerPointerDown}
-        isQr
-      >
-        <img src={sampleQr} alt="QR de muestra" draggable="false" />
-      </EditorTemplateLayer>
-
-      <EditorTemplateLayer
-        elementKey="folio"
-        selectedElement={selectedElement}
-        position={positions.folio}
-        className="editor-layer-text folio"
-        onSelectElement={onSelectElement}
-        onPointerDown={handleLayerPointerDown}
-      >
-        Verify certificate<br />
-        CERT-2026-A1-0001
-      </EditorTemplateLayer>
-
-      {normalizeTemplateCustomImages(customImages).map((image) => (
-        <EditorCustomImageLayer
-          key={image.id}
-          customImage={image}
-          selectedElement={selectedElement}
-          onSelectElement={onSelectElement}
-          onPointerDown={handleLayerPointerDown}
-        />
-      ))}
-
-      {normalizeTemplateCustomTexts(customTexts).map((customText) => (
-        <EditorCustomTextLayer
-          key={customText.id}
-          customText={customText}
-          programLabel={programLabel}
-          selectedElement={selectedElement}
-          onSelectElement={onSelectElement}
-          onPointerDown={handleLayerPointerDown}
-        />
-      ))}
-    </div>
-  );
 }
 
 function EditorTemplateLayer({

@@ -6213,8 +6213,8 @@
   }
 
   .certificate-preview-shell {
-    width: 8.5in;
-    height: 11in;
+    width: auto;
+    height: auto;
     margin: 0;
     padding: 0;
     overflow: hidden;
@@ -6227,12 +6227,12 @@
   }
 
   .certificate-preview-stage {
-    width: 8.5in !important;
-    min-width: 8.5in !important;
-    max-width: 8.5in !important;
-    height: 11in !important;
-    min-height: 11in !important;
-    max-height: 11in !important;
+    width: var(--certificate-page-width) !important;
+    min-width: var(--certificate-page-width) !important;
+    max-width: var(--certificate-page-width) !important;
+    height: var(--certificate-page-height) !important;
+    min-height: var(--certificate-page-height) !important;
+    max-height: var(--certificate-page-height) !important;
     margin: 0 !important;
     padding: 0 !important;
     border: 0 !important;
