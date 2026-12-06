@@ -764,7 +764,8 @@ service firebase.storage {
       printshop/certificate-templates/{userUid}/{fileName}
     */
     match /printshop/certificate-templates/{userUid}/{fileName} {
-      allow read: if hasProfile();
+      // Las imágenes base pueden pertenecer a plantillas internas: solo personal de Imprenta.
+      allow read: if canAccessPrintshop();
 
       allow create, update: if signedIn()
         && isAdmin()
@@ -796,7 +797,7 @@ service firebase.storage {
       printshop/template-assets/{userUid}/{fileName}
     */
     match /printshop/template-assets/{userUid}/{fileName} {
-      allow read: if hasProfile();
+      allow read: if canAccessPrintshop();
 
       allow create, update: if signedIn()
         && isAdmin()
@@ -861,6 +862,28 @@ service firebase.storage {
 
       allow delete: if canManagePrintshopInventory()
         && fileName == "product-image.webp";
+    }
+
+    /*
+      Imágenes privadas de solicitudes internas de certificados (firmas personalizadas y copias
+      inmutables de plantilla/firmas). Solo las escribe Functions (Admin SDK); no hay URL pública.
+      printshop/internal-certificates/drafts/{ownerUid}/...: solo su autor administrador
+      printshop/internal-certificates/requests/{requestId}/...: quien puede acceder a la solicitud
+    */
+    match /printshop/internal-certificates/drafts/{ownerUid}/{allPaths=**} {
+      allow read: if signedIn() && isAdmin() && request.auth.uid == ownerUid;
+      allow write: if false;
+    }
+
+    match /printshop/internal-certificates/requests/{requestId}/pdf/{year}/{fileName} {
+      allow create: if signedIn()
+        && canAccessPrintRequest(requestId)
+        && validGeneratedCertificatePdf();
+    }
+
+    match /printshop/internal-certificates/requests/{requestId}/{allPaths=**} {
+      allow read: if signedIn() && canAccessPrintRequest(requestId);
+      allow write: if false;
     }
 
     /*

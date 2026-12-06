@@ -38,6 +38,7 @@ const {
   normalizeCertificateSignerType,
 } = require("./certificatePeople");
 const { createCertificatePersonHandlers, serializeCallableResult } = require("./certificatePersonOperations");
+const { createInternalCertificateHandlers } = require("./internalCertificates");
 const {
   backfillAutomaticProductionBatches,
   canActiveProfileAccessPrintshop,
@@ -124,6 +125,22 @@ const certificatePersonHandlers = createCertificatePersonHandlers({
   bucket: storageBucket,
   logger,
 });
+
+const internalCertificateHandlers = createInternalCertificateHandlers({
+  db,
+  FieldValue,
+  Timestamp,
+  bucket: storageBucket,
+  assertAdmin: (request) => assertAdmin(request),
+  getPrintshopAssignmentIds: () => getPrintshopAssignmentIds(),
+  createAssignedPrintRequest,
+  logger,
+});
+const internalCertificateCallable = { region: "us-central1", cors: true, timeoutSeconds: 120, memory: "512MiB" };
+exports.saveInternalCertificateDraft = onCall(internalCertificateCallable, (request) => internalCertificateHandlers.saveDraft(request));
+exports.deleteInternalCertificateDraft = onCall(internalCertificateCallable, (request) => internalCertificateHandlers.deleteDraft(request));
+exports.submitInternalCertificateRequest = onCall(internalCertificateCallable, (request) => internalCertificateHandlers.submit(request));
+exports.generateInternalCertificateFolios = onCall(internalCertificateCallable, (request) => internalCertificateHandlers.generateFolios(request));
 
 exports.notifyProjectOperationalChanges = onDocumentWrittenWithAuthContext(
   { document: "projects/{projectId}", region: "us-central1", retry: false },

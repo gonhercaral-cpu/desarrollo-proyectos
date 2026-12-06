@@ -401,7 +401,8 @@ test("el PDF consolidado, los metadatos y el historial usan la hoja de la planti
     source.indexOf("async function openCertificatesPrintPdf") + 4500
   );
 
-  assert.match(bulk, /const bulkPage = getCertificateRenderPage\(selectedCertificateTemplate, request\)/);
+  assert.match(bulk, /resolveStudentRequest\(certificateStudentsWithFolios\[0\]\)/);
+  assert.match(bulk, /getCertificateRenderPage\(internal \? null : selectedCertificateTemplate, firstDocumentRequest\)/);
   assert.match(bulk, /format: \[bulkPage\.widthPt, bulkPage\.heightPt\]/);
   assert.equal(
     (source.match(/\.\.\.getCertificatePdfPageFields\(getCertificateRenderPage\(certificateTemplate, request\)\)/g) || []).length,

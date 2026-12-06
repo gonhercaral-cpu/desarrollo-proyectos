@@ -47,7 +47,9 @@ async function findPublicCertificate(db, rawCode) {
     }
   }
 
-  const candidates = [...matches.values()].sort((first, second) => getPriority(second) - getPriority(first));
+  const candidates = [...matches.values()]
+    .filter((record) => record.generationStatus !== "pending")
+    .sort((first, second) => getPriority(second) - getPriority(first));
   const parentIds = [...new Set(candidates.map((record) => record.requestId))]
     .filter((id) => typeof id === "string" && id && !id.includes("/"));
   const parents = parentIds.length
@@ -56,7 +58,7 @@ async function findPublicCertificate(db, rawCode) {
   const internalIds = new Set(parents.filter((document) => isInternalRequest(document.data())).map((document) => document.id));
 
   for (const record of candidates) {
-    const internal = isInternalRequest(record) || internalIds.has(record.requestId);
+    const internal = record.internalCertificate === true || isInternalRequest(record) || internalIds.has(record.requestId);
     if (internal && code !== record.validationCode) continue;
 
     return {

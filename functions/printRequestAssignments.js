@@ -469,7 +469,20 @@ async function createPrintRequestWithAssignment(db, payload, options = {}) {
   if (options.requestId) {
     requestRef = db.collection("printRequests").doc(options.requestId);
     try {
-      await requestRef.create(requestData);
+      if (options.writeRelatedDocuments) {
+        await db.runTransaction(async (transaction) => {
+          const existing = await transaction.get(requestRef);
+          if (existing.exists) {
+            const error = new Error("La solicitud ya existe.");
+            error.code = "already-exists";
+            throw error;
+          }
+          transaction.create(requestRef, requestData);
+          options.writeRelatedDocuments(transaction);
+        });
+      } else {
+        await requestRef.create(requestData);
+      }
     } catch (error) {
       const alreadyExists = error?.code === 6 ||
         error?.code === "already-exists" ||

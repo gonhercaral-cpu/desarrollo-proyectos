@@ -85,3 +85,13 @@ test("el buscador mantiene el folio histórico y prioriza la revocación", async
   });
   assert.equal((await findPublicCertificate(db, "HIST-42")).deleted, true);
 });
+
+test("la reserva de folio no valida un documento que aún no tiene PDF", async () => {
+  const code = "QR-RESERVADO";
+  const db = memoryDb({
+    publicCertificateValidations: {
+      [code]: { validationCode: code, folio: "CERT-PENDIENTE", generationStatus: "pending" },
+    },
+  });
+  assert.equal(await findPublicCertificate(db, code), null);
+});
