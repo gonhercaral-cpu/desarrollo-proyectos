@@ -2277,6 +2277,19 @@ function normalizeRequestStudents(students) {
         ? student.deliveryType
         : "Impreso",
       status: studentStatuses.includes(student?.status) ? student.status : "Pendiente",
+      ...(student?.groupId ? {
+        groupId: String(student.groupId),
+        recipientId: String(student.recipientId || ""),
+        templateId: String(student.templateId || ""),
+        certificateType: String(student.certificateType || ""),
+        issueDate: String(student.issueDate || ""),
+        fields: {
+          program: String(student.fields?.program || ""),
+          level: String(student.fields?.level || ""),
+          title: String(student.fields?.title || ""),
+        },
+        internalRecipient: true,
+      } : {}),
       certificateId,
       certificateRecordId: certificateId,
       certificateFolio: String(student?.certificateFolio || student?.folio || ""),
@@ -9940,7 +9953,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
           requestId: currentRequest.id,
           studentIds: [studentId],
         });
-        setRequestMessage(`${result.assigned || 0} folios asignados · ${result.pendingCount || 0} pendientes.`);
+        setRequestMessage(`${result.assigned?.length || 0} folios asignados · ${result.pendingCount || 0} pendientes.`);
       } catch (error) {
         setRequestMessage(error.message || "No se pudieron generar los folios.");
       } finally {
@@ -10001,7 +10014,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
           requestId: currentRequest.id,
           studentIds: null,
         });
-        setRequestMessage(`${result.assigned || 0} folios asignados · ${result.pendingCount || 0} pendientes.`);
+        setRequestMessage(`${result.assigned?.length || 0} folios asignados · ${result.pendingCount || 0} pendientes.`);
       } catch (error) {
         setRequestMessage(error.message || "No se pudieron generar los folios.");
       } finally {
@@ -19653,6 +19666,7 @@ function RequestDetailCard({
   const [loadedGroupResult, setLoadedGroupResult] = useState(null);
   const internalGroups = loadedGroupResult?.requestId === request?.id ? loadedGroupResult.groups : null;
   const groupError = loadedGroupResult?.requestId === request?.id ? loadedGroupResult.error : "";
+  const canRenderDocuments = !internal || Boolean(internalGroups?.length);
   useEffect(() => {
     if (!internal || !request?.id) return undefined;
     let cancelled = false;
@@ -20056,20 +20070,28 @@ function RequestDetailCard({
       setBulkCertificateWorking(true);
       setBulkCertificateMessage(`Preparando ${certificateStudentsMissingPdf.length} PDFs faltantes...`);
 
+      const failed = [];
       for (let index = 0; index < certificateStudentsMissingPdf.length; index += 1) {
         const student = certificateStudentsMissingPdf[index];
         setBulkCertificateMessage(
           `Guardando PDF ${index + 1} de ${certificateStudentsMissingPdf.length}: ${student.name}`
         );
-        await buildAndStoreStudentCertificatePdf(student);
+        try {
+          await buildAndStoreStudentCertificatePdf(student);
+        } catch (error) {
+          if (!internal) throw error;
+          failed.push(student.name);
+          console.error("No se pudo generar el PDF del destinatario:", error);
+        }
       }
 
-      if (typeof onLogPrintshopAction === "function") {
+      const savedCount = certificateStudentsMissingPdf.length - failed.length;
+      if (savedCount > 0 && typeof onLogPrintshopAction === "function") {
         await onLogPrintshopAction({
           type: "CERTIFICATE_BULK_PDFS_SAVED",
           module: "certificates",
           title: "PDFs faltantes guardados",
-          description: `Se guardaron ${certificateStudentsMissingPdf.length} PDFs faltantes de la solicitud ${request.folio || ""}.`,
+          description: `Se guardaron ${savedCount} PDFs faltantes de la solicitud ${request.folio || ""}.`,
           referenceType: "request",
           referenceId: request.id,
           requestId: request.id,
@@ -20080,7 +20102,10 @@ function RequestDetailCard({
           level: request.level || "",
         });
       }
-      setBulkCertificateMessage("PDFs faltantes guardados correctamente.");
+      setBulkCertificateMessage(failed.length > 0
+        ? `${savedCount} PDF(s) guardado(s). Pendientes de reintentar: ${failed.join(", ")}.`
+        : "PDFs faltantes guardados correctamente."
+      );
     } catch (error) {
       console.error("No se pudieron guardar los PDFs faltantes:", error);
       setBulkCertificateMessage(error?.message || "No se pudieron guardar los PDFs faltantes.");
@@ -20428,23 +20453,25 @@ function RequestDetailCard({
               className={detailActiveTab === "students" ? "active" : ""}
               onClick={() => setDetailActiveTab("students")}
             >
-              Alumnos y certificados
+              {internal ? "Destinatarios y documentos" : "Alumnos y certificados"}
             </button>
-            <button
+            {!internal && <button
               type="button"
               className={detailActiveTab === "production" ? "active" : ""}
               onClick={() => setDetailActiveTab("production")}
             >
               Datos de producción
-            </button>
+            </button>}
           </nav>
         )}
 
         {(!isCertificateLike || detailActiveTab === "summary") && (
           <>
             <div className="request-detail-grid">
-              <DetailItem label="Maestro" value={getRequestTeacherName(request)} />
-              <DetailItem label="Horario del grupo" value={getRequestClassSchedule(request)} />
+              {!internal && <>
+                <DetailItem label="Maestro" value={getRequestTeacherName(request)} />
+                <DetailItem label="Horario del grupo" value={getRequestClassSchedule(request)} />
+              </>}
               <DetailItem label="Solicitante" value={request.requesterName || "Sin solicitante"} helper={`${request.requesterArea || "Sin área"} - ${request.campus || "Sin plantel"}`} />
               <DetailItem label="Responsable" value={request.responsibleName || requestForm.responsibleName || "Sin asignar"} helper={request.responsibleEmail || requestForm.responsibleEmail || ""} />
               <DetailItem label="Prioridad" value={request.priority || automaticPriority || "Normal"} badgeTone={getPriorityTone(request.priority || automaticPriority)} />
@@ -20453,7 +20480,34 @@ function RequestDetailCard({
               <DetailItem label="Cantidad entregada" value={deliveredQuantity} helper="Actualizable por el responsable" />
             </div>
 
-            {isCertificateLike && !selectedCertificateTemplate && (
+            {internal && (
+              <section className="request-detail-note" aria-label="Grupos de la solicitud">
+                <h3>Grupos de la solicitud</h3>
+                {!internalGroups && <p role={groupError ? "alert" : "status"}>{groupError || "Cargando grupos…"}</p>}
+                {(internalGroups || []).map((group) => {
+                  const groupStudents = students.filter((student) => student.groupId === group.groupId);
+                  const signers = Object.values(group.signatures || {})
+                    .filter((signature) => signature.mode !== "none")
+                    .map((signature) => signature.name || "Firma predeterminada");
+                  const page = getCertificatePage(group.template?.sheet);
+                  return (
+                    <details key={group.groupId}>
+                      <summary>
+                        {group.template?.name || "Plantilla"} · {groupStudents.length} documento(s) · {page.widthIn} × {page.heightIn} pulg.
+                      </summary>
+                      <p>{formatCertificatePreviewDate(group.issueDate)} · {signers.join(", ") || "Sin firma"}</p>
+                      <ul>{groupStudents.map((student) => (
+                        <li key={student.id}>
+                          {student.name} · {formatCertificatePreviewDate(student.issueDate || group.issueDate)}
+                        </li>
+                      ))}</ul>
+                    </details>
+                  );
+                })}
+              </section>
+            )}
+
+            {!internal && isCertificateLike && !selectedCertificateTemplate && (
               <div className="request-detail-note important certificate-template-match-note">
                 <strong>Falta seleccionar plantilla</strong>
                 <p>La solicitud trae nivel y grupo, pero no se encontró una plantilla activa compatible. Selecciona una plantilla en los datos de producción antes de generar PDFs.</p>
@@ -20775,6 +20829,7 @@ function RequestDetailCard({
                     className="visual-outline-button"
                     disabled={
                       bulkCertificateWorking ||
+                      !canRenderDocuments ||
                       !canGenerateFolios ||
                       certificateStudentsWithFolios.length === 0 ||
                       certificateStudentsMissingPdf.length === 0
@@ -20786,7 +20841,7 @@ function RequestDetailCard({
                   <button
                     type="button"
                     className="visual-outline-button"
-                    disabled={bulkCertificateWorking || !canGenerateFolios || certificateStudentsWithFolios.length === 0}
+                    disabled={bulkCertificateWorking || !canRenderDocuments || !canGenerateFolios || certificateStudentsWithFolios.length === 0}
                     onClick={openCertificatesPrintPdf}
                   >
                     {bulkCertificateWorking ? "Procesando..." : "Abrir PDF para impresión"}
@@ -20804,7 +20859,7 @@ function RequestDetailCard({
                   <button
                     type="button"
                     className="visual-primary-button"
-                    disabled={bulkCertificateWorking || !canGenerateFolios || certificateStudentsWithFolios.length === 0}
+                    disabled={bulkCertificateWorking || !canRenderDocuments || !canGenerateFolios || certificateStudentsWithFolios.length === 0}
                     onClick={downloadCertificatesZip}
                   >
                     {bulkCertificateWorking ? "Procesando..." : "Descargar ZIP"}
