@@ -1,17 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import { collection, doc, getDoc, getDocs, query, where } from "firebase/firestore";
-import { db } from "../services/firebase";
+import { httpsCallable } from "firebase/functions";
+import { functions } from "../services/firebase";
 import { normalizeCertificateStatus } from "../utils/certificateHistory";
 
-function sanitizeValidationCodeId(value) {
-  return String(value || "certificado")
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^a-zA-Z0-9-_]+/g, "-")
-    .replace(/-+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 140) || "certificado";
-}
+const lookupPublicCertificate = httpsCallable(functions, "lookupPublicCertificate");
 
 function formatValidationDate(value) {
   if (!value) return "Sin fecha registrada";
@@ -125,14 +117,6 @@ function normalizeValidationCodeInput(value = "") {
   }
 }
 
-function uniqueValues(values = []) {
-  return [...new Set(values.map((value) => String(value || "").trim()).filter(Boolean))];
-}
-
-function getValidationDocumentIds(validationCode) {
-  return uniqueValues([validationCode, sanitizeValidationCodeId(validationCode)]);
-}
-
 function isVoidedCertificate(certificate) {
   const status = String(certificate?.status || "").trim().toLowerCase();
 
@@ -141,54 +125,9 @@ function isVoidedCertificate(certificate) {
     ["eliminado", "anulado", "revocado"].includes(status);
 }
 
-async function getValidationsByField(field, value) {
-  const validationQuery = query(
-    collection(db, "publicCertificateValidations"),
-    where(field, "==", value)
-  );
-  const snapshot = await getDocs(validationQuery);
-  return snapshot.docs.map((validationDoc) => ({ id: validationDoc.id, ...validationDoc.data() }));
-}
-
-function getValidationPriority(certificate) {
-  if (isVoidedCertificate(certificate)) return 4;
-  const status = normalizeCertificateStatus(certificate?.status);
-  if (status === "Cancelado") return 3;
-  if (status === "Entregado") return 2;
-  return 1;
-}
-
 async function findPublicCertificateValidation(validationCode) {
-  const documentIds = getValidationDocumentIds(validationCode);
-  const matches = new Map();
-
-  for (const validationId of documentIds) {
-    try {
-      const validationRef = doc(db, "publicCertificateValidations", validationId);
-      const validationSnap = await getDoc(validationRef);
-
-      if (validationSnap.exists()) {
-        matches.set(validationSnap.id, {
-          id: validationSnap.id,
-          ...validationSnap.data(),
-        });
-      }
-    } catch (lookupError) {
-      // Un ID candidato inválido no debe abortar el resto de la búsqueda.
-      console.warn("No se pudo consultar el certificado por ID directo.", { validationId, lookupError });
-    }
-  }
-
-  for (const field of ["validationCode", "folio"]) {
-    try {
-      const fieldMatches = await getValidationsByField(field, validationCode);
-      fieldMatches.forEach((match) => matches.set(match.id, match));
-    } catch (queryError) {
-      console.warn("No se pudo consultar el certificado por campo.", { field, queryError });
-    }
-  }
-
-  return [...matches.values()].sort((a, b) => getValidationPriority(b) - getValidationPriority(a))[0] || null;
+  const result = await lookupPublicCertificate({ code: validationCode });
+  return result.data?.certificate || null;
 }
 
 function ValidationIcon({ name = "check" }) {

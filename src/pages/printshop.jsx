@@ -26,9 +26,21 @@ import {
 } from "firebase/firestore";
 import { deleteObject, getBytes, getDownloadURL, ref as storageRef, uploadBytes } from "firebase/storage";
 import { db, storage } from "../services/firebase";
+import {
+  generateInternalCertificateFolios,
+  hydrateInternalGroupAssets,
+  listInternalCertificateDrafts,
+  loadDraftSignatureDataUrl,
+  loadInternalCertificateGroups,
+  saveInternalCertificateDraft,
+  submitInternalCertificateRequest,
+} from "../services/internalCertificateService";
+import { groupInternalStudentsForPrint, isInternalCertificateRequest, resolveInternalCertificateContext } from "../utils/internalCertificateContext";
 import { markEntityNotificationsRead } from "../services/notificationsService";
 import { useAuth } from "../context/AuthContext";
 import { IssuedDocumentAction, RequestProductionStatus } from "../components/print-production/IssuedDocumentActions";
+import InternalCertificateRequest from "../components/printshop/InternalCertificateRequest";
+import { InternalRequestModeDialog } from "../components/printshop/InternalRequestModeDialog";
 import { confirmLegacyCertificatePrint, useIssuedPrintOptions } from "../services/printDocuments";
 import { buildCertificateStatistics, CERTIFICATE_QUICK_RANGES } from "../services/certificateStats";
 import {
@@ -1388,7 +1400,7 @@ function getCertificateBodyTextFromSegments(segments, fallbackText = DEFAULT_CER
 }
 
 function getResolvedCertificateBodySegments(segments, fallbackText, programLabel) {
-  const program = programLabel || "English course";
+  const program = programLabel ?? "English course";
 
   return normalizeCertificateBodySegments(segments, fallbackText).map((segment) => ({
     ...segment,
@@ -1617,7 +1629,7 @@ function getTemplateCustomImageStyle(customImage) {
 
 function getCertificateBodyText(templateBodyText, programLabel) {
   const templateText = String(templateBodyText || DEFAULT_CERTIFICATE_BODY_TEXT);
-  return templateText.replaceAll("{program}", programLabel || "English course");
+  return templateText.replaceAll("{program}", programLabel ?? "English course");
 }
 
 function splitBodyTextForRendering(text) {
@@ -1735,6 +1747,9 @@ function normalizeCertificateTemplate(template) {
       ? template.certificateType
       : "Certificado",
     deleted: template?.deleted === true,
+    // Ausente = legado elegible; solo `false` explícito excluye (portal público / solicitudes internas).
+    publicAvailable: template?.publicAvailable !== false,
+    internalAvailable: template?.internalAvailable !== false,
     bodyText: String(template?.bodyText || DEFAULT_CERTIFICATE_BODY_TEXT),
     bodySegments: normalizeCertificateBodySegments(template?.bodySegments, template?.bodyText),
     customTexts: normalizeTemplateCustomTexts(template?.customTexts),
@@ -2262,6 +2277,19 @@ function normalizeRequestStudents(students) {
         ? student.deliveryType
         : "Impreso",
       status: studentStatuses.includes(student?.status) ? student.status : "Pendiente",
+      ...(student?.groupId ? {
+        groupId: String(student.groupId),
+        recipientId: String(student.recipientId || ""),
+        templateId: String(student.templateId || ""),
+        certificateType: String(student.certificateType || ""),
+        issueDate: String(student.issueDate || ""),
+        fields: {
+          program: String(student.fields?.program || ""),
+          level: String(student.fields?.level || ""),
+          title: String(student.fields?.title || ""),
+        },
+        internalRecipient: true,
+      } : {}),
       certificateId,
       certificateRecordId: certificateId,
       certificateFolio: String(student?.certificateFolio || student?.folio || ""),
@@ -2469,6 +2497,7 @@ function getCertificateTrackLabel(request) {
 }
 
 function getCertificateProgramLabel(request) {
+  if (isInternalCertificateRequest(request)) return request.internalFields?.program || request.certificateTemplateProgramName || "";
   const level = request?.level && request.level !== "No aplica" ? request.level : "";
   return level ? `basic English ${level}` : "English course";
 }
@@ -4313,7 +4342,7 @@ function getPrintRequestMemberRole(request, actor = {}, isAdminUser = false) {
 const ProductionWorkspace = lazy(() => import("../print-production/ProductionWorkspace"));
 
 export default function PrintShop({ operationalNotifications = [] }) {
-  const { user, profile, isAdmin } = useAuth();
+  const { firebaseUser: user, profile, isAdmin } = useAuth();
   const canManagePrintshopOperations = canProfileAccessPrintshop(profile, isAdmin)
     && profile?.active !== false;
   const canCreatePrintProduct = canProfileCreatePrintProduct(profile, isAdmin);
@@ -4457,6 +4486,16 @@ export default function PrintShop({ operationalNotifications = [] }) {
   const [addingStudentsAfterClosure, setAddingStudentsAfterClosure] = useState(false);
 
   const [certificateSigners, setCertificateSigners] = useState([]);
+  const [internalDrafts, setInternalDrafts] = useState([]);
+
+  useEffect(() => {
+    if (!isAdmin || !user?.uid) return undefined;
+    let cancelled = false;
+    listInternalCertificateDrafts(user.uid).then((drafts) => {
+      if (!cancelled) setInternalDrafts(drafts);
+    }).catch((error) => console.error("No se pudieron cargar los borradores de Imprenta:", error));
+    return () => { cancelled = true; };
+  }, [isAdmin, user?.uid]);
   const [loadingSigners, setLoadingSigners] = useState(true);
   const [signersError, setSignersError] = useState("");
   const [signerForm, setSignerForm] = useState(signerFormInitialState);
@@ -6599,7 +6638,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
 
     const source = template?.id ? normalizeCertificateTemplate(template) : null;
 
-    if (!source || !source.templateImageUrl || !source.templateImageDataUrl || !source.storagePath) {
+    if (!source || (!source.templateImageUrl && template?.publicAvailable !== false) || !source.templateImageDataUrl || !source.storagePath) {
       setTemplateMessage("No se pudo duplicar: la plantilla no tiene imagen base guardada.");
       return null;
     }
@@ -6618,8 +6657,11 @@ export default function PrintShop({ operationalNotifications = [] }) {
         customTexts: source.customTexts,
         customImages: normalizeTemplateCustomImages(source.customImages),
         active: false,
+        // La copia nunca hereda visibilidad pública: nace interna.
+        publicAvailable: false,
+        internalAvailable: true,
         notes: source.notes,
-        templateImageUrl: source.templateImageUrl,
+        templateImageUrl: "",
         templateImageDataUrl: source.templateImageDataUrl,
         storagePath: source.storagePath,
         positions: source.positions,
@@ -6729,10 +6771,18 @@ export default function PrintShop({ operationalNotifications = [] }) {
       return false;
     }
 
+    // Visibilidad independiente de `active`. Sin dato en una plantilla existente = legado (no se escribe, no se publica ni se retira).
+    const publicAvailable = typeof templateForm.publicAvailable === "boolean"
+      ? templateForm.publicAvailable
+      : (selectedTemplateId ? undefined : false);
+    const internalAvailable = typeof templateForm.internalAvailable === "boolean"
+      ? templateForm.internalAvailable
+      : (selectedTemplateId ? undefined : true);
+
     try {
       setSavingTemplate(true);
 
-      let templateImageUrl = templateForm.templateImageUrl || "";
+      let templateImageUrl = publicAvailable === false ? "" : templateForm.templateImageUrl || "";
       let templateImageDataUrl = templateForm.templateImageDataUrl || "";
       let storagePath = templateForm.storagePath || "";
 
@@ -6748,7 +6798,10 @@ export default function PrintShop({ operationalNotifications = [] }) {
         await uploadBytes(fileRef, templateFile, {
           contentType: templateFile.type,
         });
-        templateImageUrl = await getDownloadURL(fileRef);
+        // Plantillas nuevas son internas por defecto: sin URL con token público (la imagen se lee por Storage/dataUri).
+        templateImageUrl = publicAvailable === false ? "" : await getDownloadURL(fileRef);
+      } else if (publicAvailable === true && !templateImageUrl && storagePath) {
+        templateImageUrl = await getDownloadURL(storageRef(storage, storagePath));
       }
 
       const customImages = [];
@@ -6768,7 +6821,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
 
           nextImage = {
             ...nextImage,
-            imageUrl: await getDownloadURL(imageRef),
+            imageUrl: publicAvailable === false ? "" : await getDownloadURL(imageRef),
             imageDataUrl: image.imageDataUrl || await readTemplateAssetFileAsDataUrl(image.file),
             storagePath: imageStoragePath,
           };
@@ -6804,6 +6857,8 @@ export default function PrintShop({ operationalNotifications = [] }) {
         layerLocks: normalizeCertificateLayerLocks(templateForm.layerLocks),
         backgroundVisible: templateForm.backgroundVisible !== false,
         ...getCertificateTemplateFormatFields({ sheet: templateForm.sheet }),
+        ...(publicAvailable !== undefined ? { publicAvailable } : {}),
+        ...(internalAvailable !== undefined ? { internalAvailable } : {}),
       };
       const payload = {
         ...form,
@@ -8106,6 +8161,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
           });
           const deliveredCertificates = [...deliveredCertificatesById.values()].filter(
             (certificate) => normalizeCertificateStatus(certificate.status) !== "Cancelado"
+              && (!isInternalCertificateRequest(currentRequest) || getCertificatePdfStoragePath(certificate) || getCertificatePdfUrl(certificate))
           );
           const publicDocumentsByCertificate = new Map();
           for (const certificate of deliveredCertificates) {
@@ -8530,6 +8586,28 @@ export default function PrintShop({ operationalNotifications = [] }) {
     const studentsWithFolios = normalizeRequestStudents(students).filter(
       (student) => student.certificateFolio && student.validationCode
     );
+    if (isInternalCertificateRequest(request)) {
+      const issued = studentsWithFolios.filter((student) => student.pdfStoragePath || student.pdfUrl);
+      if (issued.length === 0) return;
+      const delivered = normalizeCertificateStatus(forcedStatus || request.status) === "Entregado";
+      const statuses = new Set(issued.map((student) =>
+        normalizeCertificateStatus(student.status) === "Cancelado" ? "Cancelado" : delivered ? "Entregado" : "Generado"
+      ));
+      batch.set(doc(db, "certificateHistoryBatches", request.id), {
+        requestId: request.id,
+        loteId: request.id,
+        requestFolio: request.folio || "",
+        certificateIds: issued.map((student) => getCertificateRecordId(request, student, knownCertificates)),
+        certificateCount: issued.length,
+        status: statuses.size === 1 ? [...statuses][0] : "Mixto",
+        generatedAt: getOriginalCertificateGenerationValue(issued, request),
+        updatedAt: serverTimestamp(),
+        updatedByUid: auditUser.uid,
+        updatedByName: auditUser.name,
+        updatedByEmail: auditUser.email,
+      }, { merge: true });
+      return;
+    }
     const pendingIds = new Set(pendingCertificateIds);
     const generatedStudents = studentsWithFolios.filter((student) => {
       const certificateId = getCertificateRecordId(request, student, knownCertificates);
@@ -8618,6 +8696,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
   }
 
   function addGeneratedCertificateRegistration(batch, request, students, auditUser, forcedStatus = "") {
+    if (isInternalCertificateRequest(request)) return [];
     const studentsWithFolios = normalizeRequestStudents(students).filter(
       (student) => student.certificateFolio && student.validationCode
     );
@@ -8906,24 +8985,50 @@ export default function PrintShop({ operationalNotifications = [] }) {
     };
 
     const publicCertificatePayload = buildPublicCertificateValidationPayload(certificatePayload, {
+      ...(isInternalCertificateRequest(request) ? {
+        internalCertificate: true,
+        generationStatus: "ready",
+      } : {}),
       publishedAt: serverTimestamp(),
       active: true,
       deleted: false,
     });
 
-    const batch = writeBatch(db);
-    addCertificateHistoryUpserts(batch, request, nextStudents, auditUser, "", [certificateId]);
-    batch.set(doc(db, "generatedCertificates", certificateId), certificatePayload, { merge: true });
-    batch.set(doc(db, "publicCertificateValidations", getRequestStudentValidationId(request, student)), publicCertificatePayload, { merge: true });
-    batch.update(doc(db, "printRequests", request.id), {
-      students: nextStudents,
-      updatedAt: serverTimestamp(),
-      updatedByUid: auditUser.uid,
-      updatedByName: auditUser.name,
-      updatedByEmail: auditUser.email,
-    });
+    const requestRef = doc(db, "printRequests", request.id);
+    function writeCertificate(batch, currentStudents) {
+      addCertificateHistoryUpserts(batch, request, currentStudents, auditUser, "", [certificateId]);
+      batch.set(doc(db, "generatedCertificates", certificateId), certificatePayload, { merge: true });
+      batch.set(doc(db, "publicCertificateValidations", getRequestStudentValidationId(request, student)), publicCertificatePayload, { merge: true });
+      batch.update(requestRef, {
+        students: currentStudents,
+        updatedAt: serverTimestamp(),
+        updatedByUid: auditUser.uid,
+        updatedByName: auditUser.name,
+        updatedByEmail: auditUser.email,
+      });
 
-    await batch.commit();
+    }
+    if (isInternalCertificateRequest(request)) {
+      const updated = await runTransaction(db, async (transaction) => {
+        const current = await transaction.get(requestRef);
+        const recipients = normalizeRequestStudents(current.data()?.students || []);
+        const existing = recipients.find((item) => item.id === student.id);
+        if (!existing || existing.validationCode !== student.validationCode) {
+          throw new Error("El destinatario cambió durante la generación.");
+        }
+        if (!isRegeneration && existing.pdfStoragePath) return false;
+        const replacement = nextStudents.find((item) => item.id === student.id);
+        writeCertificate(transaction, recipients.map((item) =>
+          item.id === student.id ? { ...item, ...replacement } : item
+        ));
+        return true;
+      });
+      if (!updated) return;
+    } else {
+      const batch = writeBatch(db);
+      writeCertificate(batch, nextStudents);
+      await batch.commit();
+    }
     await createPrintshopLog({
       type: "CERTIFICATE_GENERATED",
       module: "certificates",
@@ -9386,14 +9491,14 @@ export default function PrintShop({ operationalNotifications = [] }) {
   }
 
   async function persistGeneratedCertificatePdfRepair(certificate, request, pdfSource, regenerated) {
-    if (!certificate?.id || !pdfSource?.url || !pdfSource?.storagePath) {
+    if (!certificate?.id || !pdfSource?.storagePath) {
       throw new Error("Faltan referencias estables para guardar la reparación del certificado.");
     }
 
     const patch = {
       ...(request?.id && certificate.requestId !== request.id ? { requestId: request.id } : {}),
       ...(request?.folio && certificate.requestFolio !== request.folio ? { requestFolio: request.folio } : {}),
-      ...(certificate.pdfUrl !== pdfSource.url ? { pdfUrl: pdfSource.url } : {}),
+      ...(certificate.pdfUrl !== (pdfSource.url || "") ? { pdfUrl: pdfSource.url || "" } : {}),
       ...(certificate.pdfStoragePath !== pdfSource.storagePath ? { pdfStoragePath: pdfSource.storagePath } : {}),
       ...(certificate.pdfPath !== pdfSource.storagePath ? { pdfPath: pdfSource.storagePath } : {}),
       ...(regenerated ? {
@@ -9431,7 +9536,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
         acceptStoredUrl: true,
       });
 
-      if (pdfDocument.source === "storage") {
+      if (pdfDocument.source === "storage" && pdfDocument.storedSource.url) {
         pdfWindow.location.replace(pdfDocument.storedSource.url);
       } else {
         openCertificatePdfBlob(
@@ -9839,6 +9944,23 @@ export default function PrintShop({ operationalNotifications = [] }) {
 
   async function generateStudentFolio(studentId) {
     const currentRequest = selectedRequest;
+    if (isInternalCertificateRequest(currentRequest)) {
+      if (!canCurrentUserManageRequestStudents(currentRequest)) return;
+      setGeneratingStudentId(studentId);
+      setRequestMessage("");
+      try {
+        const result = await generateInternalCertificateFolios({
+          requestId: currentRequest.id,
+          studentIds: [studentId],
+        });
+        setRequestMessage(`${result.assigned?.length || 0} folios asignados · ${result.pendingCount || 0} pendientes.`);
+      } catch (error) {
+        setRequestMessage(error.message || "No se pudieron generar los folios.");
+      } finally {
+        setGeneratingStudentId(null);
+      }
+      return;
+    }
 
     if (!validateStudentsReadyForFolios(currentRequest)) return;
 
@@ -9883,6 +10005,23 @@ export default function PrintShop({ operationalNotifications = [] }) {
 
   async function generateAllStudentFolios() {
     const currentRequest = selectedRequest;
+    if (isInternalCertificateRequest(currentRequest)) {
+      if (!canCurrentUserManageRequestStudents(currentRequest)) return;
+      setGeneratingStudentId("all");
+      setRequestMessage("");
+      try {
+        const result = await generateInternalCertificateFolios({
+          requestId: currentRequest.id,
+          studentIds: null,
+        });
+        setRequestMessage(`${result.assigned?.length || 0} folios asignados · ${result.pendingCount || 0} pendientes.`);
+      } catch (error) {
+        setRequestMessage(error.message || "No se pudieron generar los folios.");
+      } finally {
+        setGeneratingStudentId(null);
+      }
+      return;
+    }
 
     if (!validateStudentsReadyForFolios(currentRequest)) return;
 
@@ -12010,6 +12149,38 @@ export default function PrintShop({ operationalNotifications = [] }) {
           activePrincipalSigners={activePrincipalSigners}
           activeTeacherSigners={activeTeacherSigners}
           activeCertificateTemplates={activeCertificateTemplates}
+          internalCertificateRequest={isAdmin ? {
+            templates: certificateTemplates.filter((template) => template.active !== false && template.internalAvailable !== false),
+            signers: certificateSigners.filter((signer) => signer.active === true),
+            requesterName: profile?.name || user?.displayName || user?.email || "",
+            drafts: internalDrafts.map((item) => ({
+              id: item.draft?.id || item.draftId,
+              title: item.draft?.title || item.title,
+              updatedAt: item.updatedAt,
+            })),
+            onOpenDraft: async (id) => {
+              const saved = internalDrafts.find((item) => item.draftId === id || item.key === id || item.draft?.id === id);
+              if (!saved) throw new Error("No se encontró el borrador.");
+              return hydrateInternalDraft(saved.draft);
+            },
+            onSaveDraft: async (draft) => {
+              const saved = await saveInternalCertificateDraft(draft);
+              setInternalDrafts(await listInternalCertificateDrafts(user.uid));
+              return hydrateInternalDraft(saved);
+            },
+            onSubmit: async (draft) => {
+              const result = await submitInternalCertificateRequest(draft);
+              setInternalDrafts((items) => items.filter((item) => item.draft?.id !== draft.id));
+              return result;
+            },
+            renderPreview: (input) => (
+              <InternalCertificateDraftPreview
+                {...input}
+                template={certificateTemplates.find((template) => template.id === input.group?.templateId)}
+                signers={certificateSigners}
+              />
+            ),
+          } : null}
           generatedCertificates={generatedCertificates}
           filteredCertificates={filteredGeneratedCertificates}
           loadingCertificates={loadingGeneratedCertificates}
@@ -17009,6 +17180,7 @@ function PrintRequestsView({
   onMarkRequestReadyForDelivery,
   onOpenCertificateRequest,
   onSoftDeleteRequest,
+  internalCertificateRequest,
 }) {
   const requestProducts = products.filter(
     (product) => product.active !== false && product.category !== "Libro"
@@ -17035,6 +17207,13 @@ function PrintRequestsView({
   const [requestPage, setRequestPage] = useState(1);
   const [onlyAssignedToMe, setOnlyAssignedToMe] = useState(false);
   const [onlyWithNews, setOnlyWithNews] = useState(false);
+  const [requestModeOpen, setRequestModeOpen] = useState(false);
+  const [internalDraft, setInternalDraft] = useState(null);
+  const [loadingInternalDraft, setLoadingInternalDraft] = useState("");
+  const [internalRequestMessage, setInternalRequestMessage] = useState("");
+  const canCreateInternalRequest = canCreateRequest && Boolean(internalCertificateRequest);
+  const internalDrafts = canCreateInternalRequest ? internalCertificateRequest.drafts || [] : [];
+
 
   const operationalFilteredRequests = filteredRequests.filter((request) => {
     const assigned = getPrintRequestMemberRole(request, { uid: currentUserUid }, isAdmin) !== "viewer";
@@ -17063,20 +17242,60 @@ function PrintRequestsView({
   }, [requestPage, requestTotalPages]);
 
   function openRequestFocus(request = null) {
-    if (request && isRequestCertificateLike(request.requestType) && typeof onOpenCertificateRequest === "function") {
+    if (request && !isInternalCertificateRequest(request) && isRequestCertificateLike(request.requestType) && typeof onOpenCertificateRequest === "function") {
       onOpenCertificateRequest(request);
       return;
     }
 
     if (request) {
       onSelectRequest(request);
-      onMarkRequestInProduction?.(request);
+      if (!isInternalCertificateRequest(request)) onMarkRequestInProduction?.(request);
       setRequestEditOpen(false);
     } else {
       onResetRequestForm();
       setRequestEditOpen(true);
     }
     setRequestFocusOpen(true);
+  }
+
+  function chooseRequestMode() {
+    if (canCreateInternalRequest) {
+      setRequestModeOpen(true);
+      return;
+    }
+    openRequestFocus();
+  }
+
+  function openInternalRequest(draft) {
+    setRequestModeOpen(false);
+    setInternalRequestMessage("");
+    setInternalDraft(draft);
+  }
+
+  async function openSavedInternalDraft(draft) {
+    const loadDraft = internalCertificateRequest.onOpenDraft;
+    if (!loadDraft) {
+      openInternalRequest(draft);
+      return;
+    }
+    setLoadingInternalDraft(draft.id);
+    setInternalRequestMessage("");
+    try {
+      openInternalRequest(await loadDraft(draft.id));
+    } catch (error) {
+      setInternalRequestMessage(error.message || "No se pudo abrir el borrador.");
+    } finally {
+      setLoadingInternalDraft("");
+    }
+  }
+
+  async function submitInternalRequest(draft) {
+    const result = await internalCertificateRequest.onSubmit(draft);
+    if (result?.requestId) {
+      setInternalDraft(null);
+      setInternalRequestMessage("Solicitud enviada a Imprenta.");
+    }
+    return result;
   }
 
   function closeRequestFocus() {
@@ -17128,6 +17347,22 @@ function PrintRequestsView({
     },
   ];
 
+  if (internalDraft && canCreateInternalRequest) {
+    return (
+      <InternalCertificateRequest
+        key={internalDraft.id || "new"}
+        templates={internalCertificateRequest.templates}
+        signers={internalCertificateRequest.signers}
+        requesterName={internalCertificateRequest.requesterName}
+        initialDraft={internalDraft}
+        onSaveDraft={internalCertificateRequest.onSaveDraft}
+        onSubmit={submitInternalRequest}
+        onCancel={() => setInternalDraft(null)}
+        renderPreview={internalCertificateRequest.renderPreview}
+      />
+    );
+  }
+
   return (
     <section className="printshop-requests-section printshop-requests-redesign printshop-tab-redesign">
       <div className="printshop-section-heading printshop-requests-hero-redesign">
@@ -17141,11 +17376,45 @@ function PrintRequestsView({
         </div>
 
         {canCreateRequest && (
-          <button type="button" className="visual-primary-button" onClick={() => openRequestFocus()}>
+          <button type="button" className="visual-primary-button" onClick={chooseRequestMode}>
             + Nueva solicitud
           </button>
         )}
       </div>
+
+      {requestModeOpen && (
+        <InternalRequestModeDialog
+          onCancel={() => setRequestModeOpen(false)}
+          onSelectMaterial={() => {
+            setRequestModeOpen(false);
+            openRequestFocus();
+          }}
+          onSelectCertificate={() => openInternalRequest({})}
+        />
+      )}
+
+      {internalRequestMessage && <p className="internal-cert-status" role="status">{internalRequestMessage}</p>}
+
+      {internalDrafts.length > 0 && (
+        <details className="internal-cert-drafts">
+          <summary>Borradores de certificados y reconocimientos <span>{internalDrafts.length}</span></summary>
+          <ul>
+            {internalDrafts.map((draft) => (
+              <li key={draft.id}>
+                <strong>{draft.title || "Solicitud sin título"}</strong>
+                <button
+                  type="button"
+                  className="visual-outline-button"
+                  disabled={Boolean(loadingInternalDraft)}
+                  onClick={() => openSavedInternalDraft(draft)}
+                >
+                  {loadingInternalDraft === draft.id ? "Abriendo…" : "Continuar borrador"}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
 
       <div className="request-metrics-grid request-metrics-redesign">
         {requestMetricCards.map((metric) => (
@@ -17189,7 +17458,7 @@ function PrintRequestsView({
                 <span>⌕</span>
                 <input
                   type="search"
-                  placeholder="Buscar folio, producto, maestro, horario o solicitante"
+                  placeholder="Buscar folio, título, producto o solicitante"
                   value={requestSearch}
                   onChange={(event) => onRequestSearchChange(event.target.value)}
                 />
@@ -17315,7 +17584,7 @@ function PrintRequestsView({
                     <thead>
                       <tr>
                         <th>Folio</th>
-                        <th>Producto / Datos de clase</th>
+                        <th>Solicitud / Producto</th>
                         <th>Solicitante</th>
                         <th>Área / Plantel</th>
                         <th>Estado</th>
@@ -17330,6 +17599,7 @@ function PrintRequestsView({
                         const effectiveStatus = getEffectiveRequestStatus(request);
                         const progress = getEffectiveRequestProgress(request);
                         const isActiveRow = previewRequestId === request.id;
+                        const internalCertificate = getInternalCertificateRequestSummary(request);
 
                         return (
                           <tr
@@ -17347,15 +17617,25 @@ function PrintRequestsView({
                               {notificationEntityIds.has(request.id) && <span className="printshop-new-indicator">Nueva asignación</span>}
                             </td>
                             <td className="request-table-product-cell">
-                              <strong title={getRequestProductLabel(request)}>
-                                {getRequestProductLabel(request)}
-                              </strong>
-                              <small title={`Maestro: ${getRequestTeacherName(request)}`}>
-                                <b>Maestro:</b> {getRequestTeacherName(request)}
-                              </small>
-                              <small title={`Horario: ${getRequestClassSchedule(request)}`}>
-                                <b>Horario:</b> {getRequestClassSchedule(request)}
-                              </small>
+                              {internalCertificate ? (
+                                <>
+                                  <strong title={internalCertificate.title}>{internalCertificate.title}</strong>
+                                  <small><span className="internal-cert-origin">Origen interno</span></small>
+                                  <small>{internalCertificate.countLabel}</small>
+                                </>
+                              ) : (
+                                <>
+                                  <strong title={getRequestProductLabel(request)}>
+                                    {getRequestProductLabel(request)}
+                                  </strong>
+                                  <small title={`Maestro: ${getRequestTeacherName(request)}`}>
+                                    <b>Maestro:</b> {getRequestTeacherName(request)}
+                                  </small>
+                                  <small title={`Horario: ${getRequestClassSchedule(request)}`}>
+                                    <b>Horario:</b> {getRequestClassSchedule(request)}
+                                  </small>
+                                </>
+                              )}
                             </td>
                             <td className="request-table-requester-cell">
                               <strong title={request.requesterName || "Sin solicitante"}>
@@ -17891,7 +18171,7 @@ function PrintRequestsView({
 
               <div className="printshop-form-actions full">
                 {selectedRequestId && (
-                  <button type="button" className="visual-outline-button" onClick={onResetRequestForm}>
+                  <button type="button" className="visual-outline-button" onClick={chooseRequestMode}>
                     Nueva solicitud
                   </button>
                 )}
@@ -17923,6 +18203,19 @@ function PrintRequestsView({
   );
 }
 
+function getInternalCertificateRequestSummary(request) {
+  if (request.internalCertificateRequest !== true && request.requestSource !== "internal-certificate") return null;
+
+  const students = Array.isArray(request.students) ? request.students : [];
+  const knownGroupIds = new Set(students.map((student) => student.groupId).filter(Boolean));
+  const groupCount = Number(request.internalCertificateSummary?.groupCount || request.certificateGroupCount) || request.certificateGroups?.length || knownGroupIds.size;
+  const documentCount = Number(request.requestedQuantity) || students.length;
+  return {
+    title: request.title || request.requestTitle || getRequestProductLabel(request),
+    countLabel: `${documentCount} ${documentCount === 1 ? "documento" : "documentos"} · ${groupCount} ${groupCount === 1 ? "grupo" : "grupos"}`,
+  };
+}
+
 function RequestPreviewPanel({ request, onOpen }) {
   if (!request) {
     return (
@@ -17942,6 +18235,7 @@ function RequestPreviewPanel({ request, onOpen }) {
     );
   }
 
+  const internalCertificate = getInternalCertificateRequestSummary(request);
   const effectiveStatus = getEffectiveRequestStatus(request);
   const progress = getEffectiveRequestProgress(request);
   const requestedQuantity = Number(request.requestedQuantity || 0);
@@ -17966,21 +18260,30 @@ function RequestPreviewPanel({ request, onOpen }) {
           </StatusBadge>
         </div>
 
-        <h3>{getRequestProductLabel(request)}</h3>
+        <h3>{internalCertificate?.title || getRequestProductLabel(request)}</h3>
 
         <div className="request-preview-info-list">
-          <div>
-            <span>Maestro</span>
-            <strong title={getRequestTeacherName(request)}>
-              {getRequestTeacherName(request)}
-            </strong>
-          </div>
-          <div>
-            <span>Horario del grupo</span>
-            <strong title={getRequestClassSchedule(request)}>
-              {getRequestClassSchedule(request)}
-            </strong>
-          </div>
+          {internalCertificate ? (
+            <>
+              <div><span>Origen</span><strong>Solicitud interna</strong></div>
+              <div><span>Producción</span><strong>{internalCertificate.countLabel}</strong></div>
+            </>
+          ) : (
+            <>
+              <div>
+                <span>Maestro</span>
+                <strong title={getRequestTeacherName(request)}>
+                  {getRequestTeacherName(request)}
+                </strong>
+              </div>
+              <div>
+                <span>Horario del grupo</span>
+                <strong title={getRequestClassSchedule(request)}>
+                  {getRequestClassSchedule(request)}
+                </strong>
+              </div>
+            </>
+          )}
           <div>
             <span>Solicitante</span>
             <strong>{request.requesterName || "Sin solicitante"}</strong>
@@ -18321,6 +18624,13 @@ function CertificatesWorkspaceView({
         errorCorrectionLevel: "M",
       }),
     };
+    if (isInternalCertificateRequest(request)) {
+      const resolved = resolveInternalCertificateContext(
+        request, student, await loadInternalCertificateRenderGroups(request.id)
+      );
+      if (!resolved) throw new Error("No se encontró la configuración original del grupo.");
+      return buildDetachedCertificatePdfBlob({ request: resolved, student: addInternalStudentQr(student) });
+    }
     const { principalSigner, teacherSigner, certificateTemplate } = resolveCertificateRenderContext(
       request,
       activePrincipalSigners,
@@ -19227,6 +19537,67 @@ function CertificatesWorkspaceView({
   );
 }
 
+async function loadInternalCertificateRenderGroups(requestId) {
+  return Promise.all((await loadInternalCertificateGroups(requestId)).map(hydrateInternalGroupAssets));
+}
+
+async function hydrateInternalDraft(draft) {
+  const groups = await Promise.all((draft.groups || []).map(async (group) => {
+    const signatures = await Promise.all(Object.entries(group.signatures || {}).map(async ([key, signature]) => [
+      key,
+      signature.mode === "custom" && signature.imageStoragePath && !signature.imageDataUrl
+        ? { ...signature, imageDataUrl: await loadDraftSignatureDataUrl(signature.imageStoragePath) }
+        : signature,
+    ]));
+    return { ...group, signatures: Object.fromEntries(signatures) };
+  }));
+  return { ...draft, groups };
+}
+
+function addInternalStudentQr(student) {
+  if (!student || student.qrDataUrl || !student.validationUrl) return student;
+  const matrix = QRCode.create(student.validationUrl, { errorCorrectionLevel: "M" }).modules;
+  let path = "";
+  for (let row = 0; row < matrix.size; row += 1) {
+    for (let column = 0; column < matrix.size; column += 1) {
+      if (matrix.get(row, column)) path += `M${column + 2} ${row + 2}h1v1h-1z`;
+    }
+  }
+  const side = matrix.size + 4;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${side} ${side}" width="180" height="180" shape-rendering="crispEdges"><rect width="${side}" height="${side}" fill="white"/><path d="${path}" fill="black"/></svg>`;
+  return { ...student, qrDataUrl: `data:image/svg+xml,${encodeURIComponent(svg)}` };
+}
+
+function InternalCertificateDraftPreview({ draft, group, recipient, template, signers = [] }) {
+  if (!template || !recipient) return null;
+  const signatures = Object.fromEntries(Object.entries(group.signatures || {}).map(([key, value]) => {
+    if (value.mode === "registered") {
+      const signer = signers.find((item) => item.id === value.signerId);
+      return [key, { ...value, name: signer?.name, role: signer?.role, signatureDataUrl: signer?.signatureDataUrl }];
+    }
+    return [key, { ...value, signatureDataUrl: value.imageDataUrl }];
+  }));
+  const person = { ...recipient, name: recipient.name, groupId: group.id, fields: { ...group.fields, ...recipient.fields } };
+  const request = resolveInternalCertificateContext({
+    internalCertificateRequest: true,
+    certificateIssueDate: draft.issueDate,
+  }, person, [{
+    groupId: group.id,
+    templateId: template.id,
+    template: { ...template, imageDataUrl: template.templateImageDataUrl || template.templateImageUrl },
+    signatures,
+    signatureSlots: Object.keys(signatures),
+    issueDate: group.issueDate,
+  }]);
+  return (
+    <CertificateStudioPreview
+      page={getCertificatePage(template.sheet)}
+      request={request}
+      student={addInternalStudentQr({ ...person, certificateFolio: "MUESTRA", validationUrl: "https://example.invalid/reconocimiento-de-prueba" })}
+    />
+  );
+}
+
 function resolveCertificateRenderContext(
   request,
   principalSigners = [],
@@ -19290,13 +19661,35 @@ function RequestDetailCard({
   onLogPrintshopAction,
   onMarkRequestReadyForDelivery,
 }) {
+  const internal = isInternalCertificateRequest(request);
   const students = normalizeRequestStudents(request?.students || []);
+  const [loadedGroupResult, setLoadedGroupResult] = useState(null);
+  const internalGroups = loadedGroupResult?.requestId === request?.id ? loadedGroupResult.groups : null;
+  const groupError = loadedGroupResult?.requestId === request?.id ? loadedGroupResult.error : "";
+  const canRenderDocuments = !internal || Boolean(internalGroups?.length);
+  useEffect(() => {
+    if (!internal || !request?.id) return undefined;
+    let cancelled = false;
+    const requestId = request.id;
+    loadInternalCertificateRenderGroups(requestId).then((groups) => {
+      if (!cancelled) setLoadedGroupResult({ requestId, groups });
+    }).catch((error) => {
+      if (!cancelled) setLoadedGroupResult({ requestId, groups: null, error: error.message || "No se pudieron cargar los grupos." });
+    });
+    return () => { cancelled = true; };
+  }, [internal, request?.id]);
+
+  function resolveStudentRequest(student) {
+    return internal ? resolveInternalCertificateContext(request, student, internalGroups || []) : request;
+  }
+
   const [previewStudentId, setPreviewStudentId] = useState("");
   const [detailActiveTab, setDetailActiveTab] = useState("summary");
   const printOptions = useIssuedPrintOptions();
   const [bulkCertificateWorking, setBulkCertificateWorking] = useState(false);
   const [bulkCertificateMessage, setBulkCertificateMessage] = useState("");
   const bulkCertificateRefs = useRef({});
+  const [zipGrouping, setZipGrouping] = useState("sheet");
   const [addPeoplePanelOpen, setAddPeoplePanelOpen] = useState(false);
   const [addPeopleStep, setAddPeopleStep] = useState("form");
   const [addPeopleDrafts, setAddPeopleDrafts] = useState([{ localId: "draft-0", name: "", deliveryType: "Impreso" }]);
@@ -19370,10 +19763,10 @@ function RequestDetailCard({
   const canEditCertificateProductionFields =
     canEditAdministrativeFields || canEditOperationalFields;
   const canAddCertificatePerson =
-    typeof onAddStudentsAfterClosure === "function" &&
+    !internal && typeof onAddStudentsAfterClosure === "function" &&
     canManageStudents;
   const canEditRequestDetails = Boolean(
-    selectedRequestId &&
+    !internal && selectedRequestId &&
     typeof onSavePrintRequest === "function" &&
     (canEditAdministrativeFields || canEditOperationalFields)
   );
@@ -19392,7 +19785,7 @@ function RequestDetailCard({
   );
   const hasGeneratedStudentFolios = students.some(hasStudentGeneratedCertificateData);
   const canResetCertificateFolios =
-    canManageStudents &&
+    !internal && canManageStudents &&
     hasGeneratedStudentFolios &&
     typeof onResetCertificateFolios === "function";
 
@@ -19484,6 +19877,8 @@ function RequestDetailCard({
       throw new Error("No tienes permisos para generar o guardar certificados en esta solicitud.");
     }
 
+    const documentRequest = resolveStudentRequest(student);
+    if (!documentRequest) throw new Error("No se pudo leer el grupo de este destinatario.");
     const element = bulkCertificateRefs.current?.[student.id];
 
     if (!element) {
@@ -19499,25 +19894,25 @@ function RequestDetailCard({
         validationCode: student.validationCode,
         folio: student.certificateFolio,
       },
-      request,
+      request: documentRequest,
       student,
       preferStored: false,
       buildPdfBlob: () => buildCertificatePdfBlobFromElement(element),
     });
     const pdfBlob = pdfDocument.blob;
     const { pdfUrl, pdfStoragePath } = await saveGeneratedCertificatePdfBlob({
-      request,
+      request: documentRequest,
       student,
       fileName,
       pdfBlob,
     });
 
     await onRegisterGeneratedCertificate({
-      request,
+      request: documentRequest,
       student,
-      certificateTemplate: selectedCertificateTemplate,
-      principalName: selectedPrincipalSigner?.name || request.principalSignerName || "",
-      teacherName: selectedTeacherSigner?.name || request.teacherSignerName || request.teacherName || "",
+      certificateTemplate: internal ? null : selectedCertificateTemplate,
+      principalName: internal ? documentRequest.principalSignerName : selectedPrincipalSigner?.name || request.principalSignerName || "",
+      teacherName: internal ? documentRequest.teacherSignerName : selectedTeacherSigner?.name || request.teacherSignerName || request.teacherName || "",
       fileName,
       pdfUrl,
       pdfStoragePath,
@@ -19675,20 +20070,28 @@ function RequestDetailCard({
       setBulkCertificateWorking(true);
       setBulkCertificateMessage(`Preparando ${certificateStudentsMissingPdf.length} PDFs faltantes...`);
 
+      const failed = [];
       for (let index = 0; index < certificateStudentsMissingPdf.length; index += 1) {
         const student = certificateStudentsMissingPdf[index];
         setBulkCertificateMessage(
           `Guardando PDF ${index + 1} de ${certificateStudentsMissingPdf.length}: ${student.name}`
         );
-        await buildAndStoreStudentCertificatePdf(student);
+        try {
+          await buildAndStoreStudentCertificatePdf(student);
+        } catch (error) {
+          if (!internal) throw error;
+          failed.push(student.name);
+          console.error("No se pudo generar el PDF del destinatario:", error);
+        }
       }
 
-      if (typeof onLogPrintshopAction === "function") {
+      const savedCount = certificateStudentsMissingPdf.length - failed.length;
+      if (savedCount > 0 && typeof onLogPrintshopAction === "function") {
         await onLogPrintshopAction({
           type: "CERTIFICATE_BULK_PDFS_SAVED",
           module: "certificates",
           title: "PDFs faltantes guardados",
-          description: `Se guardaron ${certificateStudentsMissingPdf.length} PDFs faltantes de la solicitud ${request.folio || ""}.`,
+          description: `Se guardaron ${savedCount} PDFs faltantes de la solicitud ${request.folio || ""}.`,
           referenceType: "request",
           referenceId: request.id,
           requestId: request.id,
@@ -19699,7 +20102,10 @@ function RequestDetailCard({
           level: request.level || "",
         });
       }
-      setBulkCertificateMessage("PDFs faltantes guardados correctamente.");
+      setBulkCertificateMessage(failed.length > 0
+        ? `${savedCount} PDF(s) guardado(s). Pendientes de reintentar: ${failed.join(", ")}.`
+        : "PDFs faltantes guardados correctamente."
+      );
     } catch (error) {
       console.error("No se pudieron guardar los PDFs faltantes:", error);
       setBulkCertificateMessage(error?.message || "No se pudieron guardar los PDFs faltantes.");
@@ -19726,6 +20132,10 @@ function RequestDetailCard({
       setBulkCertificateMessage(`Preparando ZIP con ${certificateStudentsWithFolios.length} certificados...`);
 
       const zip = new JSZip();
+      const folders = new Map(
+        internal ? groupInternalStudentsForPrint(request, internalGroups || [], zipGrouping)
+          .flatMap((bucket) => bucket.students.map((item) => [item.id, sanitizePdfFileName(bucket.key)])) : []
+      );
 
       for (let index = 0; index < certificateStudentsWithFolios.length; index += 1) {
         const student = certificateStudentsWithFolios[index];
@@ -19747,7 +20157,13 @@ function RequestDetailCard({
           En su lugar, generamos el PDF desde la plantilla que ya está cargada en el sistema.
           Si el alumno todavía no tiene PDF original guardado, además lo guardamos en Storage.
         */
-        if (record?.pdfUrl) {
+        if (internal && getCertificatePdfStoragePath(record)) {
+          const stored = await resolveCertificatePdfDocument({
+            certificate: record, request, student, loadStoredPdf: loadStoredCertificatePdfBlob,
+            buildPdfBlob: () => buildCertificatePdfBlobFromElement(bulkCertificateRefs.current[student.id]),
+          });
+          pdfBlob = stored.blob;
+        } else if (record?.pdfUrl) {
           const element = bulkCertificateRefs.current?.[student.id];
 
           if (!element) {
@@ -19761,7 +20177,7 @@ function RequestDetailCard({
           fileName = saved.fileName;
         }
 
-        zip.file(fileName, pdfBlob);
+        zip.file(folders.has(student.id) ? `${folders.get(student.id)}/${fileName}` : fileName, pdfBlob);
       }
 
       setBulkCertificateMessage("Comprimiendo certificados...");
@@ -19856,7 +20272,9 @@ function RequestDetailCard({
         `Preparando PDF consolidado con ${certificateStudentsWithFolios.length} certificados...`
       );
 
-      const bulkPage = getCertificateRenderPage(selectedCertificateTemplate, request);
+      const firstDocumentRequest = resolveStudentRequest(certificateStudentsWithFolios[0]);
+      if (!firstDocumentRequest) throw new Error("No se pudieron leer los grupos de la solicitud.");
+      const bulkPage = getCertificateRenderPage(internal ? null : selectedCertificateTemplate, firstDocumentRequest);
       const pdf = new jsPDF({
         orientation: bulkPage.orientation,
         unit: "pt",
@@ -20035,23 +20453,25 @@ function RequestDetailCard({
               className={detailActiveTab === "students" ? "active" : ""}
               onClick={() => setDetailActiveTab("students")}
             >
-              Alumnos y certificados
+              {internal ? "Destinatarios y documentos" : "Alumnos y certificados"}
             </button>
-            <button
+            {!internal && <button
               type="button"
               className={detailActiveTab === "production" ? "active" : ""}
               onClick={() => setDetailActiveTab("production")}
             >
               Datos de producción
-            </button>
+            </button>}
           </nav>
         )}
 
         {(!isCertificateLike || detailActiveTab === "summary") && (
           <>
             <div className="request-detail-grid">
-              <DetailItem label="Maestro" value={getRequestTeacherName(request)} />
-              <DetailItem label="Horario del grupo" value={getRequestClassSchedule(request)} />
+              {!internal && <>
+                <DetailItem label="Maestro" value={getRequestTeacherName(request)} />
+                <DetailItem label="Horario del grupo" value={getRequestClassSchedule(request)} />
+              </>}
               <DetailItem label="Solicitante" value={request.requesterName || "Sin solicitante"} helper={`${request.requesterArea || "Sin área"} - ${request.campus || "Sin plantel"}`} />
               <DetailItem label="Responsable" value={request.responsibleName || requestForm.responsibleName || "Sin asignar"} helper={request.responsibleEmail || requestForm.responsibleEmail || ""} />
               <DetailItem label="Prioridad" value={request.priority || automaticPriority || "Normal"} badgeTone={getPriorityTone(request.priority || automaticPriority)} />
@@ -20060,7 +20480,34 @@ function RequestDetailCard({
               <DetailItem label="Cantidad entregada" value={deliveredQuantity} helper="Actualizable por el responsable" />
             </div>
 
-            {isCertificateLike && !selectedCertificateTemplate && (
+            {internal && (
+              <section className="request-detail-note" aria-label="Grupos de la solicitud">
+                <h3>Grupos de la solicitud</h3>
+                {!internalGroups && <p role={groupError ? "alert" : "status"}>{groupError || "Cargando grupos…"}</p>}
+                {(internalGroups || []).map((group) => {
+                  const groupStudents = students.filter((student) => student.groupId === group.groupId);
+                  const signers = Object.values(group.signatures || {})
+                    .filter((signature) => signature.mode !== "none")
+                    .map((signature) => signature.name || "Firma predeterminada");
+                  const page = getCertificatePage(group.template?.sheet);
+                  return (
+                    <details key={group.groupId}>
+                      <summary>
+                        {group.template?.name || "Plantilla"} · {groupStudents.length} documento(s) · {page.widthIn} × {page.heightIn} pulg.
+                      </summary>
+                      <p>{formatCertificatePreviewDate(group.issueDate)} · {signers.join(", ") || "Sin firma"}</p>
+                      <ul>{groupStudents.map((student) => (
+                        <li key={student.id}>
+                          {student.name} · {formatCertificatePreviewDate(student.issueDate || group.issueDate)}
+                        </li>
+                      ))}</ul>
+                    </details>
+                  );
+                })}
+              </section>
+            )}
+
+            {!internal && isCertificateLike && !selectedCertificateTemplate && (
               <div className="request-detail-note important certificate-template-match-note">
                 <strong>Falta seleccionar plantilla</strong>
                 <p>La solicitud trae nivel y grupo, pero no se encontró una plantilla activa compatible. Selecciona una plantilla en los datos de producción antes de generar PDFs.</p>
@@ -20277,11 +20724,11 @@ function RequestDetailCard({
             <div className="request-students-card">
                 <div className="request-students-header">
                 <div>
-                  <strong>Alumnos para certificado / diploma</strong>
-                  <p>
-                    Agrega los nombres y define si cada alumno recibirá versión impresa,
-                    digital o ambas. Esta lista será la base para generar folios y QR.
-                  </p>
+                  <strong>{internal ? "Destinatarios de la solicitud" : "Alumnos para certificado / diploma"}</strong>
+                  <p>{internal
+                    ? "Cada destinatario conserva la plantilla, fecha y firmas de su grupo."
+                    : "Agrega los nombres y define si cada alumno recibirá versión impresa, digital o ambas. Esta lista será la base para generar folios y QR."
+                  }</p>
                 </div>
                 <div className="request-students-header-actions">
                   <span className="request-student-count">
@@ -20382,6 +20829,7 @@ function RequestDetailCard({
                     className="visual-outline-button"
                     disabled={
                       bulkCertificateWorking ||
+                      !canRenderDocuments ||
                       !canGenerateFolios ||
                       certificateStudentsWithFolios.length === 0 ||
                       certificateStudentsMissingPdf.length === 0
@@ -20393,15 +20841,25 @@ function RequestDetailCard({
                   <button
                     type="button"
                     className="visual-outline-button"
-                    disabled={bulkCertificateWorking || !canGenerateFolios || certificateStudentsWithFolios.length === 0}
+                    disabled={bulkCertificateWorking || !canRenderDocuments || !canGenerateFolios || certificateStudentsWithFolios.length === 0}
                     onClick={openCertificatesPrintPdf}
                   >
                     {bulkCertificateWorking ? "Procesando..." : "Abrir PDF para impresión"}
                   </button>
+                  {internal && (
+                    <label>
+                      Agrupar ZIP
+                      <select value={zipGrouping} onChange={(event) => setZipGrouping(event.target.value)}>
+                        <option value="sheet">Hoja y orientación</option>
+                        <option value="template">Plantilla</option>
+                        <option value="group">Grupo</option>
+                      </select>
+                    </label>
+                  )}
                   <button
                     type="button"
                     className="visual-primary-button"
-                    disabled={bulkCertificateWorking || !canGenerateFolios || certificateStudentsWithFolios.length === 0}
+                    disabled={bulkCertificateWorking || !canRenderDocuments || !canGenerateFolios || certificateStudentsWithFolios.length === 0}
                     onClick={downloadCertificatesZip}
                   >
                     {bulkCertificateWorking ? "Procesando..." : "Descargar ZIP"}
@@ -20415,7 +20873,7 @@ function RequestDetailCard({
                 </div>
               )}
 
-              {canManageStudents ? (
+              {canManageStudents && !internal ? (
                 <div className="request-students-forms">
                   <form className="request-student-inline-form" onSubmit={onAddSingleStudent}>
                     <label>
@@ -20599,7 +21057,7 @@ Mariana Torres`}
                                 </button>
                               )}
 
-                              {canManageStudents && (
+                              {canManageStudents && !internal && (
                                 <details className="request-student-more-actions">
                                   <summary
                                     aria-label={`Más acciones para ${student.name}`}
@@ -20787,7 +21245,7 @@ Mariana Torres`}
               )}
             </div>
 
-            {previewStudent && previewStudent.certificateFolio ? (
+            {previewStudent && previewStudent.certificateFolio && (!internal || resolveStudentRequest(previewStudent)) ? (
               <div className="request-certificate-preview-block">
                 <div className="request-certificate-preview-header">
                   <div>
@@ -20799,11 +21257,11 @@ Mariana Torres`}
                   <StatusBadge tone="blue">{previewStudent.name}</StatusBadge>
                 </div>
                 <CertificatePreviewCard
-                  request={request}
-                  student={previewStudent}
-                  principalSigner={selectedPrincipalSigner}
-                  teacherSigner={selectedTeacherSigner}
-                  certificateTemplate={selectedCertificateTemplate}
+                  request={resolveStudentRequest(previewStudent)}
+                  student={internal ? addInternalStudentQr(previewStudent) : previewStudent}
+                  principalSigner={internal ? null : selectedPrincipalSigner}
+                  teacherSigner={internal ? null : selectedTeacherSigner}
+                  certificateTemplate={internal ? null : selectedCertificateTemplate}
                   onCertificateGenerated={onRegisterGeneratedCertificate}
                   canGenerateCertificate={canGenerateFolios}
                 />
@@ -20826,7 +21284,11 @@ Mariana Torres`}
               teacherSigner={selectedTeacherSigner}
               certificateTemplate={selectedCertificateTemplate}
               refsMap={bulkCertificateRefs}
+              resolveStudentRequest={internal ? resolveStudentRequest : undefined}
             />
+            {internal && !internalGroups && (
+              <p role={groupError ? "alert" : "status"}>{groupError || "Cargando configuración de los grupos…"}</p>
+            )}
           </div>
         )}
 
@@ -21144,6 +21606,7 @@ async function loadStoredCertificatePdfBlob(pdfSource) {
       );
       return new Blob([bytes], { type: "application/pdf" });
     } catch (error) {
+      if (!pdfSource.url) throw error;
       console.warn("[Certificados] Falló descarga por storagePath", {
         storagePath: pdfSource.storagePath,
         code: error?.code || "",
@@ -21353,6 +21816,23 @@ async function buildDetachedCertificatePdfBlob({
 }
 
 async function saveGeneratedCertificatePdfBlob({ request, student, fileName, pdfBlob }) {
+  if (isInternalCertificateRequest(request)) {
+    const contents = await pdfBlob.arrayBuffer();
+    const digest = await globalThis.crypto.subtle.digest("SHA-256", contents);
+    const hash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    const year = getYearFromDateString(getCertificateIssueDate(request)) || String(new Date().getFullYear());
+    const pdfStoragePath = `printshop/internal-certificates/requests/${request.id}/pdf/${year}/${hash}.pdf`;
+    const pdfRef = storageRef(storage, pdfStoragePath);
+    try {
+      await uploadBytes(pdfRef, pdfBlob, { contentType: "application/pdf" });
+    } catch (error) {
+      if (error.code !== "storage/unauthorized") throw error;
+      // Una publicación concurrente del mismo PDF ya ocupó esta ruta inmutable.
+      await getBytes(pdfRef);
+    }
+    return { pdfUrl: "", pdfStoragePath };
+  }
+
   const pdfStoragePath = buildGeneratedCertificatePdfStoragePath(request, student, fileName);
   const pdfRef = storageRef(storage, pdfStoragePath);
 
@@ -21516,6 +21996,10 @@ function buildPublicCertificateValidationPayload(certificate, overrides = {}) {
     institution: "Active English School",
     requestId: String(source.requestId || ""),
     generationMode: source.generationMode === "individual" ? "individual" : "request",
+    ...(source.internalCertificate === true ? {
+      internalCertificate: true,
+      generationStatus: source.generationStatus || "ready",
+    } : {}),
     updatedAt: serverTimestamp(),
   };
 }
@@ -21556,6 +22040,7 @@ function HiddenBulkCertificateStages({
   teacherSigner,
   certificateTemplate,
   refsMap,
+  resolveStudentRequest,
 }) {
   if (!request || !Array.isArray(students) || students.length === 0) return null;
 
@@ -21576,14 +22061,17 @@ function HiddenBulkCertificateStages({
         opacity: 0,
       }}
     >
-      {students.map((student) => (
+      {students.map((student) => {
+        const studentRequest = resolveStudentRequest ? resolveStudentRequest(student) : request;
+        if (!studentRequest) return null;
+        return (
         <CertificateStaticStage
           key={student.id}
-          request={request}
-          student={student}
-          principalSigner={principalSigner}
-          teacherSigner={teacherSigner}
-          certificateTemplate={certificateTemplate}
+          request={studentRequest}
+          student={resolveStudentRequest ? addInternalStudentQr(student) : student}
+          principalSigner={resolveStudentRequest ? null : principalSigner}
+          teacherSigner={resolveStudentRequest ? null : teacherSigner}
+          certificateTemplate={resolveStudentRequest ? null : certificateTemplate}
           elementRef={(node) => {
             if (!refsMap?.current) return;
 
@@ -21594,7 +22082,8 @@ function HiddenBulkCertificateStages({
             }
           }}
         />
-      ))}
+        );
+      })}
     </div>
   );
 }
@@ -21662,6 +22151,8 @@ function CertificateStaticStage({
           sheet={templateSheet}
           layerOrder={templateLayerOrder}
           backgroundVisible={templateBackgroundVisible}
+          extraSignatures={request.extraSignatures}
+          extraSignaturePositions={request.certificateTemplatePositions}
           positions={templatePositions}
           student={student}
           issueDate={issueDate}
@@ -22120,6 +22611,8 @@ function CertificatePreviewCard({
             sheet={templateSheet}
             layerOrder={templateLayerOrder}
             backgroundVisible={templateBackgroundVisible}
+            extraSignatures={safeRequest.extraSignatures}
+            extraSignaturePositions={safeRequest.certificateTemplatePositions}
             positions={templatePositions}
             student={student}
             issueDate={issueDate}
@@ -22242,6 +22735,8 @@ function CertificateTemplateOverlay({
   sheet = null,
   layerOrder = [],
   backgroundVisible = true,
+  extraSignatures = {},
+  extraSignaturePositions = {},
   positions,
   student,
   issueDate,
@@ -22352,6 +22847,17 @@ function CertificateTemplateOverlay({
           <span>{teacherRole}</span>
         </div>
       )}
+
+      {Object.entries(extraSignatures).map(([slot, signer]) => {
+        const position = extraSignaturePositions?.[slot];
+        const source = signer.signatureDataUrl || signer.signatureUrl;
+        if (!position || position.active === false || !source) return null;
+        return (
+          <div key={slot} className="certificate-template-signature" style={{ ...getTemplateSignatureBoxStyle(position), ...layerStyle(slot) }}>
+            <img src={source} alt={`Firma de ${signer.name || "firmante"}`} />
+          </div>
+        );
+      })}
 
       {student.qrDataUrl && positions.qr?.active !== false && (
         <img
@@ -22953,6 +23459,17 @@ function CertificateTemplateStudio(props) {
                       <label>Público<select name="audience" value={templateForm.audience} onChange={changeDocument} disabled={disabled}>{certificateTemplateAudiences.map((audience) => <option key={audience}>{audience}</option>)}</select></label>
                       <label>Nivel<select name="level" value={templateForm.level} onChange={changeDocument} disabled={disabled}>{levels.map((level) => <option key={level}>{level}</option>)}</select></label>
                       <label>Programa<input name="programName" value={templateForm.programName} onChange={changeDocument} disabled={disabled} required /></label>
+                      <fieldset className="is-wide certificate-studio-orientations">
+                        <legend>Disponibilidad</legend>
+                        <label className="certificate-studio-check">
+                          <input type="checkbox" name="internalAvailable" checked={templateForm.internalAvailable !== false} onChange={changeDocument} disabled={disabled} />
+                          Solicitudes internas
+                        </label>
+                        <label className="certificate-studio-check">
+                          <input type="checkbox" name="publicAvailable" checked={templateForm.publicAvailable ?? Boolean(selectedTemplateId)} onChange={changeDocument} disabled={disabled} />
+                          Portal público
+                        </label>
+                      </fieldset>
                       <details className="is-wide"><summary>Notas internas</summary><textarea aria-label="Notas internas" name="notes" value={templateForm.notes} onChange={changeDocument} disabled={disabled} /></details>
                     </div>
                   </section>

@@ -1,15 +1,12 @@
 import {
   collection,
   doc,
-  getDocs,
   onSnapshot,
   orderBy,
   query,
-  where,
 } from "firebase/firestore";
 import { httpsCallable } from "firebase/functions";
 import { db, functions } from "./firebase";
-import { buildActiveMaterialCorrectionLevels } from "../utils/materialCorrectionCatalogs";
 import { validateMaterialCorrectionClientUpdate } from "../material-corrections/detailState";
 
 const callable = (name, timeout = 70000) => httpsCallable(functions, name, { timeout });
@@ -26,6 +23,7 @@ const updateReportCallable = callable("updateMaterialCorrectionReport");
 const addCommentCallable = callable("addMaterialCorrectionComment");
 const reorderReportsCallable = callable("reorderMaterialCorrectionReports");
 const listAssigneesCallable = callable("listMaterialCorrectionAssignees");
+const listLevelsCallable = callable("listMaterialCorrectionLevels");
 
 function dataFrom(result) {
   return result?.data || {};
@@ -264,12 +262,6 @@ export async function listMaterialCorrectionAssignees() {
 }
 
 export async function listActiveMaterialCorrectionLevels() {
-  const snapshot = await getDocs(query(
-    collection(db, "certificateTemplates"),
-    where("active", "==", true)
-  ));
-  return buildActiveMaterialCorrectionLevels(snapshot.docs.map((document) => ({
-    id: document.id,
-    ...document.data(),
-  })));
+  const data = await run(listLevelsCallable, {}, "No se pudieron cargar los niveles.");
+  return data.levels || [];
 }

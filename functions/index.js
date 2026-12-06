@@ -17,6 +17,7 @@ const { getFirestore, FieldValue, Timestamp } = require("firebase-admin/firestor
 const { getStorage } = require("firebase-admin/storage");
 const logger = require("firebase-functions/logger");
 const { createMaterialCorrectionHandlers } = require("./materialCorrections");
+const { findPublicCertificate } = require("./publicCertificateLookup");
 const {
   createPrintRequestWithAssignment: createAssignedPrintRequest,
   normalizePrintRequestAssignments,
@@ -37,6 +38,7 @@ const {
   normalizeCertificateSignerType,
 } = require("./certificatePeople");
 const { createCertificatePersonHandlers, serializeCallableResult } = require("./certificatePersonOperations");
+const { createInternalCertificateHandlers } = require("./internalCertificates");
 const {
   backfillAutomaticProductionBatches,
   canActiveProfileAccessPrintshop,
@@ -123,6 +125,22 @@ const certificatePersonHandlers = createCertificatePersonHandlers({
   bucket: storageBucket,
   logger,
 });
+
+const internalCertificateHandlers = createInternalCertificateHandlers({
+  db,
+  FieldValue,
+  Timestamp,
+  bucket: storageBucket,
+  assertAdmin: (request) => assertAdmin(request),
+  getPrintshopAssignmentIds: () => getPrintshopAssignmentIds(),
+  createAssignedPrintRequest,
+  logger,
+});
+const internalCertificateCallable = { region: "us-central1", cors: true, timeoutSeconds: 120, memory: "512MiB" };
+exports.saveInternalCertificateDraft = onCall(internalCertificateCallable, (request) => internalCertificateHandlers.saveDraft(request));
+exports.deleteInternalCertificateDraft = onCall(internalCertificateCallable, (request) => internalCertificateHandlers.deleteDraft(request));
+exports.submitInternalCertificateRequest = onCall(internalCertificateCallable, (request) => internalCertificateHandlers.submit(request));
+exports.generateInternalCertificateFolios = onCall(internalCertificateCallable, (request) => internalCertificateHandlers.generateFolios(request));
 
 exports.notifyProjectOperationalChanges = onDocumentWrittenWithAuthContext(
   { document: "projects/{projectId}", region: "us-central1", retry: false },
@@ -445,6 +463,11 @@ exports.syncPublicCertificateSigner = onDocumentWritten(
       type || "Teacher"
     );
   }
+);
+
+exports.lookupPublicCertificate = onCall(
+  { region: "us-central1", cors: PRINT_REQUEST_CALLABLE_CORS, timeoutSeconds: 30 },
+  async (request) => ({ certificate: await findPublicCertificate(db, request.data?.code) })
 );
 
 exports.listPublicCertificatePeople = onCall(

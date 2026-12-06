@@ -1,5 +1,5 @@
 import { collection, doc, getDoc, getDocs, query, where } from "firebase/firestore";
-import { getDownloadURL, listAll, ref as storageRef } from "firebase/storage";
+import { getDownloadURL, getMetadata, listAll, ref as storageRef } from "firebase/storage";
 import { db, storage } from "./firebase";
 import {
   getCertificateBatchId,
@@ -205,6 +205,10 @@ async function tryStoragePath(storagePath, attemptedPaths) {
 
   try {
     const reference = storageRef(storage, cleanPath);
+    if (cleanPath.startsWith("printshop/internal-certificates/requests/")) {
+      await withTimeout(getMetadata(reference), LOOKUP_TIMEOUT_MS, cleanPath);
+      return { url: "", storagePath: reference.fullPath };
+    }
     const url = await withTimeout(
       getDownloadURL(reference),
       LOOKUP_TIMEOUT_MS,
@@ -373,7 +377,7 @@ export async function resolveCertificatePdfDocument({
       const storedSource = typeof buildPdfBlob === "function"
         ? await resolveReferencedCertificatePdf(certificate, student)
         : await resolveStoredCertificatePdf(certificate, request, student);
-      if (acceptStoredUrl) {
+      if (acceptStoredUrl && storedSource.url) {
         return { blob: null, source: "storage", storedSource };
       }
       if (typeof loadStoredPdf !== "function") {

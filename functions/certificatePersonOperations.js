@@ -767,6 +767,7 @@ function createCertificatePersonHandlers({ db, FieldValue, Timestamp, bucket, lo
 
 module.exports = {
   createCertificatePersonHandlers,
+  assertActor,
   normalizeName,
   buildFolio,
   buildValidationUrl,
