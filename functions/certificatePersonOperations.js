@@ -264,8 +264,9 @@ function buildGeneratedCertificate(requestId, requestData, student, actor, { pen
   };
 }
 
-function buildAudit(db, requestId, requestData, actor, action, details) {
-  return db.collection("printshopLogs").doc().set({
+function buildAudit(db, requestId, requestData, actor, action, details, transaction) {
+  const ref = db.collection("printshopLogs").doc();
+  const entry = {
     type: action,
     module: "certificates",
     title: details.title,
@@ -287,7 +288,8 @@ function buildAudit(db, requestId, requestData, actor, action, details) {
     performedByName: actor.name,
     performedByEmail: actor.email,
     createdAt: new Date(),
-  });
+  };
+  return transaction ? transaction.create(ref, entry) : ref.set(entry);
 }
 
 async function updatePublicDocumentsByIdentity(db, requestId, identities, patch) {
@@ -362,7 +364,7 @@ async function findCertificateRecord(transaction, db, requestId, student, payloa
   return matches.length === 1 ? { ref: matches[0].ref, snapshot: matches[0] } : null;
 }
 
-function createCertificatePersonHandlers({ db, FieldValue, Timestamp, bucket, logger = console }) {
+function createCertificatePersonHandlers({ db, FieldValue, Timestamp, logger = console }) {
   const serverTimestamp = () => FieldValue.serverTimestamp();
   const embeddedTimestamp = () => Timestamp?.now ? Timestamp.now() : new Date();
   const firestoreData = (value) => removeUndefinedValues(value);
@@ -419,7 +421,7 @@ function createCertificatePersonHandlers({ db, FieldValue, Timestamp, bucket, lo
       }
       const studentId = createId("student");
       const certificateId = createId("certificate");
-      let sequence = nextSequence(students);
+      let sequence = Math.max(nextSequence(students), Number(requestData.certificateFolioSequence || 0) + 1);
       let folio = buildFolio(requestId, requestData, sequence);
       let reservationRef = db.collection("certificateFolioReservations").doc(folio.replace(/[^a-zA-Z0-9_-]/g, "-"));
       let reservationSnapshot = await transaction.get(reservationRef);
@@ -596,68 +598,112 @@ function createCertificatePersonHandlers({ db, FieldValue, Timestamp, bucket, lo
   }
 
   async function deleteCertificatePerson(request) {
+    assertAuthenticated(request);
     const payload = request.data || {};
     const requestId = cleanText(payload.requestId);
     if (!requestId) throw new HttpsError("invalid-argument", "Falta la solicitud.");
     const requestRef = db.collection("printRequests").doc(requestId);
-    const result = await db.runTransaction(async (transaction) => {
+
+    return db.runTransaction(async (transaction) => {
       const requestSnapshot = await transaction.get(requestRef);
       if (!requestSnapshot.exists) throw new HttpsError("not-found", "No se encontró la solicitud.");
       const requestData = requestSnapshot.data();
       assertCertificateRequest(requestId, requestData);
       const actor = await assertActor(db, requestId, requestData, request.auth);
       const students = Array.isArray(requestData.students) ? requestData.students : [];
-      const match = findStudent(students, payload);
-      const current = match.student;
-      const certificateId = cleanText(payload.certificateId || current.certificateId || current.certificateRecordId);
-      const certificateRef = certificateId ? db.collection("generatedCertificates").doc(certificateId) : null;
-      const certificateSnapshot = certificateRef ? await transaction.get(certificateRef) : null;
-      const validationIds = [...new Set([cleanText(current.validationCode), cleanText(current.certificateFolio), cleanText(payload.validationCode)].filter(Boolean))];
-      const validationSnapshots = [];
-      for (const validationId of validationIds) {
-        const validationRef = db.collection("publicCertificateValidations").doc(validationId);
-        validationSnapshots.push({ ref: validationRef, snapshot: await transaction.get(validationRef) });
-      }
-      const batchRef = db.collection("certificateHistoryBatches").doc(requestId);
-      const batchSnapshot = await transaction.get(batchRef);
-      if (certificateSnapshot?.exists) {
-        const certificateData = certificateSnapshot.data();
-        if (certificateData.requestId !== requestId || certificateData.studentId !== (current.studentId || current.id)) throw new HttpsError("failed-precondition", "El certificado no corresponde a esta persona y solicitud.");
-        transaction.update(certificateRef, { active: false, deleted: true, status: "Cancelado", deletedAt: serverTimestamp(), deletedByUid: actor.uid, deletedByName: actor.name, deletedByEmail: actor.email, updatedAt: serverTimestamp(), updatedByUid: actor.uid, updatedByName: actor.name, updatedByEmail: actor.email });
-      }
-      validationSnapshots.forEach(({ ref, snapshot }) => {
-        if (snapshot.exists && snapshot.data().requestId === requestId) transaction.update(ref, { active: false, deleted: true, status: "Cancelado", updatedAt: serverTimestamp() });
+      const { student: current, index } = findStudent(students, payload);
+      const certificate = await findCertificateRecord(transaction, db, requestId, current, {
+        certificateId: payload.certificateId,
       });
-      const nextStudents = students.filter((_, index) => index !== match.index);
-      const printedQuantity = nextStudents.filter((item) => ["Impreso", "Ambos"].includes(item.deliveryType)).length;
-      const digitalQuantity = nextStudents.filter((item) => ["Digital", "Ambos"].includes(item.deliveryType)).length;
+      const certificateData = certificate?.snapshot.data();
+      const studentId = current.studentId || current.id;
+      const certificateId = certificate?.ref.id || current.certificateId;
+      const folio = current.certificateFolio || cleanText(certificateData?.folio);
+      const validationCode = current.validationCode || cleanText(certificateData?.validationCode);
+      const delivered = [current.status, certificateData?.status].some((status) => normalizeName(status) === "entregado");
+      if (!actor.admin && delivered) {
+        throw new HttpsError("permission-denied", "Solo un administrador puede eliminar un certificado entregado.");
+      }
+
+      const batchRef = db.collection("certificateHistoryBatches").doc(requestId);
+      const validations = db.collection("publicCertificateValidations");
+      const [batchSnapshot, validationSnapshots] = await Promise.all([
+        transaction.get(batchRef),
+        folio || validationCode ? transaction.get(validations.where("requestId", "==", requestId)) : null,
+      ]);
+      const validationRefs = new Map();
+      for (const snapshot of validationSnapshots?.docs || []) {
+        const validation = snapshot.data();
+        const matchesCode = validationCode && validation.validationCode === validationCode;
+        const matchesLegacyFolio = folio && validation.folio === folio && (!validationCode || !validation.validationCode);
+        if (matchesCode || matchesLegacyFolio) {
+          validationRefs.set(snapshot.id, snapshot.ref);
+        }
+      }
+      // Algunas validaciones anteriores no llevan una solicitud, pero conservan su código exacto.
+      if (validationCode && !validationRefs.has(validationCode) && !validationCode.includes("/") && ![".", ".."].includes(validationCode)) {
+        const snapshot = await transaction.get(validations.doc(validationCode));
+        if (snapshot.exists && !snapshot.data().requestId && snapshot.data().validationCode === validationCode) {
+          validationRefs.set(snapshot.id, snapshot.ref);
+        }
+      }
+
+      const audit = {
+        updatedAt: serverTimestamp(), updatedByUid: actor.uid, updatedByName: actor.name, updatedByEmail: actor.email,
+      };
+      const retired = { active: false, deleted: true, status: "Cancelado" };
+      if (certificate) {
+        transaction.update(certificate.ref, {
+          ...retired, ...audit, deletedAt: serverTimestamp(),
+          deletedByUid: actor.uid, deletedByName: actor.name, deletedByEmail: actor.email,
+        });
+      }
+      for (const reference of validationRefs.values()) {
+        transaction.update(reference, { ...retired, updatedAt: audit.updatedAt });
+      }
       if (batchSnapshot.exists) {
         const batchData = batchSnapshot.data();
-        const certificateIds = (Array.isArray(batchData.certificateIds) ? batchData.certificateIds : []).filter((id) => id !== certificateId);
-        transaction.update(batchRef, { certificateIds, certificateCount: certificateIds.length, status: certificateIds.length ? "Mixto" : "Cancelado", updatedAt: serverTimestamp(), updatedByUid: actor.uid, updatedByName: actor.name, updatedByEmail: actor.email });
+        const certificateIds = (Array.isArray(batchData.certificateIds) ? batchData.certificateIds : [])
+          .filter((id) => id !== certificateId);
+        transaction.update(batchRef, {
+          certificateIds, certificateCount: certificateIds.length,
+          status: certificateIds.length ? batchData.status || "Generado" : "Cancelado", ...audit,
+        });
       }
+
+      const nextStudents = students.filter((_, studentIndex) => studentIndex !== index);
+      const printedQuantity = nextStudents.filter((item) => ["Impreso", "Ambos"].includes(item.deliveryType || "Impreso")).length;
+      const digitalQuantity = nextStudents.filter((item) => ["Digital", "Ambos"].includes(item.deliveryType)).length;
+      const summary = requestData.internalCertificateSummary;
+      const activeGroups = summary?.groups?.filter((group) => nextStudents.some((student) => student.groupId === group.groupId))
+        .map((group) => ({ ...group, recipientCount: nextStudents.filter((student) => student.groupId === group.groupId).length }));
       transaction.update(requestRef, {
         students: nextStudents,
+        certificateRosterRevision: Number(requestData.certificateRosterRevision || 0) + 1,
+        certificateFolioSequence: Math.max(Number(requestData.certificateFolioSequence || 0), nextSequence(students) - 1),
         requestedQuantity: nextStudents.length,
         printedQuantity,
         digitalQuantity,
         deliveryType: printedQuantity > 0 && digitalQuantity > 0 ? "Ambas" : digitalQuantity > 0 ? "Digital" : "Impresa",
-        updatedAt: serverTimestamp(), updatedByUid: actor.uid, updatedByName: actor.name, updatedByEmail: actor.email,
+        deliveredQuantity: Math.max(0, Math.min(nextStudents.length, Number(requestData.deliveredQuantity || 0) - Number(delivered))),
+        ...(activeGroups ? { internalCertificateSummary: {
+          ...summary,
+          groups: activeGroups,
+          groupCount: activeGroups.length,
+          templateCount: new Set(activeGroups.map((group) => group.templateId)).size,
+          documentCount: nextStudents.length,
+          uniqueRecipientCount: new Set(nextStudents.map((student) => normalizeName(student.name))).size,
+        } } : {}),
+        ...audit,
       });
-      return { requestId, certificateId, folio: current.certificateFolio, validationCode: current.validationCode, studentId: current.studentId || current.id, studentName: current.name, pdfStoragePath: cleanText(payload.pdfStoragePath || current.pdfStoragePath || certificateSnapshot?.data()?.pdfStoragePath), actor, requestData };
+      buildAudit(db, requestId, requestData, actor, "CERTIFICATE_DELETED", {
+        certificateId, folio, validationCode, studentId, studentName: current.name,
+        title: "Persona y certificado eliminados",
+        description: folio ? `Se eliminó a ${current.name} de la solicitud y se invalidó el folio ${folio}.`
+          : `Se eliminó a ${current.name} de la solicitud.`,
+      }, transaction);
+      return { requestId, certificateId, folio, studentId };
     });
-    const paths = [result.pdfStoragePath].filter(Boolean);
-    for (const path of paths) {
-      try { await bucket.file(path).delete({ ignoreNotFound: true }); } catch (error) { console.error("[certificate-delete] Storage cleanup pending", { path, message: error.message }); }
-    }
-    await buildAudit(db, requestId, result.requestData, result.actor, "CERTIFICATE_DELETED", { ...result, title: "Persona y certificado eliminados", description: `Se eliminó ${result.studentName}; folio ${result.folio} quedó inválido.` });
-    await updatePublicDocumentsByIdentity(
-      db,
-      requestId,
-      [result.folio, result.validationCode],
-      { active: false, deleted: true, status: "Cancelado", updatedAt: serverTimestamp() }
-    );
-    return { requestId, certificateId: result.certificateId, folio: result.folio, studentId: result.studentId };
   }
 
   async function updateCertificatePersonQr(request) {
