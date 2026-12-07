@@ -31,6 +31,7 @@ import {
   hydrateInternalGroupAssets,
   listInternalCertificateDrafts,
   loadDraftSignatureDataUrl,
+  loadInternalCertificateGroup,
   loadInternalCertificateGroups,
   refreshInternalCertificateGroupLayout,
   saveInternalCertificateDraft,
@@ -19929,13 +19930,17 @@ function RequestDetailCard({
   const regenerationGroup = internalGroups?.find((group) =>
     regenerationSelection?.requestId === request.id && regenerationSelection.groupId === group.groupId
   ) || internalGroups?.[0];
-  const regenerationStudents = certificateStudentsWithFolios.filter((student) => {
-    if (student.groupId !== regenerationGroup?.groupId) return false;
-    const certificate = getGeneratedCertificateRecordForStudent(student);
-    if (!canRegenerateInternalStudent(student, certificate)) return false;
-    const hasPdf = Boolean(getCertificatePdfStoragePath(certificate) || getCertificatePdfUrl(certificate) || student.pdfStoragePath);
-    return needsInternalCertificatePdfRefresh(student, regenerationGroup.layoutRevision, hasPdf);
-  });
+  function getStudentsToRegenerate(group, includeMissing = false) {
+    if (!group) return [];
+    return certificateStudentsWithFolios.filter((student) => {
+      if (student.groupId !== group.groupId) return false;
+      const certificate = getGeneratedCertificateRecordForStudent(student);
+      if (!canRegenerateInternalStudent(student, certificate)) return false;
+      const hasPdf = Boolean(getCertificatePdfStoragePath(certificate) || getCertificatePdfUrl(certificate) || student.pdfStoragePath);
+      return (includeMissing && !hasPdf) || needsInternalCertificatePdfRefresh(student, group.layoutRevision, hasPdf);
+    });
+  }
+  const regenerationStudents = getStudentsToRegenerate(regenerationGroup);
   const hasPendingRegeneration = certificateStudentsWithFolios.some(needsInternalRegeneration);
   const canCorrectLayout = internal && canGenerateFolios && !["Cancelada", "Entregada"].includes(effectiveStatus);
 
@@ -19987,16 +19992,72 @@ function RequestDetailCard({
     }
   }
 
-  async function buildAndStoreStudentCertificatePdf(student, { isRegeneration = false } = {}) {
+  async function refreshAndRegenerateAllInternalGroups() {
+    if (!canCorrectLayout || !internalGroups?.length || !certificateStudentsWithFolios.length ||
+        internalCorrectionInProgress.current || bulkCertificateWorking) return;
+    if (!window.confirm(`¿Cargar las plantillas guardadas y regenerar los PDF pendientes o desactualizados de los ${internalGroups.length} grupos? Se conservarán los folios y códigos QR.`)) return;
+
+    internalCorrectionInProgress.current = true;
+    setBulkCertificateWorking(true);
+    const failures = [];
+    let regenerated = 0;
+    let loaded = 0;
+    try {
+      for (const [index, group] of internalGroups.entries()) {
+        const label = `Grupo ${index + 1} de ${internalGroups.length} · ${group.template?.name || "Plantilla"}`;
+        setBulkCertificateMessage(`${label}. Cargando la plantilla guardada…`);
+        let updatedGroup;
+        try {
+          const result = await refreshInternalCertificateGroupLayout(request.id, group.groupId);
+          updatedGroup = Number(group.layoutRevision || 0) === result.revision
+            ? group
+            : await loadInternalCertificateGroup(request.id, group.groupId);
+          loaded += 1;
+          setLoadedGroupResult((current) => current?.requestId === request.id && current.groups ? {
+            requestId: request.id,
+            groups: current.groups.map((item) => item.groupId === updatedGroup.groupId ? updatedGroup : item),
+          } : current);
+        } catch (error) {
+          failures.push(`${label}. No se pudo cargar la plantilla. ${error.message || ""}`);
+          continue;
+        }
+
+        const pending = getStudentsToRegenerate(updatedGroup, true);
+        for (const [position, student] of pending.entries()) {
+          setBulkCertificateMessage(`${label}. Regenerando ${position + 1} de ${pending.length} · ${student.name}`);
+          try {
+            const documentRequest = resolveInternalCertificateContext(request, student, [updatedGroup]);
+            await buildAndStoreStudentCertificatePdf(student, { isRegeneration: true, documentRequest });
+            regenerated += 1;
+          } catch (error) {
+            failures.push(`${label} · ${student.name}. ${error.message || "No se pudo regenerar el PDF."}`);
+          }
+        }
+      }
+
+      const summary = `${loaded} de ${internalGroups.length} grupos revisados. ${regenerated} PDF(s) actualizados.`;
+      const missingFolios = students.filter((student) => canRegenerateInternalStudent(student) && !student.certificateFolio).length;
+      const folioMessage = missingFolios ? ` ${missingFolios} documento(s) siguen pendientes de folio.` : "";
+      setBulkCertificateMessage(failures.length
+        ? `${summary}${folioMessage} Pendientes de reintentar (${failures.length}). ${failures.slice(0, 5).join(" ")}${failures.length > 5 ? " …" : ""}`
+        : regenerated
+          ? `${summary} Se conservaron los folios y códigos QR.${folioMessage}`
+          : `${summary} Los PDF con folio ya estaban actualizados.${folioMessage}`);
+    } finally {
+      internalCorrectionInProgress.current = false;
+      setBulkCertificateWorking(false);
+    }
+  }
+
+  async function buildAndStoreStudentCertificatePdf(student, { isRegeneration = false, documentRequest = null } = {}) {
     if (!canGenerateFolios) {
       throw new Error("No tienes permisos para generar o guardar certificados en esta solicitud.");
     }
 
-    const documentRequest = resolveStudentRequest(student);
-    if (!documentRequest) throw new Error("No se pudo leer el grupo de este destinatario.");
+    const renderRequest = documentRequest || resolveStudentRequest(student);
+    if (!renderRequest) throw new Error("No se pudo leer el grupo de este destinatario.");
     const element = bulkCertificateRefs.current?.[student.id];
-
-    if (!element) {
+    if (!documentRequest && !element) {
       throw new Error(`No se encontró la vista oculta del certificado de ${student.name}.`);
     }
 
@@ -20009,25 +20070,27 @@ function RequestDetailCard({
         validationCode: student.validationCode,
         folio: student.certificateFolio,
       },
-      request: documentRequest,
+      request: renderRequest,
       student,
       preferStored: false,
-      buildPdfBlob: () => buildCertificatePdfBlobFromElement(element),
+      buildPdfBlob: () => documentRequest
+        ? buildDetachedCertificatePdfBlob({ request: renderRequest, student: addInternalStudentQr(student) })
+        : buildCertificatePdfBlobFromElement(element),
     });
     const pdfBlob = pdfDocument.blob;
     const { pdfUrl, pdfStoragePath } = await saveGeneratedCertificatePdfBlob({
-      request: documentRequest,
+      request: renderRequest,
       student,
       fileName,
       pdfBlob,
     });
 
     await onRegisterGeneratedCertificate({
-      request: documentRequest,
+      request: renderRequest,
       student,
       certificateTemplate: internal ? null : selectedCertificateTemplate,
-      principalName: internal ? documentRequest.principalSignerName : selectedPrincipalSigner?.name || request.principalSignerName || "",
-      teacherName: internal ? documentRequest.teacherSignerName : selectedTeacherSigner?.name || request.teacherSignerName || request.teacherName || "",
+      principalName: internal ? renderRequest.principalSignerName : selectedPrincipalSigner?.name || request.principalSignerName || "",
+      teacherName: internal ? renderRequest.teacherSignerName : selectedTeacherSigner?.name || request.teacherSignerName || request.teacherName || "",
       fileName,
       pdfUrl,
       pdfStoragePath,
@@ -20988,7 +21051,16 @@ function RequestDetailCard({
                 {canCorrectLayout && regenerationGroup && (
                   <div className="request-detail-note">
                     <strong>Corregir plantilla y regenerar PDFs</strong>
-                    <p>Si la vista previa está bien, puedes regenerar los PDF con el mismo diseño. Si editaste la plantilla, carga primero la versión corregida y revisa la vista previa.</p>
+                    <p>Carga las versiones guardadas en Plantillas y actualiza los PDF de toda la solicitud. Mantén abierta esta pantalla mientras se procesan.</p>
+                    <button
+                      type="button"
+                      className="visual-primary-button"
+                      disabled={bulkCertificateWorking || Boolean(generatingStudentId) || !certificateStudentsWithFolios.length}
+                      onClick={refreshAndRegenerateAllInternalGroups}
+                    >
+                      Cargar plantillas y regenerar todos
+                    </button>
+                    <p>Para revisar o actualizar un solo grupo, selecciónalo aquí.</p>
                     <div className="request-bulk-certificate-buttons">
                       <label>
                         Grupo
@@ -21017,7 +21089,7 @@ function RequestDetailCard({
               </div>
 
               {bulkCertificateMessage && (
-                <div className="message-box request-bulk-certificate-message">
+                <div className="message-box request-bulk-certificate-message" role="status">
                   {bulkCertificateMessage}
                 </div>
               )}
