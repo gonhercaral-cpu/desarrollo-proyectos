@@ -20358,13 +20358,7 @@ function RequestDetailCard({
           )}.pdf`;
         let pdfBlob = null;
 
-        /*
-          No descargamos el PDF ya guardado desde Storage para armar el ZIP,
-          porque Firebase Storage puede bloquear esa lectura desde localhost por CORS.
-          En su lugar, generamos el PDF desde la plantilla que ya está cargada en el sistema.
-          Si el alumno todavía no tiene PDF original guardado, además lo guardamos en Storage.
-        */
-        if (internal && getCertificatePdfStoragePath(record)) {
+        if (getCertificatePdfStoragePath(record) || student.pdfStoragePath) {
           const stored = await resolveCertificatePdfDocument({
             certificate: record, request, student, loadStoredPdf: loadStoredCertificatePdfBlob,
             buildPdfBlob: () => buildCertificatePdfBlobFromElement(bulkCertificateRefs.current[student.id]),
