@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
   groupInternalStudentsForPrint,
   isInternalCertificateRequest,
+  needsInternalCertificatePdfRefresh,
   resolveInternalCertificateContext,
 } from "../src/utils/internalCertificateContext.js";
 
@@ -79,6 +80,14 @@ describe("contexto de render por alumno de solicitudes internas", () => {
 
   it("devuelve null si el grupo del alumno no existe", () => {
     assert.equal(resolveInternalCertificateContext(request, { id: "x", groupId: "nope" }, groups), null);
+  });
+
+  it("permite corregir PDFs previos sin que cambie la plantilla", () => {
+    assert.equal(needsInternalCertificatePdfRefresh({}, 0, true), true);
+    assert.equal(needsInternalCertificatePdfRefresh({}, 0, false), false);
+    assert.equal(needsInternalCertificatePdfRefresh({ internalPdfRenderVersion: 1 }, 0, true), false);
+    assert.equal(needsInternalCertificatePdfRefresh({ internalPdfRenderVersion: 1 }, 1, true), true);
+    assert.equal(needsInternalCertificatePdfRefresh({ internalPdfRenderVersion: 1, internalLayoutRevision: 1 }, 1, true), false);
   });
 
   it("agrupa para impresión por hoja física sin mezclar tamaños y por plantilla", () => {

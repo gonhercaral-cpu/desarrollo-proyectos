@@ -36,7 +36,13 @@ import {
   saveInternalCertificateDraft,
   submitInternalCertificateRequest,
 } from "../services/internalCertificateService";
-import { groupInternalStudentsForPrint, isInternalCertificateRequest, resolveInternalCertificateContext } from "../utils/internalCertificateContext";
+import {
+  groupInternalStudentsForPrint,
+  INTERNAL_CERTIFICATE_PDF_RENDER_VERSION,
+  isInternalCertificateRequest,
+  needsInternalCertificatePdfRefresh,
+  resolveInternalCertificateContext,
+} from "../utils/internalCertificateContext";
 import { markEntityNotificationsRead } from "../services/notificationsService";
 import { useAuth } from "../context/AuthContext";
 import { IssuedDocumentAction, RequestProductionStatus } from "../components/print-production/IssuedDocumentActions";
@@ -2291,6 +2297,7 @@ function normalizeRequestStudents(students) {
         },
         internalRecipient: true,
         internalLayoutRevision: Number(student.internalLayoutRevision || 0),
+        internalPdfRenderVersion: Number(student.internalPdfRenderVersion || 0),
       } : {}),
       certificateId,
       certificateRecordId: certificateId,
@@ -8917,7 +8924,10 @@ export default function PrintShop({ operationalNotifications = [] }) {
             pdfUrl: pdfUrl || currentStudent.pdfUrl || "",
             pdfStoragePath: pdfStoragePath || currentStudent.pdfStoragePath || "",
             generationStatus: "ready",
-            ...(internal ? { internalLayoutRevision } : {}),
+            ...(internal ? {
+              internalLayoutRevision,
+              internalPdfRenderVersion: INTERNAL_CERTIFICATE_PDF_RENDER_VERSION,
+            } : {}),
             certificateGeneratedAt: currentStudent.certificateGeneratedAt || currentStudent.generatedAt || existingCertificate?.generatedAt || nowIso,
             certificateGeneratedByUid: auditUser.uid,
             certificateGeneratedByName: auditUser.name,
@@ -8968,6 +8978,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
       active: true,
       deleted: false,
       generationStatus: "ready",
+      ...(internal ? { internalPdfRenderVersion: INTERNAL_CERTIFICATE_PDF_RENDER_VERSION } : {}),
       pdfFileName: fileName || "",
       pdfUrl: pdfUrl || existingCertificate?.pdfUrl || "",
       pdfStoragePath: pdfStoragePath || existingCertificate?.pdfStoragePath || "",
@@ -9037,7 +9048,9 @@ export default function PrintShop({ operationalNotifications = [] }) {
           throw new Error("El documento está cancelado.");
         }
         const hasPdf = Boolean(existing.pdfStoragePath || saved?.pdfStoragePath);
-        if (hasPdf && (!isRegeneration || existing.internalLayoutRevision === internalLayoutRevision)) return false;
+        if (hasPdf && (!isRegeneration || !needsInternalCertificatePdfRefresh(existing, internalLayoutRevision, hasPdf))) {
+          return false;
+        }
         const replacement = nextStudents.find((item) => item.id === student.id);
         const status = saved?.status === "Entregado" || existing.status === "Entregado" ? "Entregado" : "Generado";
         certificatePayload.status = status;
@@ -19902,10 +19915,13 @@ function RequestDetailCard({
     }
   );
 
+  function canRegenerateInternalStudent(student, certificate = getGeneratedCertificateRecordForStudent(student)) {
+    return internal && student.status !== "Cancelado" && certificate?.deleted !== true &&
+      certificate?.active !== false && certificate?.status !== "Cancelado";
+  }
+
   function needsInternalRegeneration(student) {
-    if (!internal || student.status === "Cancelado") return false;
-    const saved = getGeneratedCertificateRecordForStudent(student);
-    if (saved?.deleted === true || saved?.active === false || saved?.status === "Cancelado") return false;
+    if (!canRegenerateInternalStudent(student)) return false;
     const group = internalGroups?.find((item) => item.groupId === student.groupId);
     return Number(group?.layoutRevision || 0) > student.internalLayoutRevision;
   }
@@ -19913,9 +19929,13 @@ function RequestDetailCard({
   const regenerationGroup = internalGroups?.find((group) =>
     regenerationSelection?.requestId === request.id && regenerationSelection.groupId === group.groupId
   ) || internalGroups?.[0];
-  const regenerationStudents = certificateStudentsWithFolios.filter((student) =>
-    student.groupId === regenerationGroup?.groupId && needsInternalRegeneration(student)
-  );
+  const regenerationStudents = certificateStudentsWithFolios.filter((student) => {
+    if (student.groupId !== regenerationGroup?.groupId) return false;
+    const certificate = getGeneratedCertificateRecordForStudent(student);
+    if (!canRegenerateInternalStudent(student, certificate)) return false;
+    const hasPdf = Boolean(getCertificatePdfStoragePath(certificate) || getCertificatePdfUrl(certificate) || student.pdfStoragePath);
+    return needsInternalCertificatePdfRefresh(student, regenerationGroup.layoutRevision, hasPdf);
+  });
   const hasPendingRegeneration = certificateStudentsWithFolios.some(needsInternalRegeneration);
   const canCorrectLayout = internal && canGenerateFolios && !["Cancelada", "Entregada"].includes(effectiveStatus);
 
@@ -19943,7 +19963,7 @@ function RequestDetailCard({
 
   async function regenerateInternalGroupPdfs() {
     if (!canCorrectLayout || !regenerationStudents.length || internalCorrectionInProgress.current || bulkCertificateWorking) return;
-    if (!window.confirm(`¿Regenerar ${regenerationStudents.length} PDF(s) con el diseño de la vista previa? Se conservarán los folios y códigos QR.`)) return;
+    if (!window.confirm(`¿Reemplazar ${regenerationStudents.length} PDF(s) con el diseño de la vista previa? Se conservarán los folios y códigos QR.`)) return;
     internalCorrectionInProgress.current = true;
     setBulkCertificateWorking(true);
     const failed = [];
@@ -20968,7 +20988,7 @@ function RequestDetailCard({
                 {canCorrectLayout && regenerationGroup && (
                   <div className="request-detail-note">
                     <strong>Corregir plantilla y regenerar PDFs</strong>
-                    <p>Guarda los ajustes en Plantillas. Después carga aquí el diseño actualizado, revisa la vista previa y reemplaza los PDF del grupo.</p>
+                    <p>Si la vista previa está bien, puedes regenerar los PDF con el mismo diseño. Si editaste la plantilla, carga primero la versión corregida y revisa la vista previa.</p>
                     <div className="request-bulk-certificate-buttons">
                       <label>
                         Grupo
@@ -22542,6 +22562,10 @@ function CertificatePreviewCard({
         `${student.certificateFolio || "certificado"}-${student.name || "alumno"}`
       );
       const finalFileName = `${fileName}.pdf`;
+      const hasStoredPdf = Boolean(student.pdfUrl || student.pdfStoragePath);
+      const internal = isInternalCertificateRequest(request);
+      const refreshStoredPdf = internal && hasStoredPdf &&
+        needsInternalCertificatePdfRefresh(student, request.internalLayoutRevision, hasStoredPdf);
       const pdfDocument = await resolveCertificatePdfDocument({
         certificate: {
           id: student.certificateRecordId || student.validationCode || student.certificateFolio,
@@ -22552,10 +22576,16 @@ function CertificatePreviewCard({
         },
         request,
         student,
-        preferStored: Boolean(student.pdfUrl || student.pdfStoragePath),
+        preferStored: hasStoredPdf && !refreshStoredPdf,
+        ...(internal ? { loadStoredPdf: loadStoredCertificatePdfBlob } : {}),
         buildPdfBlob: () => buildCertificatePdfBlobFromElement(element),
       });
       const pdfBlob = pdfDocument.blob;
+      if (internal && pdfDocument.source === "storage") {
+        downloadBlobFile(pdfBlob, finalFileName);
+        setGenerationMessage("PDF descargado correctamente.");
+        return;
+      }
       let pdfUrl = "";
       let pdfStoragePath = "";
       let storageWarning = "";
@@ -22591,6 +22621,7 @@ function CertificatePreviewCard({
             fileName: finalFileName,
             pdfUrl,
             pdfStoragePath,
+            isRegeneration: refreshStoredPdf,
           });
 
           setGenerationMessage(

@@ -2,6 +2,14 @@ import { getCertificatePage } from "./certificatePage.js";
 
 export const INTERNAL_CERTIFICATE_REQUEST_KIND = "internal-certificates";
 
+// La versión inicial tenía el desajuste de línea base del exportador.
+export const INTERNAL_CERTIFICATE_PDF_RENDER_VERSION = 1;
+
+export function needsInternalCertificatePdfRefresh(student, layoutRevision, hasPdf) {
+  if (Number(student?.internalLayoutRevision || 0) < Number(layoutRevision || 0)) return true;
+  return hasPdf && Number(student?.internalPdfRenderVersion || 0) < INTERNAL_CERTIFICATE_PDF_RENDER_VERSION;
+}
+
 // Slots con campos planos heredados por el motor de render actual (principal*/teacher*).
 const LEGACY_SIGNATURE_SLOTS = {
   principalSignature: "principal",
