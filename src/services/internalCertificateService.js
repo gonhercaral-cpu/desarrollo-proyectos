@@ -39,6 +39,13 @@ export async function generateInternalCertificateFolios({ requestId, groupId = "
   return run(generateFoliosCallable, { requestId, groupId, studentIds }, "No se pudieron asignar los folios.");
 }
 
+const addRecipientsCallable = callable("addInternalCertificateRecipients");
+
+export async function addInternalCertificateRecipients(payload) {
+  const result = await addRecipientsCallable(payload);
+  return result.data;
+}
+
 export async function refreshInternalCertificateGroupLayout(requestId, groupId) {
   return run(callable("refreshInternalCertificateGroupLayout"), { requestId, groupId }, "No se pudo cargar la plantilla corregida.");
 }

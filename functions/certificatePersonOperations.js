@@ -395,6 +395,7 @@ function createCertificatePersonHandlers({ db, FieldValue, Timestamp, logger = c
     if (name.length > 160) throw new HttpsError("invalid-argument", "El nombre es demasiado largo.");
 
     const requestRef = db.collection("printRequests").doc(requestId);
+    const deliveryType = cleanText(payload.deliveryType) || "Impreso";
     const operationId = cleanText(payload.operationId);
     const operationRef = operationId ? db.collection("certificatePersonOperations").doc(operationId) : null;
     const result = await db.runTransaction(async (transaction) => {
@@ -411,10 +412,14 @@ function createCertificatePersonHandlers({ db, FieldValue, Timestamp, logger = c
           if (operationData.requestId !== requestId || operationData.type !== "add") {
             throw new HttpsError("failed-precondition", "El identificador de operacion pertenece a otra alta.");
           }
+          if (operationData.result.student.name !== name || operationData.result.student.deliveryType !== deliveryType) {
+            throw new HttpsError("failed-precondition", "Esta persona ya se agregó. Abre una nueva captura para cambiar sus datos.");
+          }
           return operationData.result;
         }
       }
       const students = Array.isArray(requestData.students) ? requestData.students : [];
+      if (requestData.status === "Cancelada") throw new HttpsError("failed-precondition", "La solicitud está cancelada.");
       const duplicate = students.some((student) => normalizeName(student?.name || student?.nombre) === normalizeName(name));
       if (duplicate && payload.allowDuplicate !== true) {
         throw new HttpsError("already-exists", "Ya existe una persona con ese nombre. Confirma para agregarla de todos modos.", { duplicateName: true });
@@ -437,7 +442,7 @@ function createCertificatePersonHandlers({ db, FieldValue, Timestamp, logger = c
         id: studentId,
         studentId,
         name,
-        deliveryType: cleanText(payload.deliveryType) || "Impreso",
+        deliveryType,
         status: "Pendiente",
         certificateId,
         certificateRecordId: certificateId,

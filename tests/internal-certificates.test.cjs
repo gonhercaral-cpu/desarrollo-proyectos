@@ -229,4 +229,31 @@ integrationTest("el envío, la asignación de folios y la corrección del diseñ
 
   await requestRef.update({ status: "Entregada" });
   await assert.rejects(handlers.refreshGroupLayout({ auth, data: correction }), { code: "failed-precondition" });
+
+  const addition = {
+    ...correction, operationId: "pedir-documentos-omitidos",
+    recipients: [
+      { id: "omitida", name: "María Faltante", deliveryType: "Digital" },
+      { id: "omitido", name: "Juan Faltante", deliveryType: "Impreso" },
+    ],
+  };
+  await assert.rejects(handlers.addRecipients({ auth: { uid: "unassigned" }, data: addition }), { code: "permission-denied" });
+  const added = await Promise.all([1, 2].map(() => handlers.addRecipients({ auth, data: addition })));
+  assert.deepEqual(added[0], added[1]);
+  const appended = (await requestRef.get()).data();
+  assert.deepEqual(appended.students.slice(0, before.students.length), before.students);
+  assert.equal(appended.status, "Entregada");
+  assert.equal(appended.requestedQuantity, 4);
+  assert.equal(appended.digitalQuantity, before.digitalQuantity + 1);
+  assert.equal(appended.internalCertificateSummary.groups[0].recipientCount, 4);
+  assert.deepEqual((await group.ref.get()).data(), revised);
+  assert.ok(appended.students.slice(2).every((student) => student.groupId === group.id && !student.certificateFolio));
+  const individual = await handlers.generateFolios({ auth, data: { requestId: requestRef.id, studentIds: [added[0].studentIds[0]] } });
+  assert.equal(individual.assigned.length, 1);
+  assert.equal(individual.assigned[0].studentId, added[0].studentIds[0]);
+  assert.equal((await requestRef.get()).data().students.find((student) => student.id === added[0].studentIds[1]).certificateFolio, "");
+  await assert.rejects(handlers.addRecipients({
+    auth, data: { ...addition, operationId: "otra-operacion" },
+  }), (error) => error.code === "failed-precondition" && error.details.duplicateName);
+
 });

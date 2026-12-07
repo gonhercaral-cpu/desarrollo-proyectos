@@ -13,6 +13,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   onSnapshot,
   orderBy,
@@ -27,6 +28,7 @@ import {
 import { deleteObject, getBytes, getDownloadURL, ref as storageRef, uploadBytes } from "firebase/storage";
 import { db, storage } from "../services/firebase";
 import {
+  addInternalCertificateRecipients,
   generateInternalCertificateFolios,
   hydrateInternalGroupAssets,
   listInternalCertificateDrafts,
@@ -8893,6 +8895,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
     pdfUrl = "",
     pdfStoragePath = "",
     isRegeneration = false,
+    forceRegeneration = false,
   }) {
     if (!request?.id || !student?.id) {
       throw new Error("No se encontró la solicitud o el alumno para registrar el certificado.");
@@ -9046,17 +9049,22 @@ export default function PrintShop({ operationalNotifications = [] }) {
         if (!group.exists() || Number(group.data().layoutRevision || 0) !== internalLayoutRevision) {
           throw new Error("El diseño cambió durante la generación. Vuelve a abrir la solicitud y reintenta.");
         }
-        if (["Cancelada", "Entregada"].includes(requestData.status)) {
-          throw new Error("La solicitud ya está cerrada.");
-        }
         const saved = certificate.data();
         if (saved?.deleted === true || saved?.active === false || saved?.status === "Cancelado" || existing.status === "Cancelado") {
           throw new Error("El documento está cancelado.");
         }
-        const hasPdf = Boolean(existing.pdfStoragePath || saved?.pdfStoragePath);
-        if (hasPdf && (!isRegeneration || !needsInternalCertificatePdfRefresh(existing, internalLayoutRevision, hasPdf))) {
-          return false;
+        const originalPath = existing.pdfStoragePath || saved?.pdfStoragePath || "";
+        const hasPdf = Boolean(originalPath);
+        if (requestData.status === "Cancelada" ||
+            (requestData.status === "Entregada" && (hasPdf || existing.status === "Entregado" || saved?.status === "Entregado"))) {
+          throw new Error("Solo se pueden generar documentos nuevos en una solicitud entregada.");
         }
+        if (forceRegeneration && originalPath && originalPath !== student.pdfStoragePath && originalPath !== pdfStoragePath) {
+          throw new Error("El PDF cambió durante la generación. Vuelve a intentarlo.");
+        }
+        if (hasPdf && (!isRegeneration || (forceRegeneration
+          ? originalPath === pdfStoragePath && !needsInternalCertificatePdfRefresh(existing, internalLayoutRevision, hasPdf)
+          : !needsInternalCertificatePdfRefresh(existing, internalLayoutRevision, hasPdf)))) return false;
         const replacement = nextStudents.find((item) => item.id === student.id);
         const status = saved?.status === "Entregado" || existing.status === "Entregado" ? "Entregado" : "Generado";
         certificatePayload.status = status;
@@ -9077,7 +9085,15 @@ export default function PrintShop({ operationalNotifications = [] }) {
         if (!latest || Number(latest.certificateRosterRevision || 0) !== Number(request.certificateRosterRevision || 0)) {
           throw new Error("La lista de destinatarios cambió. Vuelve a revisar la solicitud.");
         }
-        writeCertificate(transaction, nextStudents);
+        const currentStudents = normalizeRequestStudents(latest.students || []);
+        const existing = currentStudents.find((item) => item.id === student.id);
+        if (!existing || existing.validationCode !== student.validationCode || existing.status === "Cancelado") {
+          throw new Error("El destinatario cambió durante la generación.");
+        }
+        const replacement = nextStudents.find((item) => item.id === student.id);
+        writeCertificate(transaction, currentStudents.map((item) =>
+          item.id === student.id ? { ...item, ...replacement } : item
+        ));
       });
     }
     await createPrintshopLog({
@@ -9840,6 +9856,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
 
     const cleanDrafts = (Array.isArray(newPeopleDrafts) ? newPeopleDrafts : [])
       .map((draft) => ({
+        id: draft?.id,
         name: String(draft?.name || "").trim(),
         deliveryType: studentDeliveryTypes.includes(draft?.deliveryType) ? draft.deliveryType : "Impreso",
       }))
@@ -9858,7 +9875,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
       const newStudentsWithFolios = [];
 
       for (const draft of cleanDrafts) {
-        const operationId = `add-${currentRequest.id}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+        const operationId = `add-${draft.id || crypto.randomUUID()}`;
         let result;
         try {
           // eslint-disable-next-line no-await-in-loop
@@ -10062,8 +10079,9 @@ export default function PrintShop({ operationalNotifications = [] }) {
     }
   }
 
-  async function generateAllStudentFolios() {
+  async function generateAllStudentFolios(studentIds) {
     const currentRequest = selectedRequest;
+    const selectedIds = Array.isArray(studentIds) ? new Set(studentIds) : null;
     if (isInternalCertificateRequest(currentRequest)) {
       if (!canCurrentUserManageRequestStudents(currentRequest)) return;
       setGeneratingStudentId("all");
@@ -10071,7 +10089,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
       try {
         const result = await generateInternalCertificateFolios({
           requestId: currentRequest.id,
-          studentIds: null,
+          studentIds: selectedIds ? [...selectedIds] : null,
         });
         setRequestMessage(`${result.assigned?.length || 0} folios asignados · ${result.pendingCount || 0} pendientes.`);
       } catch (error) {
@@ -10085,7 +10103,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
     if (!validateStudentsReadyForFolios(currentRequest)) return;
 
     const currentStudents = normalizeRequestStudents(currentRequest.students || []);
-    const pendingStudents = currentStudents.filter((student) => !student.certificateFolio);
+    const pendingStudents = currentStudents.filter((student) => !student.certificateFolio && (!selectedIds || selectedIds.has(student.id)));
 
     if (pendingStudents.length === 0) {
       setRequestMessage("Todos los alumnos ya tienen folio y QR de validación.");
@@ -10104,7 +10122,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
       for (let index = 0; index < currentStudents.length; index += 1) {
         const student = currentStudents[index];
 
-        if (student.certificateFolio) {
+        if (student.certificateFolio || (selectedIds && !selectedIds.has(student.id))) {
           nextStudents.push(student);
         } else {
           const folioIndex = lastSequence || index;
@@ -19758,6 +19776,9 @@ function RequestDetailCard({
   const [addPeopleStep, setAddPeopleStep] = useState("form");
   const [addPeopleDrafts, setAddPeopleDrafts] = useState([{ localId: "draft-0", name: "", deliveryType: "Impreso" }]);
   const [addPeopleMessage, setAddPeopleMessage] = useState("");
+  const [addPeopleGroupId, setAddPeopleGroupId] = useState("");
+  const addPeopleOperationId = useRef("");
+  const [certificateSelection, setCertificateSelection] = useState(null);
   const addPeopleSubmittingRef = useRef(false);
   const [editingStudentId, setEditingStudentId] = useState("");
   const [editingStudentName, setEditingStudentName] = useState("");
@@ -19826,9 +19847,8 @@ function RequestDetailCard({
     selectedRole === "collaborator";
   const canEditCertificateProductionFields =
     canEditAdministrativeFields || canEditOperationalFields;
-  const canAddCertificatePerson =
-    !internal && typeof onAddStudentsAfterClosure === "function" &&
-    canManageStudents;
+  const canAddCertificatePerson = canManageStudents && effectiveStatus !== "Cancelada" &&
+    (internal ? Boolean(internalGroups?.length) : typeof onAddStudentsAfterClosure === "function");
   const canEditRequestDetails = Boolean(
     !internal && selectedRequestId &&
     typeof onSavePrintRequest === "function" &&
@@ -19843,6 +19863,18 @@ function RequestDetailCard({
     const certificate = getGeneratedCertificateRecordForStudent(student);
     return normalizeCertificateStatus(student.status) !== "Cancelado" && certificate?.status !== "Cancelado";
   });
+  const selectedIds = certificateSelection?.requestId === request.id ? certificateSelection.ids : [];
+  const selectedRecipients = activeCertificateStudents.filter((student) => selectedIds.includes(student.id));
+  const recipientActionsBusy = bulkCertificateWorking || Boolean(studentActionId || generatingStudentId) || savingStudents;
+  const canSelectRecipients = canManageStudents && effectiveStatus !== "Cancelada";
+  const canGenerateSelected = canGenerateFolios && effectiveStatus !== "Cancelada";
+
+  function selectRecipient(studentId, checked) {
+    setCertificateSelection({
+      requestId: request.id,
+      ids: checked ? [...new Set([...selectedIds, studentId])] : selectedIds.filter((id) => id !== studentId),
+    });
+  }
   const activeInternalGroups = internalGroups?.filter((group) =>
     activeCertificateStudents.some((student) => student.groupId === group.groupId)
   );
@@ -19861,7 +19893,10 @@ function RequestDetailCard({
     typeof onResetCertificateFolios === "function";
 
   function openAddPeoplePanel() {
-    setAddPeopleDrafts([{ localId: `draft-${Date.now()}`, name: "", deliveryType: "Impreso" }]);
+    const group = activeInternalGroups?.[0] || internalGroups?.[0];
+    setAddPeopleGroupId(group?.groupId || "");
+    addPeopleOperationId.current = crypto.randomUUID();
+    setAddPeopleDrafts([{ localId: crypto.randomUUID(), name: "", deliveryType: group?.deliveryType || "Impreso" }]);
     setAddPeopleStep("form");
     setAddPeopleMessage("");
     setAddPeoplePanelOpen(true);
@@ -19876,7 +19911,7 @@ function RequestDetailCard({
   function addDraftRow() {
     setAddPeopleDrafts((current) => [
       ...current,
-      { localId: `draft-${Date.now()}-${current.length}`, name: "", deliveryType: "Impreso" },
+      { localId: crypto.randomUUID(), name: "", deliveryType: internalGroups?.find((group) => group.groupId === addPeopleGroupId)?.deliveryType || "Impreso" },
     ]);
   }
 
@@ -19905,22 +19940,110 @@ function RequestDetailCard({
   }
 
   async function confirmAddPeople() {
-    if (addPeopleSubmittingRef.current || addingStudentsAfterClosure) return;
-
+    if (addPeopleSubmittingRef.current || addingStudentsAfterClosure || recipientActionsBusy) return;
     addPeopleSubmittingRef.current = true;
+    setBulkCertificateWorking(true);
+    setAddPeopleMessage("");
+    let added = false;
 
     try {
-      const result = await onAddStudentsAfterClosure(
-        validAddPeopleDrafts.map((draft) => ({ name: draft.name.trim(), deliveryType: draft.deliveryType }))
-      );
-
-      if (result?.success) {
-        closeAddPeoplePanel();
+      const recipients = validAddPeopleDrafts.map((draft) => ({
+        id: draft.localId, name: draft.name.trim(), deliveryType: draft.deliveryType,
+      }));
+      let ids;
+      if (internal) {
+        const payload = { requestId: request.id, groupId: addPeopleGroupId, recipients, operationId: addPeopleOperationId.current };
+        let result;
+        try {
+          result = await addInternalCertificateRecipients(payload);
+        } catch (error) {
+          if (!error.details?.duplicateName || !window.confirm(`${error.message} ¿Deseas conservar el nombre duplicado?`)) throw error;
+          result = await addInternalCertificateRecipients({ ...payload, allowDuplicate: true });
+        }
+        ids = result.studentIds;
       } else {
-        setAddPeopleStep("form");
+        const result = await onAddStudentsAfterClosure(recipients);
+        if (!result?.success) return;
+        ids = result.students.map((student) => student.id || student.studentId);
       }
+      added = true;
+      closeAddPeoplePanel();
+      setCertificateSelection({ requestId: request.id, ids });
+      await generateRecipientPdfs(ids);
+    } catch (error) {
+      if (added) setBulkCertificateMessage(`Se agregaron las personas. Reintenta generar los PDF desde la selección. ${error.message || ""}`);
+      else setAddPeopleMessage(error.message || "No se pudo agregar a las personas.");
     } finally {
       addPeopleSubmittingRef.current = false;
+      setBulkCertificateWorking(false);
+    }
+  }
+
+  async function generateRecipientPdfs(ids) {
+    const requestRef = doc(db, "printRequests", request.id);
+    const selected = new Set(ids);
+    const readRequest = async () => {
+      const snapshot = await getDocFromServer(requestRef);
+      if (!snapshot.exists() || snapshot.data().status === "Cancelada") throw new Error("La solicitud ya no está disponible.");
+      return { ...snapshot.data(), id: snapshot.id };
+    };
+
+    setBulkCertificateMessage("Preparando los folios y PDF de la selección…");
+    const before = await readRequest();
+    const pending = normalizeRequestStudents(before.students).filter((student) => selected.has(student.id) && !student.certificateFolio);
+    if (pending.length) {
+      const studentIds = pending.map((student) => student.id);
+      if (internal) await generateInternalCertificateFolios({ requestId: request.id, studentIds });
+      else await onGenerateAllStudentFolios(studentIds);
+    }
+
+    const latest = pending.length ? await readRequest() : before;
+    const targets = normalizeRequestStudents(latest.students).filter((student) => selected.has(student.id));
+    const groups = new Map();
+    const failed = [];
+    let completed = 0;
+    for (const [index, student] of targets.entries()) {
+      setBulkCertificateMessage(`Generando PDF ${index + 1} de ${targets.length} · ${student.name}`);
+      try {
+        if (!student.certificateFolio || !student.validationCode) throw new Error("Falta el folio o QR.");
+        if (normalizeCertificateStatus(student.status) === "Cancelado") throw new Error("El documento está cancelado.");
+        let documentRequest = latest;
+        if (internal) {
+          if (!groups.has(student.groupId)) groups.set(student.groupId, loadInternalCertificateGroup(request.id, student.groupId));
+          const group = await groups.get(student.groupId);
+          documentRequest = resolveInternalCertificateContext(latest, student, [group]);
+          if (!documentRequest) throw new Error("No se pudo cargar el diseño del grupo.");
+        }
+        const renderStudent = addInternalStudentQr({
+          ...student,
+          validationUrl: student.validationUrl || buildValidationUrl(student.validationCode),
+        });
+        await buildAndStoreStudentCertificatePdf(renderStudent, {
+          isRegeneration: Boolean(student.pdfStoragePath || student.pdfUrl || getCertificatePdfStoragePath(getGeneratedCertificateRecordForStudent(student))),
+          forceRegeneration: true, documentRequest,
+        });
+        completed += 1;
+      } catch (error) {
+        failed.push(`${student.name} (${error.message || "error al guardar el PDF"})`);
+      }
+    }
+    const missing = selected.size - targets.length;
+    setBulkCertificateMessage([
+      `${completed} PDF(s) listos. Los folios existentes se conservaron.`,
+      failed.length ? `Pendientes de reintentar: ${failed.slice(0, 5).join(", ")}${failed.length > 5 ? ` y ${failed.length - 5} más` : ""}.` : "",
+      missing ? `${missing} persona(s) ya no están en la solicitud.` : "",
+    ].filter(Boolean).join(" "));
+  }
+
+  async function generateSelectedRecipients(people) {
+    if (!canGenerateSelected || recipientActionsBusy || !people.length) return;
+    setBulkCertificateWorking(true);
+    try {
+      await generateRecipientPdfs(people.map((student) => student.id));
+    } catch (error) {
+      setBulkCertificateMessage(error.message || "No se pudo generar la selección.");
+    } finally {
+      setBulkCertificateWorking(false);
     }
   }
 
@@ -20076,7 +20199,7 @@ function RequestDetailCard({
     }
   }
 
-  async function buildAndStoreStudentCertificatePdf(student, { isRegeneration = false, documentRequest = null } = {}) {
+  async function buildAndStoreStudentCertificatePdf(student, { isRegeneration = false, forceRegeneration = false, documentRequest = null } = {}) {
     if (!canGenerateFolios) {
       throw new Error("No tienes permisos para generar o guardar certificados en esta solicitud.");
     }
@@ -20101,7 +20224,7 @@ function RequestDetailCard({
       student,
       preferStored: false,
       buildPdfBlob: () => documentRequest
-        ? buildDetachedCertificatePdfBlob({ request: renderRequest, student: addInternalStudentQr(student) })
+        ? buildDetachedCertificatePdfBlob({ request: renderRequest, student: internal ? addInternalStudentQr(student) : student })
         : buildCertificatePdfBlobFromElement(element),
     });
     const pdfBlob = pdfDocument.blob;
@@ -20122,6 +20245,7 @@ function RequestDetailCard({
       pdfUrl,
       pdfStoragePath,
       isRegeneration,
+      forceRegeneration,
     });
 
     return {
@@ -20200,58 +20324,39 @@ function RequestDetailCard({
     }
   }
 
-  async function regenerateStudent(student) {
-    const warning = normalizeCertificateStatus(student.status) === "Entregado"
-      ? "Este certificado ya fue entregado. Se reemplazará su PDF conservando folio e historial. ¿Continuar?"
-      : `¿Regenerar certificado de ${student.name} conservando el folio ${student.certificateFolio}?`;
-    if (!window.confirm(warning)) return;
-    try {
-      setStudentActionId(student.id);
-      await buildAndStoreStudentCertificatePdf(student, { isRegeneration: true });
-      setAddPeopleMessage("Certificado regenerado correctamente.");
-    } catch (error) {
-      console.error("No se pudo regenerar el certificado:", error);
-      try {
-        await markCertificatePersonGenerationFailed({
-          requestId: request.id,
-          studentId: student.studentId || student.id,
-          certificateId: student.certificateId || student.certificateRecordId,
-          folio: student.certificateFolio,
-          errorMessage: error?.message,
-        });
-      } catch (statusError) {
-        console.error("No se pudo marcar el fallo de generación:", statusError);
-      }
-      setAddPeopleMessage(error?.message || "No se pudo regenerar el certificado. El PDF anterior se conserva.");
-    } finally {
-      setStudentActionId("");
-    }
-  }
-
-  async function deleteStudent(student) {
-    if (bulkCertificateWorking || studentActionId || generatingStudentId || savingStudents) return;
-    const certificate = getGeneratedCertificateRecordForStudent(student);
-    const delivered = normalizeCertificateStatus(student.status) === "Entregado" || certificate?.status === "Entregado";
+  async function deleteSelectedRecipients(people) {
+    if (!canSelectRecipients || recipientActionsBusy || !people.length) return;
+    const delivered = people.some((student) => normalizeCertificateStatus(student.status) === "Entregado" ||
+      getGeneratedCertificateRecordForStudent(student)?.status === "Entregado");
     if (delivered && selectedRole !== "admin") {
-      setBulkCertificateMessage("Solo un administrador puede eliminar un certificado entregado.");
+      setBulkCertificateMessage("Solo un administrador puede dar de baja certificados entregados. Retíralos de la selección para continuar.");
       return;
     }
-    const confirmed = window.confirm(
-      `¿Dar de baja a ${student.name}${student.certificateFolio ? ` (folio ${student.certificateFolio})` : ""}? Quedará fuera de impresión, entrega e historial visible. Su QR dejará de ser válido y la baja se registrará en bitácora.${delivered ? "\n\nEl certificado ya fue entregado." : ""}`
-    );
-    if (!confirmed) return;
-    if (delivered && !window.confirm("Confirmación final: esta baja invalidará inmediatamente el QR y no reutilizará el folio. ¿Eliminar?")) return;
+    const description = people.length === 1 ? people[0].name : `${people.length} personas seleccionadas`;
+    if (!window.confirm(`¿Dar de baja a ${description}? Sus documentos saldrán del historial visible, la impresión y la entrega. Sus QR dejarán de ser válidos.`)) return;
+    if (delivered && !window.confirm("La selección incluye documentos entregados. ¿Confirmas la baja definitiva de sus folios?")) return;
 
+    setBulkCertificateWorking(true);
+    const removed = [];
+    const failed = [];
     try {
-      setStudentActionId(student.id);
-      setBulkCertificateMessage("");
-      await onDeleteStudent(student.id);
-      setBulkCertificateMessage(`${student.name} fue retirado de esta solicitud.`);
-    } catch (error) {
-      console.error("No se pudo eliminar la persona:", error);
-      setBulkCertificateMessage(error?.message || "No se pudo eliminar la persona. No se realizaron cambios parciales.");
+      for (const [index, student] of people.entries()) {
+        setBulkCertificateMessage(`Procesando baja ${index + 1} de ${people.length} · ${student.name}`);
+        try {
+          await onDeleteStudent(student.id);
+          removed.push(student.id);
+        } catch (error) {
+          failed.push(`${student.name} (${error.message || "error al registrar la baja"})`);
+        }
+      }
+      setCertificateSelection((current) => current?.requestId === request.id ? {
+        requestId: request.id, ids: current.ids.filter((id) => !removed.includes(id)),
+      } : current);
+      setBulkCertificateMessage(failed.length
+        ? `${removed.length} baja(s) registradas. Pendientes: ${failed.slice(0, 5).join(", ")}${failed.length > 5 ? ` y ${failed.length - 5} más` : ""}.`
+        : `${removed.length} baja(s) registradas. La lista de la solicitud se actualizó.`);
     } finally {
-      setStudentActionId("");
+      setBulkCertificateWorking(false);
     }
   }
 
@@ -20967,6 +21072,20 @@ function RequestDetailCard({
                   </p>
                 </div>
                 <div className="request-bulk-certificate-buttons">
+                  {canSelectRecipients && (
+                    <>
+                      <button type="button" className="visual-outline-button"
+                        disabled={recipientActionsBusy || !canGenerateSelected || !selectedRecipients.length}
+                        onClick={() => generateSelectedRecipients(selectedRecipients)}>
+                        Generar PDF de la selección{selectedRecipients.length ? ` (${selectedRecipients.length})` : ""}
+                      </button>
+                      <button type="button" className="danger-table-button"
+                        disabled={recipientActionsBusy || !selectedRecipients.length}
+                        onClick={() => deleteSelectedRecipients(selectedRecipients)}>
+                        Dar de baja selección{selectedRecipients.length ? ` (${selectedRecipients.length})` : ""}
+                      </button>
+                    </>
+                  )}
                   <button
                     type="button"
                     className="visual-primary-button"
@@ -21125,12 +21244,12 @@ Mariana Torres`}
                     </button>
                   </form>
                 </div>
-              ) : (
+              ) : !canSelectRecipients ? (
                 <div className="request-detail-note important">
                   <strong>Lista en solo lectura</strong>
                   <p>Solo el administrador o el responsable de producción asignado pueden modificar los alumnos.</p>
                 </div>
-              )}
+              ) : null}
 
               <div className="request-students-table-wrap">
                 {students.length === 0 ? (
@@ -21142,6 +21261,16 @@ Mariana Torres`}
                   <table className="visual-table request-students-table">
                     <thead>
                       <tr>
+                        {canSelectRecipients && (
+                          <th>
+                            <input type="checkbox" aria-label="Seleccionar todos los destinatarios"
+                              checked={activeCertificateStudents.length > 0 && selectedRecipients.length === activeCertificateStudents.length}
+                              disabled={recipientActionsBusy || !activeCertificateStudents.length}
+                              onChange={(event) => setCertificateSelection({
+                                requestId: request.id, ids: event.target.checked ? activeCertificateStudents.map((student) => student.id) : [],
+                              })} />
+                          </th>
+                        )}
                         <th>Alumno</th>
                         <th>Folio / QR</th>
                         <th>Tipo de entrega</th>
@@ -21155,6 +21284,14 @@ Mariana Torres`}
                           key={student.id}
                           className={previewStudent?.id === student.id ? "certificate-student-selected" : ""}
                         >
+                          {canSelectRecipients && (
+                            <td data-label="Seleccionar">
+                              <input type="checkbox" aria-label={`Seleccionar a ${student.name}`}
+                                checked={selectedIds.includes(student.id)}
+                                disabled={recipientActionsBusy || normalizeCertificateStatus(student.status) === "Cancelado"}
+                                onChange={(event) => selectRecipient(student.id, event.target.checked)} />
+                            </td>
+                          )}
                           <td data-label="Alumno">
                             <strong title={student.name}>{student.name}</strong>
                             {editingStudentId === student.id && (
@@ -21268,22 +21405,18 @@ Mariana Torres`}
                                       >
                                         Editar nombre
                                       </button>
-                                      {student.certificateFolio && canGenerateFolios && (
-                                        <button
-                                          type="button"
-                                          className="visual-outline-button"
-                                          disabled={studentActionId === student.id || savingStudents || Boolean(generatingStudentId)}
-                                          onClick={() => regenerateStudent(student)}
-                                        >
-                                          {studentActionId === student.id ? "Procesando..." : "Regenerar certificado"}
-                                        </button>
-                                      )}
                                     </>}
+                                    {canGenerateSelected && (
+                                      <button type="button" className="visual-outline-button" disabled={recipientActionsBusy}
+                                        onClick={() => generateSelectedRecipients([student])}>
+                                        {student.pdfStoragePath || student.pdfUrl ? "Regenerar PDF" : "Generar PDF"}
+                                      </button>
+                                    )}
                                     <button
                                       type="button"
                                       className="danger-table-button"
                                       disabled={bulkCertificateWorking || savingStudents || Boolean(generatingStudentId || studentActionId)}
-                                      onClick={() => deleteStudent(student)}
+                                      onClick={() => deleteSelectedRecipients([student])}
                                     >
                                       {student.certificateFolio ? "Dar de baja certificado" : "Quitar de la solicitud"}
                                     </button>
@@ -21308,11 +21441,20 @@ Mariana Torres`}
               {canAddCertificatePerson && addPeoplePanelOpen && (
                 <div className="request-detail-note important request-add-people-section">
                   <strong>Agregar personas faltantes</strong>
-                  <p>
-                    Agrega alumnos o personas que faltaron en esta solicitud, aunque ya esté cerrada.
-                    Solo se generarán folios para las personas nuevas; los folios, certificados y PDFs
-                    existentes no se modifican.
-                  </p>
+                  <p>Agrega a quienes faltaron y genera sus PDFs desde esta solicitud.</p>
+                  {internal && (
+                    <label>
+                      Grupo y plantilla
+                      <select value={addPeopleGroupId} disabled={recipientActionsBusy || addPeopleStep === "preview"}
+                        onChange={(event) => { setAddPeopleGroupId(event.target.value); addPeopleOperationId.current = crypto.randomUUID(); }}>
+                        {internalGroups.map((group) => (
+                          <option key={group.groupId} value={group.groupId}>
+                            {group.order + 1}. {group.template?.name || "Plantilla"}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
 
                   <div className="request-add-people-panel">
                       {addPeopleMessage && (
@@ -21330,7 +21472,7 @@ Mariana Torres`}
                                     value={draft.name}
                                     onChange={(event) => updateDraftRow(draft.localId, { name: event.target.value })}
                                     placeholder="Ej. Ana López Martínez"
-                                    disabled={addingStudentsAfterClosure}
+                                    disabled={addingStudentsAfterClosure || recipientActionsBusy}
                                   />
                                 </label>
                                 <label>
@@ -21338,7 +21480,7 @@ Mariana Torres`}
                                   <select
                                     value={draft.deliveryType}
                                     onChange={(event) => updateDraftRow(draft.localId, { deliveryType: event.target.value })}
-                                    disabled={addingStudentsAfterClosure}
+                                    disabled={addingStudentsAfterClosure || recipientActionsBusy}
                                   >
                                     {studentDeliveryTypes.map((type) => (
                                       <option key={type}>{type}</option>
@@ -21361,7 +21503,7 @@ Mariana Torres`}
                             <button
                               type="button"
                               className="visual-outline-button"
-                              disabled={addingStudentsAfterClosure}
+                              disabled={addingStudentsAfterClosure || recipientActionsBusy}
                               onClick={addDraftRow}
                             >
                               Agregar otra persona
@@ -21369,7 +21511,7 @@ Mariana Torres`}
                             <button
                               type="button"
                               className="visual-primary-button"
-                              disabled={addingStudentsAfterClosure}
+                              disabled={addingStudentsAfterClosure || recipientActionsBusy}
                               onClick={goToAddPeoplePreview}
                             >
                               Revisar lista
@@ -21377,7 +21519,7 @@ Mariana Torres`}
                             <button
                               type="button"
                               className="visual-outline-button"
-                              disabled={addingStudentsAfterClosure}
+                              disabled={addingStudentsAfterClosure || recipientActionsBusy}
                               onClick={closeAddPeoplePanel}
                             >
                               Cancelar
@@ -21409,7 +21551,7 @@ Mariana Torres`}
                             <button
                               type="button"
                               className="visual-outline-button"
-                              disabled={addingStudentsAfterClosure}
+                              disabled={addingStudentsAfterClosure || recipientActionsBusy}
                               onClick={() => setAddPeopleStep("form")}
                             >
                               Volver a editar
@@ -21417,17 +21559,17 @@ Mariana Torres`}
                             <button
                               type="button"
                               className="visual-primary-button"
-                              disabled={addingStudentsAfterClosure}
+                              disabled={addingStudentsAfterClosure || recipientActionsBusy}
                               onClick={confirmAddPeople}
                             >
-                              {addingStudentsAfterClosure
+                              {addingStudentsAfterClosure || bulkCertificateWorking
                                 ? "Guardando..."
-                                : `Confirmar y generar ${validAddPeopleDrafts.length} folio(s)`}
+                                : `Agregar y generar ${validAddPeopleDrafts.length} PDF(s)`}
                             </button>
                             <button
                               type="button"
                               className="visual-outline-button"
-                              disabled={addingStudentsAfterClosure}
+                              disabled={addingStudentsAfterClosure || recipientActionsBusy}
                               onClick={closeAddPeoplePanel}
                             >
                               Cancelar
