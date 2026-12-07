@@ -131,6 +131,7 @@ export function resolveInternalCertificateContext(request, student, groups) {
     ...(template.layerOrder ? { certificateTemplateLayerOrder: template.layerOrder } : {}),
     certificateTemplateBackgroundVisible: template.backgroundVisible !== false,
     internalGroupId: group.groupId,
+    internalLayoutRevision: Number(group.layoutRevision || 0),
     internalStudentId: student?.id || "",
     internalFields: { program: fields.program || "", level: fields.level || "", title: fields.title || "" },
   };

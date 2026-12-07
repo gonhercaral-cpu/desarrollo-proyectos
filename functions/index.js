@@ -141,6 +141,7 @@ exports.saveInternalCertificateDraft = onCall(internalCertificateCallable, (requ
 exports.deleteInternalCertificateDraft = onCall(internalCertificateCallable, (request) => internalCertificateHandlers.deleteDraft(request));
 exports.submitInternalCertificateRequest = onCall(internalCertificateCallable, (request) => internalCertificateHandlers.submit(request));
 exports.generateInternalCertificateFolios = onCall(internalCertificateCallable, (request) => internalCertificateHandlers.generateFolios(request));
+exports.refreshInternalCertificateGroupLayout = onCall(internalCertificateCallable, (request) => internalCertificateHandlers.refreshGroupLayout(request));
 
 exports.notifyProjectOperationalChanges = onDocumentWrittenWithAuthContext(
   { document: "projects/{projectId}", region: "us-central1", retry: false },
