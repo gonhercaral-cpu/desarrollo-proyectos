@@ -60,5 +60,9 @@ p {
 
 img {
   max-width: 100%;
+}
+
+/* html2canvas inserta una imagen en línea fuera de #root para medir la línea base del texto. */
+:where(#root) img {
   display: block;
 }
