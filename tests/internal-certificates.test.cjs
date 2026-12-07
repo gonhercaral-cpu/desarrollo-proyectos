@@ -129,7 +129,7 @@ test("los slots de firma incluyen principal/teacher y los dinámicos de la plant
 // ---------------------------------------------------------------------------
 const integrationTest = process.env.FIRESTORE_EMULATOR_HOST ? test : test.skip;
 
-integrationTest("enviar dos veces no duplica solicitud ni documentos y los folios se asignan una sola vez", async () => {
+integrationTest("el envío, la asignación de folios y la corrección del diseño son idempotentes", async () => {
   const db = new Firestore({ projectId: `internal-cert-${Date.now()}` });
   const logger = { info() {}, error() {}, warn() {} };
   const storedFiles = new Map();
@@ -197,4 +197,36 @@ integrationTest("enviar dos veces no duplica solicitud ni documentos y los folio
   assert.equal(new Set(folios).size, 2);
   assert.equal((await db.collection("generatedCertificates").where("requestId", "==", first.requestId).get()).size, 2);
   assert.equal((await db.collection("certificateFolioReservations").where("requestId", "==", first.requestId).get()).size, 2);
+
+  const requestRef = db.collection("printRequests").doc(first.requestId);
+  const group = groups.docs[0];
+  const correction = { requestId: first.requestId, groupId: group.id };
+  const before = (await requestRef.get()).data();
+  const templateRef = db.collection("certificateTemplates").doc("tpl-heartbreaker");
+  await templateRef.update({ "positions.principalSignature.y": 60, name: "Plantilla editada" });
+
+  await assert.rejects(handlers.refreshGroupLayout({ data: correction }), { code: "unauthenticated" });
+  await db.collection("users").doc("unassigned").set({ role: "collaborator", active: true, department: "Imprenta" });
+  await assert.rejects(
+    handlers.refreshGroupLayout({ auth: { uid: "unassigned" }, data: correction }),
+    { code: "permission-denied" }
+  );
+  assert.equal((await group.ref.get()).data().template.positions.principalSignature.y, 71);
+
+  const refreshes = await Promise.all([1, 2].map(() => handlers.refreshGroupLayout({ auth, data: correction })));
+  assert.deepEqual(refreshes.map(({ revision }) => revision), [1, 1]);
+  assert.equal(refreshes.filter(({ changed }) => changed).length, 1);
+  const revised = (await group.ref.get()).data();
+  assert.equal(revised.template.positions.principalSignature.y, 60);
+  assert.equal(revised.template.name, "Heartbreaker");
+  assert.deepEqual(revised.signatures, group.data().signatures);
+  assert.equal(revised.issueDate, group.data().issueDate);
+  const archive = await group.ref.collection("layoutRevisions").get();
+  assert.equal(archive.size, 1);
+  assert.deepEqual(archive.docs[0].data(), group.data());
+  assert.deepEqual((await requestRef.get()).data().students, before.students);
+  assert.equal((await requestRef.get()).data().certificateFolioSequence, before.certificateFolioSequence);
+
+  await requestRef.update({ status: "Entregada" });
+  await assert.rejects(handlers.refreshGroupLayout({ auth, data: correction }), { code: "failed-precondition" });
 });

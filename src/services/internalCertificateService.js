@@ -39,6 +39,10 @@ export async function generateInternalCertificateFolios({ requestId, groupId = "
   return run(generateFoliosCallable, { requestId, groupId, studentIds }, "No se pudieron asignar los folios.");
 }
 
+export async function refreshInternalCertificateGroupLayout(requestId, groupId) {
+  return run(callable("refreshInternalCertificateGroupLayout"), { requestId, groupId }, "No se pudo cargar la plantilla corregida.");
+}
+
 /** Borradores del usuario actual (reglas: solo el autor administrador). */
 export async function listInternalCertificateDrafts(ownerUid) {
   const snapshot = await getDocs(query(collection(db, "internalCertificateDrafts"), where("ownerUid", "==", ownerUid)));
@@ -48,7 +52,7 @@ export async function listInternalCertificateDrafts(ownerUid) {
     .sort((first, second) => (second.updatedAt?.toMillis?.() || 0) - (first.updatedAt?.toMillis?.() || 0));
 }
 
-/** Snapshots inmutables por grupo de una solicitud interna. */
+/** Versiones de plantilla vigentes por grupo de una solicitud interna. */
 export async function loadInternalCertificateGroups(requestId) {
   const snapshot = await getDocs(collection(db, "printRequests", requestId, "certificateGroups"));
   return snapshot.docs

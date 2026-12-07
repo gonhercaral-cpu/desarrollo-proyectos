@@ -472,8 +472,8 @@ function createInternalCertificateHandlers({
     });
   }
 
-  async function buildGroupSnapshot({ requestId, group, order, template, signers, profileUid, key }) {
-    const baseDestination = `${STORAGE_ROOT}/requests/${requestId}/templates/${group.id}`;
+  async function snapshotTemplateLayout(requestId, groupId, template) {
+    const baseDestination = `${STORAGE_ROOT}/requests/${requestId}/templates/${groupId}`;
     const privateTemplate = template.publicAvailable === false;
     const image = await snapshotImage(
       { dataUrl: template.templateImageDataUrl, storagePath: template.storagePath },
@@ -495,6 +495,28 @@ function createInternalCertificateHandlers({
         storagePath: copy.storagePath || (copy.dataUrl ? "" : String(item.storagePath || "")),
       });
     }
+    return {
+      name: String(template.name || ""),
+      level: String(template.level || "No aplica"),
+      programName: String(template.programName || ""),
+      audience: String(template.audience || ""),
+      certificateType: template.certificateType === "Diploma" ? "Diploma" : "Certificado",
+      bodyText: String(template.bodyText || ""),
+      bodySegments: Array.isArray(template.bodySegments) ? template.bodySegments : [],
+      customTexts: Array.isArray(template.customTexts) ? template.customTexts : [],
+      customImages,
+      positions: template.positions && typeof template.positions === "object" ? template.positions : {},
+      positionsVersion: Number(template.positionsVersion || 0),
+      ...(template.sheet && typeof template.sheet === "object" ? { sheet: template.sheet } : {}),
+      ...(Array.isArray(template.layerOrder) ? { layerOrder: template.layerOrder } : {}),
+      ...(template.layerLocks && typeof template.layerLocks === "object" ? { layerLocks: template.layerLocks } : {}),
+      backgroundVisible: template.backgroundVisible !== false,
+      imageDataUrl: image.dataUrl,
+      imageStoragePath: image.storagePath,
+    };
+  }
+
+  async function buildGroupSnapshot({ requestId, group, order, template, signers, profileUid, key }) {
     const slots = getTemplateSignatureSlots(template);
     const signatures = {};
     for (const [elementKey, item] of Object.entries(group.signatures)) {
@@ -551,27 +573,9 @@ function createInternalCertificateHandlers({
       recipientCount: group.recipients.length,
       signatureSlots: slots,
       signatures,
-      template: {
-        name: String(template.name || ""),
-        level: String(template.level || "No aplica"),
-        programName: String(template.programName || ""),
-        audience: String(template.audience || ""),
-        certificateType: template.certificateType === "Diploma" ? "Diploma" : "Certificado",
-        bodyText: String(template.bodyText || ""),
-        bodySegments: Array.isArray(template.bodySegments) ? template.bodySegments : [],
-        customTexts: Array.isArray(template.customTexts) ? template.customTexts : [],
-        customImages,
-        positions: template.positions && typeof template.positions === "object" ? template.positions : {},
-        positionsVersion: Number(template.positionsVersion || 0),
-        ...(template.sheet && typeof template.sheet === "object" ? { sheet: template.sheet } : {}),
-        ...(Array.isArray(template.layerOrder) ? { layerOrder: template.layerOrder } : {}),
-        ...(template.layerLocks && typeof template.layerLocks === "object" ? { layerLocks: template.layerLocks } : {}),
-        backgroundVisible: template.backgroundVisible !== false,
-        imageDataUrl: image.dataUrl,
-        imageStoragePath: image.storagePath,
-      },
+      template: await snapshotTemplateLayout(requestId, group.id, template),
     };
-    snapshot.templateHash = sha(JSON.stringify({ ...snapshot.template, imageDataUrl: sha(image.dataUrl) }), 16);
+    snapshot.templateHash = sha(JSON.stringify({ ...snapshot.template, imageDataUrl: sha(snapshot.template.imageDataUrl) }), 16);
     const cleaned = data(snapshot);
     if (Buffer.byteLength(JSON.stringify(cleaned), "utf8") > MAX_DOCUMENT_BYTES) {
       throw new HttpsError("failed-precondition", "La configuración de una plantilla excede el tamaño permitido para la solicitud.");
@@ -765,6 +769,86 @@ function createInternalCertificateHandlers({
     };
   }
 
+  async function refreshGroupLayout(request) {
+    if (!request.auth?.uid) throw new HttpsError("unauthenticated", "Debes iniciar sesión para actualizar la plantilla.");
+    const requestId = cleanId(request.data?.requestId, "Solicitud");
+    const groupId = cleanId(request.data?.groupId, "Grupo");
+    const requestRef = db.collection("printRequests").doc(requestId);
+    const groupRef = requestRef.collection("certificateGroups").doc(groupId);
+    const initial = (await requestRef.get()).data();
+    if (initial?.internalCertificateRequest !== true) throw new HttpsError("not-found", "No se encontró la solicitud interna.");
+    const actor = await assertActor(db, requestId, initial, request.auth);
+    const group = (await groupRef.get()).data();
+    if (!group) throw new HttpsError("not-found", "No se encontró el grupo de la solicitud.");
+    const templateId = group.templateId;
+    const templateRef = db.collection("certificateTemplates").doc(templateId);
+    const template = await templateRef.get();
+    if (!isTemplateInternallyAvailable(template.data())) {
+      throw new HttpsError("failed-precondition", "La plantilla original debe estar activa y disponible para solicitudes internas.");
+    }
+    const updated = await snapshotTemplateLayout(requestId, groupId, template.data());
+    const signatureSlots = [...new Set([...getTemplateSignatureSlots(template.data()), ...Object.keys(group.signatures || {})])];
+    // Los datos administrativos y los firmantes siguen siendo los de la solicitud original.
+    const nextTemplate = {
+      ...updated,
+      name: group.template.name,
+      level: group.template.level,
+      programName: group.template.programName,
+      audience: group.template.audience,
+      certificateType: group.template.certificateType,
+    };
+    const templateHash = sha(JSON.stringify({ ...nextTemplate, imageDataUrl: sha(nextTemplate.imageDataUrl) }), 16);
+    const logRef = db.collection("printshopLogs").doc();
+
+    return db.runTransaction(async (transaction) => {
+      const [currentRequest, currentGroup, currentTemplate] = await Promise.all([
+        transaction.get(requestRef), transaction.get(groupRef), transaction.get(templateRef),
+      ]);
+      const requestData = currentRequest.data();
+      const previous = currentGroup.data();
+      if (!requestData || !previous) throw new HttpsError("not-found", "La solicitud o el grupo ya no existen.");
+      await assertActor(db, requestId, requestData, request.auth);
+      if (["Cancelada", "Entregada"].includes(requestData.status)) {
+        throw new HttpsError("failed-precondition", "Solo se puede actualizar la plantilla de una solicitud abierta.");
+      }
+      if (!currentTemplate.updateTime?.isEqual(template.updateTime)) {
+        throw new HttpsError("aborted", "La plantilla cambió durante la actualización. Vuelve a intentarlo.");
+      }
+      const revision = Number(previous.layoutRevision || 0);
+      if (previous.templateHash === templateHash) return { revision, changed: false };
+      const nextGroup = data({
+        ...previous,
+        template: nextTemplate,
+        templateHash,
+        signatureSlots,
+        templateVersion: template.data().updatedAt?.toMillis?.() || 0,
+        layoutRevision: revision + 1,
+      });
+      if (Buffer.byteLength(JSON.stringify(nextGroup), "utf8") > MAX_DOCUMENT_BYTES) {
+        throw new HttpsError("failed-precondition", "La configuración de la plantilla excede el tamaño permitido.");
+      }
+      transaction.create(groupRef.collection("layoutRevisions").doc(String(revision)), previous);
+      transaction.set(groupRef, { ...nextGroup, layoutUpdatedAt: serverTimestamp() });
+      transaction.create(logRef, data({
+        type: "INTERNAL_CERTIFICATE_LAYOUT_UPDATED",
+        module: "certificates",
+        title: "Plantilla actualizada para reemisión",
+        description: `Se actualizó el diseño del grupo «${nextTemplate.name}» para la solicitud ${requestData.folio || requestId}.`,
+        referenceType: "request",
+        referenceId: requestId,
+        requestId,
+        requestFolio: requestData.folio || "",
+        groupId,
+        layoutRevision: revision + 1,
+        performedByUid: actor.uid,
+        performedByName: actor.name,
+        performedByEmail: actor.email,
+        createdAt: serverTimestamp(),
+      }));
+      return { revision: revision + 1, changed: true };
+    });
+  }
+
   /**
    * Reserva folios, códigos de validación y registros para los documentos pendientes.
    * Idempotente: un alumno con folio nunca se vuelve a numerar; los lotes fallidos pueden reintentarse.
@@ -924,7 +1008,7 @@ function createInternalCertificateHandlers({
     return { requestId, assigned, alreadyAssigned, failed, pendingCount: failed.length };
   }
 
-  return { saveDraft, deleteDraft, submit, generateFolios };
+  return { saveDraft, deleteDraft, submit, generateFolios, refreshGroupLayout };
 }
 
 module.exports = {
