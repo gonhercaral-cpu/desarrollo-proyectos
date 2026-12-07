@@ -2696,11 +2696,11 @@ html[data-theme="dark"] .purchase-detail-grid strong {
 }
 
 .request-detail-redesign-card.detail-view-students .certificate-student-selected > td {
-  background: #eef5ff !important;
+  background: var(--blue-soft) !important;
 }
 
 .request-detail-redesign-card.detail-view-students .certificate-student-selected > td:first-child {
-  box-shadow: inset 3px 0 0 #0f4fc4;
+  box-shadow: inset 3px 0 0 var(--primary);
 }
 
 .request-detail-redesign-card.detail-view-students .request-student-actions button[aria-pressed="true"] {
@@ -5132,201 +5132,235 @@ html[data-theme="dark"] .purchase-detail-grid strong {
   }
 }
 
-/* Corrección final: alumnos a ancho completo, sin tercera columna lateral. */
+/* Destinatarios y vista previa del detalle de solicitud. */
+body:has(.request-students-preview-layout),
+#root:has(.request-students-preview-layout),
+.app-root:has(.request-students-preview-layout),
+.app-shell:has(.request-students-preview-layout),
+.main-content:has(.request-students-preview-layout) {
+  overflow-x: clip !important;
+  overflow-y: visible !important;
+}
+
+.printshop-panel:has(.request-students-preview-layout),
+.request-layout.printshop-focused-layout .printshop-panel:has(.request-students-preview-layout),
+.request-layout.printshop-focused-layout .request-detail-card.detail-view-students,
+.request-detail-redesign-card.detail-view-students,
 .request-detail-redesign-card.detail-view-students > .request-detail-certificate {
-  display: block !important;
-  width: 100% !important;
-  max-width: none !important;
-}
-
-.request-detail-redesign-card.detail-view-students > .request-detail-certificate > .request-students-preview-layout {
-  display: grid !important;
-  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr) !important;
-  gap: 24px !important;
-  align-items: start !important;
-  width: 100% !important;
-}
-
-.request-detail-redesign-card.detail-view-students .request-students-preview-layout > .request-students-card {
-  grid-column: 1 !important;
-  grid-row: 1 !important;
-  min-width: 0 !important;
-}
-
-.request-detail-redesign-card.detail-view-students .request-students-preview-layout > .request-certificate-preview-block {
-  display: grid !important;
-  grid-column: 2 !important;
-  grid-row: 1 !important;
-  width: 100% !important;
-  min-width: 0 !important;
-  max-width: none !important;
-  justify-self: stretch !important;
-}
-
-.request-detail-redesign-card.detail-view-students .request-students-preview-layout .certificate-preview-viewport {
-  width: 100% !important;
-  max-width: 100% !important;
-  margin: 0 auto !important;
-}
-
-.request-detail-redesign-card.detail-view-students .request-students-table th:nth-child(1),
-.request-detail-redesign-card.detail-view-students .request-students-table td:nth-child(1) {
-  width: 25% !important;
-}
-
-.request-detail-redesign-card.detail-view-students .request-students-table th:nth-child(2),
-.request-detail-redesign-card.detail-view-students .request-students-table td:nth-child(2) {
-  width: 21% !important;
-}
-
-.request-detail-redesign-card.detail-view-students .request-students-table th:nth-child(3),
-.request-detail-redesign-card.detail-view-students .request-students-table td:nth-child(3) {
-  width: 15% !important;
-}
-
-.request-detail-redesign-card.detail-view-students .request-students-table th:nth-child(4),
-.request-detail-redesign-card.detail-view-students .request-students-table td:nth-child(4) {
-  width: 13% !important;
-}
-
-.request-detail-redesign-card.detail-view-students .request-students-table th:nth-child(5),
-.request-detail-redesign-card.detail-view-students .request-students-table td:nth-child(5) {
-  width: 26% !important;
   overflow: visible !important;
 }
 
-.request-detail-redesign-card.detail-view-students .request-student-actions {
-  display: flex !important;
-  width: auto !important;
-  min-width: max-content !important;
-  align-items: center !important;
-  justify-content: flex-end !important;
-  flex-wrap: nowrap !important;
-  gap: 8px !important;
+.request-detail-redesign-card.detail-view-students > .request-detail-certificate {
+  display: block !important;
+  width: 100%;
+  min-width: 0;
+  container-type: inline-size;
 }
 
-.request-detail-redesign-card.detail-view-students .request-student-actions > button {
-  width: auto !important;
-  min-width: max-content !important;
-  max-width: none !important;
-  white-space: nowrap !important;
+.request-detail-redesign-card.detail-view-students .request-students-preview-layout {
+  grid-template-areas: "recipients preview";
+  grid-template-columns: minmax(525px, 1.6fr) minmax(250px, 1fr);
+  gap: 16px;
+}
+
+.request-detail-redesign-card.detail-view-students .request-students-preview-layout > .request-certificate-preview-block {
+  grid-area: preview !important;
+  position: sticky;
+  top: 84px;
+  min-width: 0;
+  width: 100% !important;
+  max-width: none;
+  padding: 12px !important;
+  z-index: 2;
+}
+
+.request-detail-redesign-card.detail-view-students .request-students-preview-layout > .request-students-card {
+  grid-area: recipients !important;
+  padding: 12px !important;
 }
 
 .request-detail-redesign-card.detail-view-students .request-students-header {
-  display: grid !important;
-  grid-template-columns: minmax(0, 1fr) auto !important;
-  gap: 12px 18px !important;
-  align-items: start !important;
-}
-
-.request-detail-redesign-card.detail-view-students .request-students-header-actions {
-  display: flex !important;
-  width: auto !important;
-  flex-wrap: wrap !important;
-  align-items: center !important;
-  justify-content: flex-end !important;
+  grid-template-columns: minmax(0, 1fr) !important;
   gap: 8px !important;
 }
 
-.request-detail-redesign-card.detail-view-students .request-student-count {
-  order: -3;
+.request-detail-redesign-card.detail-view-students .request-students-header-actions {
+  justify-content: flex-start !important;
+  width: auto !important;
 }
 
-.request-detail-redesign-card.detail-view-students .request-add-person-header-button {
-  order: -2;
+.request-detail-redesign-card.detail-view-students .request-students-table-wrap {
+  overflow-x: auto !important;
 }
 
-@media (min-width: 1300px) and (max-width: 1499px) {
-  .request-detail-redesign-card.detail-view-students > .request-detail-certificate > .request-students-preview-layout {
-    grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr) !important;
-  }
-
-  .request-detail-redesign-card.detail-view-students .request-students-table th:nth-child(1),
-  .request-detail-redesign-card.detail-view-students .request-students-table td:nth-child(1) {
-    width: 23% !important;
-  }
-
-  .request-detail-redesign-card.detail-view-students .request-students-table th:nth-child(2),
-  .request-detail-redesign-card.detail-view-students .request-students-table td:nth-child(2) {
-    width: 19% !important;
-  }
-
-  .request-detail-redesign-card.detail-view-students .request-students-table th:nth-child(3),
-  .request-detail-redesign-card.detail-view-students .request-students-table td:nth-child(3) {
-    width: 14% !important;
-  }
-
-  .request-detail-redesign-card.detail-view-students .request-students-table th:nth-child(4),
-  .request-detail-redesign-card.detail-view-students .request-students-table td:nth-child(4) {
-    width: 18% !important;
-  }
-
-  .request-detail-redesign-card.detail-view-students .request-students-table th:nth-child(5),
-  .request-detail-redesign-card.detail-view-students .request-students-table td:nth-child(5) {
-    width: 26% !important;
-  }
-
-  .request-detail-redesign-card.detail-view-students .request-student-actions {
-    gap: 3px !important;
-  }
-
-  .request-detail-redesign-card.detail-view-students .request-student-actions > button {
-    padding-right: 3px !important;
-    padding-left: 3px !important;
-  }
-
-  .request-detail-redesign-card.detail-view-students .request-student-more-actions > summary {
-    width: 30px;
-    min-width: 30px;
-  }
+.request-recipient-table {
+  width: 100%;
+  min-width: 500px;
+  table-layout: fixed;
+  border-collapse: collapse;
+  color: var(--text);
+  font-size: 12px;
 }
 
-@media (max-width: 1299px) {
-  .request-detail-redesign-card.detail-view-students > .request-detail-certificate > .request-students-preview-layout {
-    grid-template-columns: minmax(0, 1fr) !important;
-  }
+.request-recipient-select-col { width: 34px; }
+.request-recipient-folio-col { width: 24%; }
+.request-recipient-delivery-col { width: 84px; }
+.request-recipient-status-col { width: 88px; }
+.request-recipient-actions-col { width: 100px; }
 
-  .request-detail-redesign-card.detail-view-students .request-students-preview-layout > .request-students-card,
-  .request-detail-redesign-card.detail-view-students .request-students-preview-layout > .request-certificate-preview-block {
-    grid-column: 1 !important;
-    grid-row: auto !important;
-  }
+.request-recipient-table :is(th, td) {
+  padding: 5px 6px;
+  text-align: left;
+  vertical-align: middle;
+  border-bottom: 1px solid var(--border);
 }
 
-@media (max-width: 760px) {
-  .request-detail-redesign-card.detail-view-students .request-students-header {
-    grid-template-columns: minmax(0, 1fr) !important;
-  }
-
-  .request-detail-redesign-card.detail-view-students .request-students-header-actions,
-  .request-detail-redesign-card.detail-view-students .request-student-actions {
-    justify-content: flex-start !important;
-  }
-
-  .request-detail-redesign-card.detail-view-students .request-students-table tbody tr {
-    display: grid !important;
-    grid-template-columns: minmax(0, 1fr) !important;
-  }
-
-  .request-detail-redesign-card.detail-view-students .request-students-table tbody td {
-    display: grid !important;
-    grid-column: 1 !important;
-    grid-template-columns: minmax(88px, 0.7fr) minmax(0, 1.3fr) !important;
-    align-items: center !important;
-    gap: 10px !important;
-    width: 100% !important;
-    box-sizing: border-box;
-  }
-
-  .request-detail-redesign-card.detail-view-students .request-students-preview-layout .request-students-table tbody tr > td:nth-child(-n + 5) {
-    width: 100% !important;
-    min-width: 100% !important;
-    max-width: 100% !important;
-    justify-self: stretch !important;
-  }
-
-  .request-detail-redesign-card.detail-view-students .request-students-table tbody td:first-child strong {
-    white-space: nowrap;
-  }
+.request-recipient-table th {
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
 }
 
+.request-recipient-table .request-recipient-select {
+  text-align: center;
+}
+
+.request-recipient-select input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  vertical-align: middle;
+  accent-color: var(--primary);
+}
+
+.request-recipient-table .request-recipient-name {
+  display: block;
+  max-width: 100%;
+  padding: 3px 0;
+  border: 0;
+  background: transparent;
+  color: var(--primary);
+  font: inherit;
+  font-weight: 600;
+  line-height: 1.3;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.request-recipient-name:hover,
+.request-recipient-name[aria-pressed="true"] {
+  text-decoration: underline;
+}
+
+.request-recipient-table :is(select, .request-student-name-editor input) {
+  width: 100%;
+  min-width: 0;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+
+.request-recipient-table .printshop-status-badge {
+  max-width: 100%;
+  padding: 3px 6px;
+  font-size: 10px;
+  white-space: normal;
+}
+
+.request-recipient-folio {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.request-recipient-folio .request-student-folio-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.request-recipient-folio :is(strong, small) {
+  display: block;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.request-recipient-folio img {
+  width: 24px;
+  height: 24px;
+}
+
+.request-recipient-actions {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.request-recipient-actions button,
+.request-recipient-more > summary,
+.request-student-name-editor button {
+  min-height: 26px;
+  padding: 3px 6px !important;
+  font-size: 11px !important;
+  line-height: 1.2;
+}
+
+.request-recipient-more > summary {
+  display: grid;
+  min-width: 28px;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  list-style: none;
+}
+
+.request-recipient-more > summary::-webkit-details-marker {
+  display: none;
+}
+
+.request-recipient-actions:has(.request-recipient-more[open]) {
+  flex-wrap: wrap;
+}
+
+.request-recipient-menu {
+  display: grid;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.request-recipient-edit-message {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.request-recipient-edit-message[role="alert"] {
+  color: var(--danger);
+}
+
+.request-students-preview-layout .certificate-preview-viewport {
+  max-height: clamp(145px, calc(100dvh - 240px), 620px);
+}
+
+@container (width < 795px) {
+  .request-detail-redesign-card.detail-view-students .request-students-preview-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "preview" "recipients";
+  }
+
+  .request-students-preview-layout .certificate-preview-viewport {
+    max-height: 21dvh;
+  }
+}
