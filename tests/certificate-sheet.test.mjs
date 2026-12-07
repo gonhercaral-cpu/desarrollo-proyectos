@@ -381,7 +381,7 @@ test("la generación de PDF, impresión y vista previa no fija carta en printsho
   }
 
   assert.match(append, /getCertificatePageFromElement\(element\)/);
-  assert.match(append, /pdf\.addPage\(\[page\.widthPt, page\.heightPt\], page\.orientation\)/);
+  assert.match(source, /format: \[page\.widthPt, page\.heightPt\]/);
   assert.match(source, /async function buildCertificatePdfBlobFromElement\(element\) \{\s+const page = getCertificatePageFromElement\(element\)/);
   assert.match(detached, /getCertificateRenderPage\(certificateTemplate, request\)/);
   assert.match(staticStage, /getCertificatePageDataAttributes\(templateSheet\)/);
@@ -392,7 +392,7 @@ test("la generación de PDF, impresión y vista previa no fija carta en printsho
   assert.match(previewCard, /openCertificatePdfBlob\([\s\S]*templatePage\s*\)/);
   assert.doesNotMatch(printWindow, /Letter portrait/);
   assert.match(printWindow, /certificate-page-style/);
-  assert.match(source, /pageCss: buildCertificatePrintPageCss\(page\)/);
+  assert.match(source, /textContent = buildCertificatePrintPageCss\(page\)/);
 });
 
 test("el PDF consolidado, los metadatos y el historial usan la hoja de la plantilla", () => {
@@ -401,9 +401,10 @@ test("el PDF consolidado, los metadatos y el historial usan la hoja de la planti
     source.indexOf("async function openCertificatesPrintPdf") + 4500
   );
 
-  assert.match(bulk, /resolveStudentRequest\(certificateStudentsWithFolios\[0\]\)/);
-  assert.match(bulk, /getCertificateRenderPage\(internal \? null : selectedCertificateTemplate, firstDocumentRequest\)/);
-  assert.match(bulk, /format: \[bulkPage\.widthPt, bulkPage\.heightPt\]/);
+  assert.match(bulk, /assembleCertificatePrintPdf\(printableCertificateStudents/);
+  assert.match(bulk, /resolveStudentRequest\(student\)/);
+  assert.match(bulk, /loadStoredCertificatePdfBlob\(source\)/);
+  assert.match(bulk, /renderCertificatePrintWindow\(printWindow, blob, fileName, page\)/);
   assert.equal(
     (source.match(/\.\.\.getCertificatePdfPageFields\(getCertificateRenderPage\(certificateTemplate, request\)\)/g) || []).length,
     2

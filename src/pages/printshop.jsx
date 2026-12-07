@@ -20389,113 +20389,67 @@ function RequestDetailCard({
     }
   }
 
-  async function openCertificatesPrintPdf() {
-    if (bulkCertificateWorking) return;
+  const printableCertificateStudents = isCertificateLike ? students.filter((student) => {
+    const certificate = getGeneratedCertificateRecordForStudent(student);
+    return normalizeCertificateStatus(student.status) !== "Cancelado" &&
+      (!certificate || (certificate.active !== false && !certificate.deleted && certificate.status !== "Cancelado"));
+  }) : [];
+  const certificatesWithoutFolio = printableCertificateStudents.filter((student) => !student.certificateFolio || !student.validationCode).length;
+  const canPrintAllCertificates = canGenerateFolios && canRenderDocuments && !hasPendingRegeneration &&
+    printableCertificateStudents.length > 0 && certificatesWithoutFolio === 0;
 
-    if (certificateStudentsWithFolios.length === 0) {
-      setBulkCertificateMessage("Primero genera folios para los alumnos.");
-      return;
-    }
-
-    if (!canGenerateFolios) {
-      setBulkCertificateMessage("No tienes permisos para abrir certificados de esta solicitud.");
-      return;
-    }
-
-    const printWindow = window.open("", "_blank");
-
-    if (printWindow) {
-      printWindow.document.write(`
-        <html>
-          <head>
-            <title>Preparando certificados...</title>
-            <style>
-              body {
-                margin: 0;
-                min-height: 100vh;
-                display: grid;
-                place-items: center;
-                font-family: Arial, sans-serif;
-                color: #17345f;
-                background: #f5f8fb;
-              }
-              div {
-                max-width: 520px;
-                padding: 32px;
-                border-radius: 20px;
-                background: #ffffff;
-                box-shadow: 0 18px 45px rgba(23, 52, 95, 0.12);
-                text-align: center;
-              }
-            </style>
-          </head>
-          <body>
-            <div>
-              <h1>Preparando PDF para impresión...</h1>
-              <p>No cierres esta pestaña. El visor se abrirá automáticamente.</p>
-            </div>
-          </body>
-        </html>
-      `);
-      printWindow.document.close();
-    }
-
+  async function openCertificatesPrintPdf({ print = false } = {}) {
+    if (bulkCertificateWorking || generatingStudentId || !canPrintAllCertificates) return;
+    let printWindow = null;
     try {
       setBulkCertificateWorking(true);
+      setBulkCertificateMessage("");
+      printWindow = openCertificateActionWindow("Preparando certificados para imprimir…");
       if (!(await confirmLegacyCertificatePrint({ requestId: request.id }))) {
-        printWindow?.close();
+        printWindow.close();
         return;
       }
-      setBulkCertificateMessage(
-        `Preparando PDF consolidado con ${certificateStudentsWithFolios.length} certificados...`
-      );
 
-      const firstDocumentRequest = resolveStudentRequest(certificateStudentsWithFolios[0]);
-      if (!firstDocumentRequest) throw new Error("No se pudieron leer los grupos de la solicitud.");
-      const bulkPage = getCertificateRenderPage(internal ? null : selectedCertificateTemplate, firstDocumentRequest);
-      const pdf = new jsPDF({
-        orientation: bulkPage.orientation,
-        unit: "pt",
-        format: [bulkPage.widthPt, bulkPage.heightPt],
-      });
-
-      for (let index = 0; index < certificateStudentsWithFolios.length; index += 1) {
-        const student = certificateStudentsWithFolios[index];
-        const element = bulkCertificateRefs.current?.[student.id];
-
-        if (!element) {
-          throw new Error(`No se encontró la vista oculta del certificado de ${student.name}.`);
-        }
-
+      const { assembleCertificatePrintPdf } = await import("../utils/certificatePrintBatch");
+      const { blob, sheet } = await assembleCertificatePrintPdf(printableCertificateStudents, async (student, index) => {
+        if (printWindow.closed) throw new Error("La pestaña de impresión se cerró.");
         setBulkCertificateMessage(
-          `Agregando página ${index + 1} de ${certificateStudentsWithFolios.length}: ${student.name}`
+          `Preparando certificado ${index + 1} de ${printableCertificateStudents.length} · ${student.name}`
         );
+        const record = getGeneratedCertificateRecordForStudent(student);
+        const documentRequest = resolveStudentRequest(student);
+        if (!documentRequest) throw new Error(`No se pudo cargar la plantilla de ${student.name}.`);
+        try {
+          if (getCertificatePdfStoragePath(record) || getCertificatePdfUrl(record) || student.pdfStoragePath || student.pdfUrl) {
+            const source = await resolveStoredCertificatePdf(record, documentRequest, student);
+            return await loadStoredCertificatePdfBlob(source);
+          }
+          return await buildDetachedCertificatePdfBlob({
+            request: documentRequest,
+            student: internal ? addInternalStudentQr(student) : student,
+            principalSigner: internal ? null : selectedPrincipalSigner,
+            teacherSigner: internal ? null : selectedTeacherSigner,
+            certificateTemplate: internal ? null : selectedCertificateTemplate,
+          });
+        } catch (error) {
+          throw new Error(`No se pudo preparar el certificado de ${student.name}. ${error.message || ""}`, { cause: error });
+        }
+      });
+      const fileName = `${sanitizePdfFileName(`certificados-${request.folio || request.id}`)}.pdf`;
+      const page = sheet ? { widthIn: sheet.width / 72, heightIn: sheet.height / 72 } : null;
+      if (print) renderCertificatePrintWindow(printWindow, blob, fileName, page);
+      else openCertificatePdfBlob(printWindow, blob, fileName, page);
 
-        await appendCertificateElementToPdf(pdf, element, index > 0);
-      }
-
-      const pdfBlob = pdf.output("blob");
-      const pdfUrl = URL.createObjectURL(pdfBlob);
-
-      if (printWindow) {
-        printWindow.location.replace(pdfUrl);
-      } else {
-        const fallbackLink = document.createElement("a");
-
-        fallbackLink.href = pdfUrl;
-        fallbackLink.target = "_blank";
-        fallbackLink.rel = "noopener noreferrer";
-        fallbackLink.click();
-      }
-
-      window.setTimeout(() => URL.revokeObjectURL(pdfUrl), 5 * 60 * 1000);
-
+      const count = printableCertificateStudents.length;
+      setBulkCertificateMessage(print
+        ? `${count} certificado(s) preparados. Confirma una sola vez en el diálogo de impresión.`
+        : `PDF con ${count} certificado(s) abierto para impresión.`);
       if (typeof onLogPrintshopAction === "function") {
         await onLogPrintshopAction({
-          type: "CERTIFICATE_PRINT_PDF_OPENED",
+          type: print ? "CERTIFICATE_BATCH_PRINT_REQUESTED" : "CERTIFICATE_PRINT_PDF_OPENED",
           module: "certificates",
-          title: "PDF consolidado abierto para impresión",
-          description: `Se abrió un PDF consolidado con ${certificateStudentsWithFolios.length} certificados de la solicitud ${request.folio || ""}.`,
+          title: print ? "Impresión conjunta solicitada" : "PDF consolidado abierto para impresión",
+          description: `Se prepararon ${count} certificados de la solicitud ${request.folio || ""} para imprimir juntos.`,
           referenceType: "request",
           referenceId: request.id,
           requestId: request.id,
@@ -20506,22 +20460,11 @@ function RequestDetailCard({
           level: request.level || "",
         });
       }
-
-      await onMarkRequestReadyForDelivery?.(request, "PDF de impresión abierto");
-
-      setBulkCertificateMessage("PDF consolidado abierto en una pestaña nueva. Desde el visor puedes imprimir todos juntos.");
+      if (!print) await onMarkRequestReadyForDelivery?.(request, "PDF de impresión abierto");
     } catch (error) {
-      console.error("No se pudo abrir el PDF consolidado de certificados:", error);
-      setBulkCertificateMessage(error?.message || "No se pudo abrir el PDF consolidado de certificados.");
-
-      if (printWindow) {
-        printWindow.document.body.innerHTML = `
-          <div style="font-family: Arial, sans-serif; padding: 32px; color: #7f1d1d;">
-            <h1>No se pudo preparar el PDF</h1>
-            <p>${String(error?.message || "Intenta de nuevo.")}</p>
-          </div>
-        `;
-      }
+      console.error("No se pudo preparar la impresión conjunta de certificados:", error);
+      setBulkCertificateMessage(error.message || "No se pudo preparar la impresión conjunta.");
+      renderCertificateActionWindowError(printWindow, error.message);
     } finally {
       setBulkCertificateWorking(false);
     }
@@ -20641,6 +20584,29 @@ function RequestDetailCard({
               Datos de producción
             </button>}
           </nav>
+        )}
+
+        {isCertificateLike && canGenerateFolios && (
+          <div className="request-bulk-certificate-buttons">
+            <button
+              type="button"
+              className="visual-primary-button"
+              disabled={bulkCertificateWorking || Boolean(generatingStudentId) || !canPrintAllCertificates}
+              onClick={() => openCertificatesPrintPdf({ print: true })}
+            >
+              Imprimir todos
+            </button>
+            {certificatesWithoutFolio > 0 && (
+              <span>Faltan folios para imprimir toda la solicitud ({certificatesWithoutFolio} pendiente(s)).</span>
+            )}
+            {hasPendingRegeneration && <span>Regenera los PDF pendientes antes de imprimir.</span>}
+          </div>
+        )}
+
+        {bulkCertificateMessage && (
+          <div className="message-box request-bulk-certificate-message" role="status">
+            {bulkCertificateMessage}
+          </div>
         )}
 
         {(!isCertificateLike || detailActiveTab === "summary") && (
@@ -21024,8 +20990,8 @@ function RequestDetailCard({
                   <button
                     type="button"
                     className="visual-outline-button"
-                    disabled={bulkCertificateWorking || hasPendingRegeneration || !canRenderDocuments || !canGenerateFolios || certificateStudentsWithFolios.length === 0}
-                    onClick={openCertificatesPrintPdf}
+                    disabled={bulkCertificateWorking || Boolean(generatingStudentId) || !canPrintAllCertificates}
+                    onClick={() => openCertificatesPrintPdf()}
                   >
                     {bulkCertificateWorking ? "Procesando..." : "Abrir PDF para impresión"}
                   </button>
@@ -21087,12 +21053,6 @@ function RequestDetailCard({
                   </div>
                 )}
               </div>
-
-              {bulkCertificateMessage && (
-                <div className="message-box request-bulk-certificate-message" role="status">
-                  {bulkCertificateMessage}
-                </div>
-              )}
 
               {canManageStudents && !internal ? (
                 <div className="request-students-forms">
@@ -21644,6 +21604,7 @@ function openCertificateActionWindow(message) {
           body.ready { display: block; background: #fff; }
           main { max-width: 520px; padding: 32px; border-radius: 20px; background: #fff; box-shadow: 0 18px 45px rgba(23, 52, 95, .12); text-align: center; }
           main.error { color: #7f1d1d; }
+          [hidden] { display: none !important; }
           iframe { display: block; width: 100%; height: 100vh; margin: 0; padding: 0; border: 0; background: #fff; }
           .print-controls { display: none; position: fixed; z-index: 2; top: 12px; right: 12px; padding: 10px; border-radius: 10px; background: rgba(255,255,255,.96); box-shadow: 0 4px 18px rgba(0,0,0,.16); }
           .print-controls button { min-height: 38px; padding: 8px 14px; cursor: pointer; }
@@ -21657,83 +21618,6 @@ function openCertificateActionWindow(message) {
         <main id="certificate-status"><h1>${escapePrintableHtml(message)}</h1><p>No cierres esta pestaña.</p></main>
         <div class="print-controls"><button type="button">Imprimir de nuevo</button></div>
         <iframe id="certificate-pdf-frame" title="Certificado PDF" hidden></iframe>
-        <script>
-          (() => {
-            const status = document.getElementById('certificate-status');
-            const frame = document.getElementById('certificate-pdf-frame');
-            const printButton = document.querySelector('.print-controls button');
-            let objectUrl = '';
-            let loadTimer = 0;
-            let releaseTimer = 0;
-
-            const releaseObjectUrl = () => {
-              if (!objectUrl) return;
-              URL.revokeObjectURL(objectUrl);
-              objectUrl = '';
-            };
-            const applyPageCss = (css) => {
-              if (typeof css === 'string') document.getElementById('certificate-page-style').textContent = css;
-            };
-            const showError = (technicalMessage, port) => {
-              window.clearTimeout(loadTimer);
-              status.classList.add('error');
-              status.innerHTML = '<h1>No se pudo abrir el certificado</h1><p></p>';
-              status.querySelector('p').textContent = technicalMessage || 'Error desconocido al cargar el PDF.';
-              status.hidden = false;
-              frame.hidden = true;
-              port?.postMessage({ status: 'error', message: technicalMessage || 'Error desconocido.' });
-            };
-
-            window.addEventListener('message', (event) => {
-              const payload = event.data;
-              if (event.origin !== window.location.origin || payload?.type !== 'certificate-pdf') return;
-
-              const port = event.ports?.[0];
-              if (!(payload.blob instanceof Blob)) {
-                showError('La pestaña recibió datos PDF inválidos.', port);
-                return;
-              }
-
-              window.clearTimeout(loadTimer);
-              window.clearTimeout(releaseTimer);
-              releaseObjectUrl();
-              objectUrl = URL.createObjectURL(payload.blob);
-              applyPageCss(payload.pageCss);
-              document.title = payload.fileName || 'Certificado.pdf';
-              frame.title = payload.fileName || 'Certificado PDF';
-              document.body.classList.toggle('print-mode', Boolean(payload.print));
-
-              const requestPrint = () => {
-                try {
-                  frame.contentWindow?.focus();
-                  frame.contentWindow?.print();
-                } catch (error) {
-                  window.focus();
-                  window.print();
-                }
-              };
-
-              printButton.onclick = requestPrint;
-              frame.onload = () => {
-                window.clearTimeout(loadTimer);
-                status.hidden = true;
-                frame.hidden = false;
-                document.body.classList.add('ready');
-                port?.postMessage({ status: 'loaded' });
-                if (payload.print) window.setTimeout(requestPrint, 450);
-                releaseTimer = window.setTimeout(releaseObjectUrl, 10 * 60 * 1000);
-              };
-              frame.onerror = () => showError('El visor del navegador no pudo cargar los bytes del PDF.', port);
-              loadTimer = window.setTimeout(
-                () => showError('Tiempo agotado al cargar el PDF en el visor.', port),
-                90000
-              );
-              frame.src = objectUrl;
-            });
-
-            window.addEventListener('beforeunload', releaseObjectUrl, { once: true });
-          })();
-        </script>
       </body>
     </html>`);
   actionWindow.document.close();
@@ -21755,6 +21639,7 @@ function renderCertificateActionWindowError(actionWindow, message) {
 
 // CSS de impresión de la pestaña del PDF con la hoja física del documento (carta vertical por defecto).
 function buildCertificatePrintPageCss(page = CERTIFICATE_PAGE) {
+  if (!page) return "@page { margin: 0; }";
   const width = `${page.widthIn}in`;
   const height = `${page.heightIn}in`;
 
@@ -21788,30 +21673,52 @@ function deliverCertificatePdfToWindow(
     throw new Error("El archivo PDF generado está vacío o es inválido.");
   }
 
-  const channel = new MessageChannel();
-  const cleanupTimer = window.setTimeout(() => channel.port1.close(), 2 * 60 * 1000);
-  channel.port1.onmessage = (event) => {
-    if (event.data?.status === "error") {
-      console.error("La pestaña receptora no pudo cargar el PDF:", event.data.message);
-    }
-    if (["loaded", "error"].includes(event.data?.status)) {
-      window.clearTimeout(cleanupTimer);
-      channel.port1.close();
+  const viewer = actionWindow.document;
+  const status = viewer.getElementById("certificate-status");
+  const frame = viewer.getElementById("certificate-pdf-frame");
+  const printButton = viewer.querySelector(".print-controls button");
+  viewer.getElementById("certificate-page-style").textContent = buildCertificatePrintPageCss(page);
+  viewer.title = fileName;
+  viewer.body.classList.toggle("print-mode", print);
+  frame.title = fileName;
+
+  const url = URL.createObjectURL(pdfBlob);
+  const releaseUrl = () => URL.revokeObjectURL(url);
+  actionWindow.addEventListener("beforeunload", releaseUrl, { once: true });
+  window.setTimeout(releaseUrl, 10 * 60 * 1000);
+  const requestPrint = () => {
+    if (actionWindow.closed) return;
+    try {
+      frame.contentWindow.focus();
+      frame.contentWindow.print();
+    } catch {
+      actionWindow.focus();
+      actionWindow.print();
     }
   };
-  channel.port1.start();
+  printButton.onclick = requestPrint;
 
-  try {
-    actionWindow.postMessage(
-      { type: "certificate-pdf", blob: pdfBlob, fileName, print, pageCss: buildCertificatePrintPageCss(page) },
-      window.location.origin,
-      [channel.port2]
-    );
-  } catch (error) {
-    window.clearTimeout(cleanupTimer);
-    channel.port1.close();
-    throw new Error(`No se pudieron enviar los bytes del PDF a la pestaña: ${error.message}`, { cause: error });
-  }
+  const reportError = (message) => {
+    frame.onload = null;
+    frame.onerror = null;
+    releaseUrl();
+    renderCertificateActionWindowError(actionWindow, message);
+  };
+  const loadTimer = window.setTimeout(() => reportError("Tiempo agotado al cargar el PDF en el visor."), 90000);
+  frame.onerror = () => {
+    window.clearTimeout(loadTimer);
+    reportError("El visor del navegador no pudo cargar el PDF.");
+  };
+  frame.onload = () => {
+    frame.onload = null;
+    frame.onerror = null;
+    window.clearTimeout(loadTimer);
+    status.hidden = true;
+    frame.hidden = false;
+    viewer.body.classList.add("ready");
+    if (print) window.setTimeout(requestPrint, 450);
+  };
+  frame.src = url;
 }
 
 async function resolveStoredCertificatePdf(certificate, request = null, student = null) {
@@ -21908,7 +21815,7 @@ function fitCertificatePdfImages(originalStage, clonedStage, exportWidth, export
   });
 }
 
-async function appendCertificateElementToPdf(pdf, element, addPage = false) {
+async function appendCertificateElementToPdf(pdf, element) {
   if (!element) {
     throw new Error("No se encontró el certificado para generar el PDF.");
   }
@@ -21952,10 +21859,6 @@ async function appendCertificateElementToPdf(pdf, element, addPage = false) {
 
     const imageData = canvas.toDataURL("image/png", 1.0);
 
-    if (addPage) {
-      pdf.addPage([page.widthPt, page.heightPt], page.orientation);
-    }
-
     const pageWidth = pdf.internal.pageSize.getWidth();
     const pageHeight = pdf.internal.pageSize.getHeight();
 
@@ -21975,7 +21878,7 @@ async function buildCertificatePdfBlobFromElement(element) {
     format: [page.widthPt, page.heightPt],
   });
 
-  await appendCertificateElementToPdf(pdf, element, false);
+  await appendCertificateElementToPdf(pdf, element);
 
   return pdf.output("blob");
 }

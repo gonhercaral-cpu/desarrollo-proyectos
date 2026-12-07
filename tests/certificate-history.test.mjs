@@ -198,5 +198,10 @@ test("historial y detalle comparten contexto, renderer y servicio PDF", () => {
   assert.doesNotMatch(historyBuilder, /saveGeneratedCertificatePdfBlob|uploadBytes|updateDoc\(/);
   assert.match(detailBuilder, /resolveCertificatePdfDocument/);
   assert.match(detailBuilder, /buildCertificatePdfBlobFromElement/);
-  assert.match(source, /new MessageChannel\(\)/);
+  const viewer = source.slice(
+    source.indexOf("function deliverCertificatePdfToWindow"),
+    source.indexOf("async function resolveStoredCertificatePdf")
+  );
+  assert.match(viewer, /URL.createObjectURL\(pdfBlob\)/);
+  assert.match(viewer, /frame.src = url/);
 });
