@@ -20548,12 +20548,16 @@ function RequestDetailCard({
             const source = await resolveStoredCertificatePdf(record, documentRequest, student);
             return await loadStoredCertificatePdfBlob(source);
           }
+          if (internal) {
+            const { pdfBlob } = await buildAndStoreStudentCertificatePdf(addInternalStudentQr(student), { documentRequest });
+            return pdfBlob;
+          }
           return await buildDetachedCertificatePdfBlob({
             request: documentRequest,
-            student: internal ? addInternalStudentQr(student) : student,
-            principalSigner: internal ? null : selectedPrincipalSigner,
-            teacherSigner: internal ? null : selectedTeacherSigner,
-            certificateTemplate: internal ? null : selectedCertificateTemplate,
+            student,
+            principalSigner: selectedPrincipalSigner,
+            teacherSigner: selectedTeacherSigner,
+            certificateTemplate: selectedCertificateTemplate,
           });
         } catch (error) {
           throw new Error(`No se pudo preparar el certificado de ${student.name}. ${error.message || ""}`, { cause: error });
@@ -21068,7 +21072,9 @@ function RequestDetailCard({
                 <div>
                   <strong>Acciones masivas de certificados</strong>
                   <p>
-                    Imprime todos los certificados, guarda los PDF faltantes o descarga el ZIP.
+                    {internal
+                      ? "Al preparar la impresión se guardan los PDF pendientes y se activa la validación de sus códigos QR."
+                      : "Imprime todos los certificados, guarda los PDF faltantes o descarga el ZIP."}
                   </p>
                 </div>
                 <div className="request-bulk-certificate-buttons">
