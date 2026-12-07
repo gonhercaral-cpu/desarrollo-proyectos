@@ -20014,12 +20014,15 @@ function RequestDetailCard({
           documentRequest = resolveInternalCertificateContext(latest, student, [group]);
           if (!documentRequest) throw new Error("No se pudo cargar el diseño del grupo.");
         }
+        const record = getGeneratedCertificateRecordForStudent(student);
+        const previousPath = student.pdfStoragePath || getCertificatePdfStoragePath(record);
         const renderStudent = addInternalStudentQr({
           ...student,
+          pdfStoragePath: previousPath,
           validationUrl: student.validationUrl || buildValidationUrl(student.validationCode),
         });
         await buildAndStoreStudentCertificatePdf(renderStudent, {
-          isRegeneration: Boolean(student.pdfStoragePath || student.pdfUrl || getCertificatePdfStoragePath(getGeneratedCertificateRecordForStudent(student))),
+          isRegeneration: Boolean(previousPath || student.pdfUrl || getCertificatePdfUrl(record)),
           forceRegeneration: true, documentRequest,
         });
         completed += 1;
