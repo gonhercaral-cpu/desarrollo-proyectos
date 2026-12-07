@@ -769,6 +769,98 @@ function createInternalCertificateHandlers({
     };
   }
 
+  async function addRecipients(request) {
+    if (!request.auth?.uid) throw new HttpsError("unauthenticated", "Debes iniciar sesión para agregar destinatarios.");
+    const requestId = cleanId(request.data?.requestId, "Solicitud");
+    const groupId = cleanId(request.data?.groupId, "Grupo");
+    const operationId = cleanId(request.data?.operationId, "Operación");
+    const input = request.data?.recipients;
+    if (!Array.isArray(input) || !input.length || input.length > MAX_RECIPIENTS_PER_GROUP) {
+      invalid(`Indica entre 1 y ${MAX_RECIPIENTS_PER_GROUP} destinatarios.`);
+    }
+    const recipients = input.map((item) => ({
+      id: cleanId(item?.id, "Destinatario"),
+      name: cleanName(item?.name, "Nombre"),
+      deliveryType: normalizeDeliveryType(item?.deliveryType),
+      fields: {},
+    }));
+    if (new Set(recipients.map((item) => item.id)).size !== recipients.length) invalid("Hay identificadores repetidos.");
+    const allowDuplicate = request.data?.allowDuplicate === true;
+    const fingerprint = sha(JSON.stringify({ groupId, recipients }));
+    const requestRef = db.collection("printRequests").doc(requestId);
+    const groupRef = requestRef.collection("certificateGroups").doc(groupId);
+    const operationRef = requestRef.collection("recipientAdditions").doc(operationId);
+    const auditRef = db.collection("printshopLogs").doc();
+
+    return db.runTransaction(async (transaction) => {
+      const [snapshot, groupSnapshot, operation] = await transaction.getAll(requestRef, groupRef, operationRef);
+      const current = snapshot.data();
+      const group = groupSnapshot.data();
+      if (current?.internalCertificateRequest !== true || !group) {
+        throw new HttpsError("not-found", "No se encontró el grupo de esta solicitud interna.");
+      }
+      const actor = await assertActor(db, requestId, current, request.auth);
+      if (operation.exists) {
+        const committed = operation.data();
+        if (committed.fingerprint !== fingerprint) throw new HttpsError("already-exists", "La operación ya se usó con otros destinatarios.");
+        return { studentIds: committed.studentIds };
+      }
+      if (current.status === "Cancelada") throw new HttpsError("failed-precondition", "La solicitud está cancelada.");
+      const previous = current.students || [];
+      const groupRoster = previous.filter((student) => student.groupId === groupId);
+      const existingIds = new Set(previous.map((student) => student.id));
+      const namesInGroup = new Set(groupRoster.map((student) => normalizeNameKey(student.name)));
+      const added = recipients.map((recipient) => {
+        const nameKey = normalizeNameKey(recipient.name);
+        if (!allowDuplicate && namesInGroup.has(nameKey)) {
+          throw new HttpsError("failed-precondition", `«${recipient.name}» ya aparece en el grupo.`, { duplicateName: true });
+        }
+        namesInGroup.add(nameKey);
+        const student = buildStudent({
+          requestId, group: { ...group, id: groupId }, recipient, template: group.template,
+        });
+        if (existingIds.has(student.id)) invalid("El identificador ya está en uso.");
+        return { ...student, deliveryType: recipient.deliveryType };
+      });
+      const students = [...previous, ...added];
+      if (students.length > MAX_RECIPIENTS_TOTAL || groupRoster.length + added.length > MAX_RECIPIENTS_PER_GROUP) {
+        throw new HttpsError("failed-precondition", "La solicitud o el grupo alcanzó su límite de destinatarios.");
+      }
+      const summary = current.internalCertificateSummary || {};
+      const groups = (summary.groups || []).filter((item) => item.groupId !== groupId);
+      groups.push({
+        groupId, order: group.order, templateId: group.templateId, templateName: group.template.name,
+        certificateType: group.template.certificateType, recipientCount: groupRoster.length + added.length,
+        issueDate: group.issueDate, sheet: group.template.sheet || null,
+      });
+      groups.sort((first, second) => first.order - second.order);
+      const updates = {
+        students,
+        ...summarizeStudents(students),
+        requestedQuantity: students.length,
+        certificateRosterRevision: Number(current.certificateRosterRevision || 0) + 1,
+        internalCertificateSummary: {
+          ...summary, groups, groupCount: groups.length, templateCount: new Set(groups.map((item) => item.templateId)).size,
+          documentCount: students.length, uniqueRecipientCount: new Set(students.map((student) => normalizeNameKey(student.name))).size,
+        },
+        updatedAt: serverTimestamp(), updatedByUid: actor.uid, updatedByName: actor.name, updatedByEmail: actor.email,
+      };
+      if (Buffer.byteLength(JSON.stringify(data({ ...current, ...updates })), "utf8") > MAX_DOCUMENT_BYTES) {
+        throw new HttpsError("failed-precondition", "La solicitud excede el tamaño permitido.");
+      }
+      const studentIds = added.map((student) => student.id);
+      transaction.update(requestRef, data(updates));
+      transaction.create(operationRef, { fingerprint, studentIds, createdAt: serverTimestamp() });
+      transaction.create(auditRef, data({
+        type: "INTERNAL_CERTIFICATE_RECIPIENTS_ADDED", module: "certificates",
+        title: "Destinatarios agregados", description: `Se agregaron ${added.length} destinatario(s) al grupo «${group.template.name}».`,
+        referenceType: "request", referenceId: requestId, requestId, requestFolio: current.folio || "",
+        performedByUid: actor.uid, performedByName: actor.name, performedByEmail: actor.email, createdAt: serverTimestamp(),
+      }));
+      return { studentIds };
+    });
+  }
+
   async function refreshGroupLayout(request) {
     if (!request.auth?.uid) throw new HttpsError("unauthenticated", "Debes iniciar sesión para actualizar la plantilla.");
     const requestId = cleanId(request.data?.requestId, "Solicitud");
@@ -1008,7 +1100,7 @@ function createInternalCertificateHandlers({
     return { requestId, assigned, alreadyAssigned, failed, pendingCount: failed.length };
   }
 
-  return { saveDraft, deleteDraft, submit, generateFolios, refreshGroupLayout };
+  return { saveDraft, deleteDraft, submit, generateFolios, refreshGroupLayout, addRecipients };
 }
 
 module.exports = {
