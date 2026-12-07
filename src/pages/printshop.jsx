@@ -9043,7 +9043,8 @@ export default function PrintShop({ operationalNotifications = [] }) {
         const requestData = current.data();
         const recipients = normalizeRequestStudents(requestData?.students || []);
         const existing = recipients.find((item) => item.id === student.id);
-        if (!existing || existing.validationCode !== student.validationCode || existing.groupId !== groupRef.id) {
+        if (!existing || existing.validationCode !== student.validationCode || existing.groupId !== groupRef.id ||
+            existing.name !== student.name) {
           throw new Error("El destinatario cambió durante la generación.");
         }
         if (!group.exists() || Number(group.data().layoutRevision || 0) !== internalLayoutRevision) {
@@ -9055,14 +9056,17 @@ export default function PrintShop({ operationalNotifications = [] }) {
         }
         const originalPath = existing.pdfStoragePath || saved?.pdfStoragePath || "";
         const hasPdf = Boolean(originalPath);
+        const updatingCorrectedName = forceRegeneration && saved?.lastNameCorrectionAt &&
+          saved.studentName === student.name && ["generating", "generationFailed"].includes(existing.generationStatus);
         if (requestData.status === "Cancelada" ||
-            (requestData.status === "Entregada" && (hasPdf || existing.status === "Entregado" || saved?.status === "Entregado"))) {
+            (requestData.status === "Entregada" && !updatingCorrectedName &&
+              (hasPdf || existing.status === "Entregado" || saved?.status === "Entregado"))) {
           throw new Error("Solo se pueden generar documentos nuevos en una solicitud entregada.");
         }
         if (forceRegeneration && originalPath && originalPath !== student.pdfStoragePath && originalPath !== pdfStoragePath) {
           throw new Error("El PDF cambió durante la generación. Vuelve a intentarlo.");
         }
-        if (hasPdf && (!isRegeneration || (forceRegeneration
+        if (hasPdf && !updatingCorrectedName && (!isRegeneration || (forceRegeneration
           ? originalPath === pdfStoragePath && !needsInternalCertificatePdfRefresh(existing, internalLayoutRevision, hasPdf)
           : !needsInternalCertificatePdfRefresh(existing, internalLayoutRevision, hasPdf)))) return false;
         const replacement = nextStudents.find((item) => item.id === student.id);
@@ -9087,7 +9091,8 @@ export default function PrintShop({ operationalNotifications = [] }) {
         }
         const currentStudents = normalizeRequestStudents(latest.students || []);
         const existing = currentStudents.find((item) => item.id === student.id);
-        if (!existing || existing.validationCode !== student.validationCode || existing.status === "Cancelado") {
+        if (!existing || existing.validationCode !== student.validationCode || existing.status === "Cancelado" ||
+            existing.name !== student.name) {
           throw new Error("El destinatario cambió durante la generación.");
         }
         const replacement = nextStudents.find((item) => item.id === student.id);
@@ -9787,18 +9792,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
     if (!currentRequest?.id || !student?.id || !normalizedName) {
       throw new Error("El nombre no puede quedar vacío.");
     }
-    const duplicate = normalizeRequestStudents(currentRequest.students || []).some((candidate) =>
-      candidate.id !== student.id &&
-      candidate.name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ") ===
-        normalizedName.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ")
-    );
-    if (duplicate && !allowDuplicate) {
-      const duplicateError = new Error("Ya existe una persona con ese nombre. Confirma para conservar el duplicado.");
-      duplicateError.code = "already-exists";
-      duplicateError.duplicateName = true;
-      throw duplicateError;
-    }
-    await updateCertificatePersonName({
+    return updateCertificatePersonName({
       requestId: currentRequest.id,
       studentId: student.studentId || student.id,
       certificateId: student.certificateId || student.certificateRecordId,
@@ -9807,8 +9801,6 @@ export default function PrintShop({ operationalNotifications = [] }) {
       newName: normalizedName,
       allowDuplicate,
     });
-    setRequestMessage("Nombre actualizado. Regenera el PDF para publicar la versión corregida.");
-    return { previousName: student.name, newName: normalizedName };
   }
 
   async function deleteRequestStudent(studentId) {
@@ -17863,6 +17855,7 @@ function PrintRequestsView({
 
           {requestFocusOpen && selectedRequest && !requestEditOpen && (
             <RequestDetailCard
+              key={`${selectedRequest.id}:${reprintCertificateStudentId || ""}`}
               request={selectedRequest}
               selectedRole={selectedRole}
               activePrincipalSigners={activePrincipalSigners}
@@ -19561,6 +19554,7 @@ function CertificatesWorkspaceView({
         <aside className="printshop-batches-side certificate-workspace-detail">
           {activeRequest ? (
             <RequestDetailCard
+              key={`${activeRequest.id}:${reprintCertificateStudentId || ""}`}
               request={activeRequest}
               selectedRole={selectedRole}
               activePrincipalSigners={activePrincipalSigners}
@@ -19764,7 +19758,7 @@ function RequestDetailCard({
   }
 
   const [previewStudentId, setPreviewStudentId] = useState("");
-  const [detailActiveTab, setDetailActiveTab] = useState("summary");
+  const [detailActiveTab, setDetailActiveTab] = useState(reprintCertificateStudentId ? "students" : "summary");
   const printOptions = useIssuedPrintOptions();
   const [bulkCertificateWorking, setBulkCertificateWorking] = useState(false);
   const [bulkCertificateMessage, setBulkCertificateMessage] = useState("");
@@ -19782,33 +19776,9 @@ function RequestDetailCard({
   const addPeopleSubmittingRef = useRef(false);
   const [editingStudentId, setEditingStudentId] = useState("");
   const [editingStudentName, setEditingStudentName] = useState("");
+  const [studentNameEditMessage, setStudentNameEditMessage] = useState(null);
   const [studentActionId, setStudentActionId] = useState("");
   const [certificateNameOverrides, setCertificateNameOverrides] = useState({});
-
-  useEffect(() => {
-    setDetailActiveTab(reprintCertificateStudentId ? "students" : "summary");
-  }, [request?.id, reprintCertificateStudentId]);
-
-  useEffect(() => {
-    if (
-      reprintCertificateStudentId &&
-      students.some(
-        (student) => student.id === reprintCertificateStudentId && Boolean(student.certificateFolio)
-      )
-    ) {
-      setPreviewStudentId(reprintCertificateStudentId);
-      return;
-    }
-
-    const stillExists = students.some(
-      (student) => student.id === previewStudentId && Boolean(student.certificateFolio)
-    );
-
-    if (!stillExists) {
-      const firstGenerated = students.find((student) => Boolean(student.certificateFolio));
-      setPreviewStudentId(firstGenerated?.id || "");
-    }
-  }, [request?.id, request?.students, previewStudentId, reprintCertificateStudentId]);
 
   if (!request) return null;
 
@@ -19827,9 +19797,12 @@ function RequestDetailCard({
     studentSummary.printedMatches &&
     studentSummary.digitalMatches;
   const previewStudent =
-    students.find((student) => student.id === previewStudentId) ||
+    students.find((student) => student.id === (previewStudentId || reprintCertificateStudentId)) ||
     students.find((student) => Boolean(student.certificateFolio)) ||
+    students[0] ||
     null;
+  const previewRequest = previewStudent ? resolveStudentRequest(previewStudent) : null;
+  const hasPreviewFolio = Boolean(previewStudent?.certificateFolio && previewStudent?.validationCode);
   const {
     principalSigner: selectedPrincipalSigner,
     teacherSigner: selectedTeacherSigner,
@@ -20260,8 +20233,10 @@ function RequestDetailCard({
   }
 
   function startStudentNameEdit(student) {
+    setPreviewStudentId(student.id);
     setEditingStudentId(student.id);
     setEditingStudentName(student.name);
+    setStudentNameEditMessage(null);
   }
 
   function cancelStudentNameEdit() {
@@ -20270,9 +20245,10 @@ function RequestDetailCard({
   }
 
   async function submitStudentNameEdit(student) {
+    if (recipientActionsBusy) return;
     const nextName = editingStudentName.trim().replace(/\s+/g, " ");
     if (!nextName) {
-      setAddPeopleMessage("El nombre no puede quedar vacío.");
+      setStudentNameEditMessage({ id: student.id, text: "El nombre no puede quedar vacío.", error: true });
       return;
     }
     if (nextName === student.name) {
@@ -20280,43 +20256,64 @@ function RequestDetailCard({
       return;
     }
 
-    const duplicate = students.some((candidate) =>
-      candidate.id !== student.id &&
-      candidate.name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ") ===
-        nextName.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ")
-    );
-    const confirmed = window.confirm(
-      `${duplicate ? "Ya existe una persona con nombre equivalente. " : ""}¿Confirmas corregir el nombre de ${student.name} a ${nextName}?`
-    );
-    if (!confirmed) return;
-
     let nameWasUpdated = false;
+    let updatedStudent;
     try {
       setStudentActionId(student.id);
-      await onUpdateStudentName(student, nextName, duplicate);
+      setStudentNameEditMessage(null);
+      let result;
+      try {
+        result = await onUpdateStudentName(student, nextName);
+      } catch (error) {
+        if (!error.details?.duplicateName) throw error;
+        if (!window.confirm(`Ya existe una persona con nombre equivalente a ${nextName}. ¿Deseas conservar el nombre duplicado?`)) return;
+        result = await onUpdateStudentName(student, nextName, true);
+      }
       nameWasUpdated = true;
-      flushSync(() => {
-        setCertificateNameOverrides((current) => ({ ...current, [student.id]: nextName }));
-      });
-      await buildAndStoreStudentCertificatePdf({ ...student, name: nextName }, { isRegeneration: true });
-      setAddPeopleMessage("Nombre actualizado y certificado regenerado.");
       cancelStudentNameEdit();
+      updatedStudent = {
+        ...student,
+        name: nextName,
+        certificateFolio: result.folio || student.certificateFolio,
+        validationCode: result.validationCode || student.validationCode,
+        certificateId: result.certificateId || student.certificateId,
+      };
+      const canRefreshPdf = canGenerateFolios && updatedStudent.certificateFolio && updatedStudent.validationCode;
+      if (canRefreshPdf) {
+        const documentRequest = internal ? resolveStudentRequest(updatedStudent) : null;
+        if (!internal) {
+          flushSync(() => {
+            setCertificateNameOverrides((current) => ({ ...current, [student.id]: nextName }));
+          });
+        }
+        await buildAndStoreStudentCertificatePdf(updatedStudent, { isRegeneration: true, forceRegeneration: true, documentRequest });
+      }
+      setStudentNameEditMessage({
+        id: student.id,
+        text: canRefreshPdf ? "Nombre actualizado y PDF corregido." : "Nombre actualizado.",
+      });
     } catch (error) {
       console.error("No se pudo corregir el nombre del certificado:", error);
-      if (nameWasUpdated) {
+      if (nameWasUpdated && updatedStudent?.certificateFolio) {
         try {
           await markCertificatePersonGenerationFailed({
             requestId: request.id,
             studentId: student.studentId || student.id,
-            certificateId: student.certificateId || student.certificateRecordId,
-            folio: student.certificateFolio,
+            certificateId: updatedStudent.certificateId || student.certificateRecordId,
+            folio: updatedStudent.certificateFolio,
             errorMessage: error?.message,
           });
         } catch (statusError) {
           console.error("No se pudo marcar el fallo de generación:", statusError);
         }
       }
-      setAddPeopleMessage(error?.message || "No se pudo corregir el nombre. No se completó la regeneración del PDF.");
+      setStudentNameEditMessage({
+        id: student.id,
+        error: true,
+        text: nameWasUpdated
+          ? `Nombre guardado. Reintenta generar el PDF. ${error.message || ""}`
+          : error.message || "No se pudo corregir el nombre.",
+      });
     } finally {
       setCertificateNameOverrides((current) => {
         const next = { ...current };
@@ -21261,11 +21258,19 @@ Mariana Torres`}
                     <p>No hay alumnos registrados todavía.</p>
                   </div>
                 ) : (
-                  <table className="visual-table request-students-table">
+                  <table className="request-recipient-table">
+                    <colgroup>
+                      {canSelectRecipients && <col className="request-recipient-select-col" />}
+                      <col />
+                      <col className="request-recipient-folio-col" />
+                      <col className="request-recipient-delivery-col" />
+                      <col className="request-recipient-status-col" />
+                      <col className="request-recipient-actions-col" />
+                    </colgroup>
                     <thead>
                       <tr>
                         {canSelectRecipients && (
-                          <th>
+                          <th scope="col" className="request-recipient-select">
                             <input type="checkbox" aria-label="Seleccionar todos los destinatarios"
                               checked={activeCertificateStudents.length > 0 && selectedRecipients.length === activeCertificateStudents.length}
                               disabled={recipientActionsBusy || !activeCertificateStudents.length}
@@ -21274,11 +21279,11 @@ Mariana Torres`}
                               })} />
                           </th>
                         )}
-                        <th>Alumno</th>
-                        <th>Folio / QR</th>
-                        <th>Tipo de entrega</th>
-                        <th>Estado</th>
-                        <th>Acciones</th>
+                        <th scope="col">{internal ? "Destinatario" : "Alumno"}</th>
+                        <th scope="col">Folio / QR</th>
+                        <th scope="col">Entrega</th>
+                        <th scope="col">Estado</th>
+                        <th scope="col">Acciones</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -21288,28 +21293,45 @@ Mariana Torres`}
                           className={previewStudent?.id === student.id ? "certificate-student-selected" : ""}
                         >
                           {canSelectRecipients && (
-                            <td data-label="Seleccionar">
+                            <td className="request-recipient-select">
                               <input type="checkbox" aria-label={`Seleccionar a ${student.name}`}
                                 checked={selectedIds.includes(student.id)}
                                 disabled={recipientActionsBusy || normalizeCertificateStatus(student.status) === "Cancelado"}
                                 onChange={(event) => selectRecipient(student.id, event.target.checked)} />
                             </td>
                           )}
-                          <td data-label="Alumno">
-                            <strong title={student.name}>{student.name}</strong>
+                          <td>
+                            <button
+                              type="button"
+                              className="request-recipient-name"
+                              aria-pressed={previewStudent?.id === student.id}
+                              aria-label={`Ver vista previa de ${student.name}`}
+                              onClick={() => setPreviewStudentId(student.id)}
+                            >
+                              {student.name}
+                            </button>
                             {editingStudentId === student.id && (
-                              <div className="request-student-name-editor">
+                              <form className="request-student-name-editor" onSubmit={(event) => {
+                                event.preventDefault();
+                                submitStudentNameEdit(student);
+                              }}>
                                 <input
                                   value={editingStudentName}
+                                  autoFocus
                                   aria-label={`Corregir nombre de ${student.name}`}
                                   onChange={(event) => setEditingStudentName(event.target.value)}
                                   disabled={studentActionId === student.id}
                                 />
                                 <div className="table-actions">
-                                  <button type="button" className="visual-primary-button" onClick={() => submitStudentNameEdit(student)} disabled={studentActionId === student.id}>Guardar</button>
+                                  <button type="submit" className="visual-primary-button" disabled={recipientActionsBusy}>Guardar</button>
                                   <button type="button" className="visual-outline-button" onClick={cancelStudentNameEdit} disabled={studentActionId === student.id}>Cancelar</button>
                                 </div>
-                              </div>
+                              </form>
+                            )}
+                            {studentNameEditMessage?.id === student.id && (
+                              <small className="request-recipient-edit-message" role={studentNameEditMessage.error ? "alert" : "status"}>
+                                {studentNameEditMessage.text}
+                              </small>
                             )}
                             {student.addedAfterCreation && (
                               <div
@@ -21322,7 +21344,7 @@ Mariana Torres`}
                           </td>
                           <td data-label="Folio / QR">
                             {student.certificateFolio ? (
-                              <div className="request-student-validation-card">
+                              <div className="request-recipient-folio">
                                 <div className="request-student-folio-copy">
                                   <strong title={student.certificateFolio}>{student.certificateFolio}</strong>
                                   <small title={student.validationCode}>{student.validationCode}</small>
@@ -21360,69 +21382,58 @@ Mariana Torres`}
                             </StatusBadge>
                           </td>
                           <td data-label="Acciones">
-                            <div className="table-actions request-student-actions">
-                              {printOptions.certificate && printOptions.canPrepare && canGenerateFolios && getGeneratedCertificateRecordForStudent(student)?.id && (
-                                <IssuedDocumentAction certificateId={getGeneratedCertificateRecordForStudent(student).id} />
-                              )}
-                              {!student.certificateFolio && canGenerateFolios && (
+                            <div className="request-recipient-actions">
+                              {canSelectRecipients && typeof onUpdateStudentName === "function" &&
+                                normalizeCertificateStatus(student.status) !== "Cancelado" && (
                                 <button
                                   type="button"
                                   className="visual-outline-button"
-                                  disabled={
-                                    savingStudents ||
-                                    Boolean(generatingStudentId) ||
-                                    !studentListComplete
-                                  }
-                                  onClick={() => onGenerateStudentFolio(student.id)}
+                                  disabled={recipientActionsBusy}
+                                  aria-label={`Editar nombre de ${student.name}`}
+                                  onClick={() => startStudentNameEdit(student)}
                                 >
-                                  {generatingStudentId === student.id ? "Generando..." : "Generar folio"}
+                                  Editar
                                 </button>
                               )}
 
-                              {student.certificateFolio && (
-                                <button
-                                  type="button"
-                                  className="visual-outline-button"
-                                  aria-pressed={previewStudent?.id === student.id}
-                                  onClick={() => setPreviewStudentId(student.id)}
-                                >
-                                  Ver certificado
-                                </button>
-                              )}
-
-                              {canManageStudents && typeof onDeleteStudent === "function" && (
-                                <details className="request-student-more-actions">
+                              {(canGenerateFolios || (canManageStudents && typeof onDeleteStudent === "function")) && (
+                                <details className="request-recipient-more">
                                   <summary
                                     aria-label={`Más acciones para ${student.name}`}
                                     title="Más acciones"
                                   >
                                     •••
                                   </summary>
-                                  <div className="request-student-more-menu">
-                                    {!internal && <>
+                                  <div className="request-recipient-menu">
+                                    {printOptions.certificate && printOptions.canPrepare && canGenerateFolios && getGeneratedCertificateRecordForStudent(student)?.id && (
+                                      <IssuedDocumentAction certificateId={getGeneratedCertificateRecordForStudent(student).id} />
+                                    )}
+                                    {!student.certificateFolio && canGenerateFolios && (
                                       <button
                                         type="button"
                                         className="visual-outline-button"
-                                        disabled={studentActionId === student.id || savingStudents || Boolean(generatingStudentId)}
-                                        onClick={() => startStudentNameEdit(student)}
+                                        disabled={recipientActionsBusy || !studentListComplete}
+                                        onClick={() => onGenerateStudentFolio(student.id)}
                                       >
-                                        Editar nombre
+                                        {generatingStudentId === student.id ? "Generando..." : "Generar folio"}
                                       </button>
-                                    </>}
+                                    )}
                                     {canGenerateSelected && (
                                       <button type="button" className="visual-outline-button" disabled={recipientActionsBusy}
                                         onClick={() => generateSelectedRecipients([student])}>
                                         {student.pdfStoragePath || student.pdfUrl ? "Regenerar PDF" : "Generar PDF"}
                                       </button>
                                     )}
-                                    <button
-                                      type="button"
-                                      className="danger-table-button"
-                                      disabled={bulkCertificateWorking || savingStudents || Boolean(generatingStudentId || studentActionId)}
-                                      onClick={() => deleteSelectedRecipients([student])}
-                                    >
-                                      {student.certificateFolio ? "Dar de baja certificado" : "Quitar de la solicitud"}
-                                    </button>
+                                    {canSelectRecipients && typeof onDeleteStudent === "function" && (
+                                      <button
+                                        type="button"
+                                        className="danger-table-button"
+                                        disabled={recipientActionsBusy}
+                                        onClick={() => deleteSelectedRecipients([student])}
+                                      >
+                                        {student.certificateFolio ? "Dar de baja certificado" : "Quitar de la solicitud"}
+                                      </button>
+                                    )}
                                   </div>
                                 </details>
                               )}
@@ -21585,36 +21596,32 @@ Mariana Torres`}
               )}
             </div>
 
-            {previewStudent && previewStudent.certificateFolio && (!internal || resolveStudentRequest(previewStudent)) ? (
-              <div className="request-certificate-preview-block">
+            <aside className="request-certificate-preview-block" aria-label="Vista previa del certificado">
+              {previewRequest ? (
+                <>
                 <div className="request-certificate-preview-header">
                   <div>
                     <strong>Vista previa del certificado</strong>
-                    <p>
-                      La fecha visible del certificado se toma del campo Fecha del certificado.
-                    </p>
+                    {!hasPreviewFolio && <p>El folio y el QR aparecerán al generar el certificado.</p>}
                   </div>
-                  <StatusBadge tone="blue">{previewStudent.name}</StatusBadge>
+                  <span role="status"><StatusBadge tone="blue">{previewStudent.name}</StatusBadge></span>
                 </div>
                 <CertificatePreviewCard
-                  request={resolveStudentRequest(previewStudent)}
+                  key={previewStudent.id}
+                  request={previewRequest}
                   student={internal ? addInternalStudentQr(previewStudent) : previewStudent}
                   principalSigner={internal ? null : selectedPrincipalSigner}
                   teacherSigner={internal ? null : selectedTeacherSigner}
                   certificateTemplate={internal ? null : selectedCertificateTemplate}
                   onCertificateGenerated={onRegisterGeneratedCertificate}
-                  canGenerateCertificate={canGenerateFolios && !bulkCertificateWorking && !needsInternalRegeneration(previewStudent)}
+                  showPdfActions={hasPreviewFolio}
+                  canGenerateCertificate={canGenerateFolios && !recipientActionsBusy && !needsInternalRegeneration(previewStudent)}
                 />
-              </div>
-            ) : students.some((student) => Boolean(student.certificateFolio)) ? null : (
-              <div className="request-detail-note important">
-                <strong>Vista previa pendiente</strong>
-                <p>
-                  Genera al menos un folio para visualizar aquí el certificado con nombre,
-                  fecha, firmas, folio y código QR.
-                </p>
-              </div>
-            )}
+                </>
+              ) : (
+                <p role="status">{previewStudent ? groupError || "Cargando la plantilla…" : "Agrega un destinatario para ver su certificado."}</p>
+              )}
+            </aside>
             </div>
 
             <HiddenBulkCertificateStages
@@ -22552,6 +22559,7 @@ function CertificatePreviewCard({
   onCertificateGenerated,
   onEdit,
   canGenerateCertificate = true,
+  showPdfActions = true,
 }) {
   const certificateRef = useRef(null);
   const previewViewportRef = useRef(null);
@@ -22842,7 +22850,7 @@ function CertificatePreviewCard({
 
   return (
     <div className="certificate-preview-shell">
-      <div className="certificate-preview-actions">
+      {showPdfActions && <div className="certificate-preview-actions">
         <button
           type="button"
           className="visual-outline-button"
@@ -22872,7 +22880,7 @@ function CertificatePreviewCard({
             Volver a editar
           </button>
         )}
-      </div>
+      </div>}
 
       {generationMessage && <div className="message-box certificate-generation-message">{generationMessage}</div>}
 

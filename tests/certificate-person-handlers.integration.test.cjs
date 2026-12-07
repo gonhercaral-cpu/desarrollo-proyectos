@@ -5,6 +5,44 @@ const { createCertificatePersonHandlers } = require("../functions/certificatePer
 
 const integrationTest = process.env.FIRESTORE_EMULATOR_HOST ? test : test.skip;
 
+integrationTest("corrige un nombre sin folio y comprueba duplicados en su grupo", async () => {
+  const db = new Firestore({ projectId: `cert-rename-${Date.now()}` });
+  const handlers = createCertificatePersonHandlers({ db, FieldValue, Timestamp, logger: { info() {} } });
+  const auth = { uid: "admin" };
+  const requestId = "solicitud-interna";
+  const ref = db.collection("printRequests").doc(requestId);
+  await db.collection("users").doc(auth.uid).set({ active: true, role: "admin" });
+  await ref.set({
+    requestType: "Certificado",
+    status: "Recibida",
+    internalCertificateRequest: true,
+    internalCertificateSummary: { uniqueRecipientCount: 3, groupCount: 2, documentCount: 3 },
+    students: [
+      { id: "destinatario-1", name: "Ana Rodrigues", groupId: "puntual" },
+      { id: "destinatario-2", name: "Laura Gómez", groupId: "puntual" },
+      { id: "destinatario-3", name: "Ana Rodríguez", groupId: "creativo" },
+    ],
+  });
+
+  const rename = (newName) => handlers.updateCertificatePersonName({
+    auth, data: { requestId, studentId: "destinatario-1", newName },
+  });
+  try {
+    await assert.rejects(rename("Laura Gomez"), { code: "already-exists" });
+    const corrected = await rename("Ana Rodríguez");
+    assert.equal(corrected.folio, "");
+    assert.equal(corrected.certificateId, "");
+    const request = (await ref.get()).data();
+    assert.equal(request.students[0].name, "Ana Rodríguez");
+    assert.equal(request.students[0].groupId, "puntual");
+    assert.equal(request.internalCertificateSummary.uniqueRecipientCount, 2);
+    assert.equal(request.internalCertificateSummary.documentCount, 3);
+    assert.equal((await db.collection("generatedCertificates").get()).size, 0);
+  } finally {
+    await db.terminate();
+  }
+});
+
 integrationTest("alta, QR, edición y eliminación persisten para admin, responsable y apoyo", async () => {
   const projectId = `certificate-person-${Date.now()}`;
   const db = new Firestore({ projectId });

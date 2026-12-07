@@ -549,15 +549,29 @@ function createCertificatePersonHandlers({ db, FieldValue, Timestamp, logger = c
       const actor = await assertActor(db, requestId, requestData, request.auth);
       const students = Array.isArray(requestData.students) ? requestData.students : [];
       const match = findStudent(students, payload);
-      const duplicate = students.some((student, index) => index !== match.index && normalizeName(student?.name) === normalizeName(newName));
-      if (duplicate && payload.allowDuplicate !== true) throw new HttpsError("already-exists", "Ya existe una persona con ese nombre. Confirma para conservar el duplicado.", { duplicateName: true });
       const current = match.student;
+      if (current.status === "Cancelado" || requestData.status === "Cancelada") {
+        throw new HttpsError("failed-precondition", "No se puede editar una persona dada de baja.");
+      }
+      const internal = requestData.internalCertificateRequest === true;
+      const duplicate = students.some((student, index) =>
+        index !== match.index && (!internal || student.groupId === current.groupId) &&
+        normalizeName(student.name) === normalizeName(newName)
+      );
+      if (duplicate && payload.allowDuplicate !== true) throw new HttpsError("already-exists", "Ya existe una persona con ese nombre. Confirma para conservar el duplicado.", { duplicateName: true });
       const stableStudentId = current.studentId || current.id || normalizeId(payload.studentId);
       const certificateRecord = await findCertificateRecord(transaction, db, requestId, current, payload);
-      if (!certificateRecord) {
+      if (!certificateRecord && (current.pdfStoragePath || current.pdfUrl || current.certificateGeneratedAt)) {
         throw new HttpsError("not-found", "No se encontro el certificado asociado a esta persona.");
       }
-      const certificateId = certificateRecord.ref.id;
+      const certificate = certificateRecord?.snapshot.data();
+      if (certificate?.deleted || certificate?.active === false || certificate?.status === "Cancelado") {
+        throw new HttpsError("failed-precondition", "No se puede editar un certificado dado de baja.");
+      }
+      const certificateId = certificateRecord?.ref.id || current.certificateId;
+      const generationUpdate = certificateRecord ? {
+        generationStatus: "generating", generationError: "", generationFailedAt: null,
+      } : {};
       const nextStudent = {
         ...current,
         id: stableStudentId,
@@ -565,41 +579,52 @@ function createCertificatePersonHandlers({ db, FieldValue, Timestamp, logger = c
         certificateId,
         certificateRecordId: certificateId,
         name: newName,
-        generationStatus: "generating",
-        generationError: "",
-        generationFailedAt: null,
+        ...generationUpdate,
         nameUpdatedAt: embeddedTimestamp(),
         nameUpdatedByUid: actor.uid,
         nameUpdatedByName: actor.name,
       };
       const nextStudents = students.map((student, index) => index === match.index ? nextStudent : student);
-      const validationIds = [...new Set([cleanText(current.validationCode), cleanText(current.certificateFolio), cleanText(payload.validationCode)].filter(Boolean))];
-      const validationSnapshots = [];
-      for (const validationId of validationIds) {
-        const validationRef = db.collection("publicCertificateValidations").doc(validationId);
-        const validationSnapshot = await transaction.get(validationRef);
-        validationSnapshots.push({ ref: validationRef, snapshot: validationSnapshot });
+      const validationIds = new Set([current.validationCode, current.certificateFolio].filter(Boolean));
+      const publicValidations = validationIds.size
+        ? (await transaction.get(db.collection("publicCertificateValidations").where("requestId", "==", requestId))).docs
+        : [];
+      const summary = requestData.internalCertificateSummary;
+      transaction.update(requestRef, firestoreData({
+        students: nextStudents,
+        ...(internal && summary ? { internalCertificateSummary: {
+          ...summary,
+          uniqueRecipientCount: new Set(nextStudents.map((student) => normalizeName(student.name))).size,
+        } } : {}),
+        updatedAt: serverTimestamp(),
+        updatedByUid: actor.uid,
+        updatedByName: actor.name,
+        updatedByEmail: actor.email,
+      }));
+      if (certificateRecord) {
+        transaction.update(certificateRecord.ref, firestoreData({ studentId: stableStudentId, studentName: newName, previousStudentName: current.name, ...generationUpdate, lastNameCorrectionAt: serverTimestamp(), updatedAt: serverTimestamp(), updatedByUid: actor.uid, updatedByName: actor.name, updatedByEmail: actor.email }));
       }
-      transaction.update(requestRef, firestoreData({ students: nextStudents, updatedAt: serverTimestamp(), updatedByUid: actor.uid, updatedByName: actor.name, updatedByEmail: actor.email }));
-      transaction.update(certificateRecord.ref, firestoreData({ studentId: stableStudentId, studentName: newName, previousStudentName: current.name, generationStatus: "generating", generationError: "", generationFailedAt: null, lastNameCorrectionAt: serverTimestamp(), updatedAt: serverTimestamp(), updatedByUid: actor.uid, updatedByName: actor.name, updatedByEmail: actor.email }));
-      validationSnapshots.forEach(({ ref, snapshot }) => {
-        if (snapshot.exists && snapshot.data().requestId === requestId) transaction.update(ref, firestoreData({ studentName: newName, updatedAt: serverTimestamp() }));
+      publicValidations.forEach((snapshot) => {
+        const { folio, validationCode } = snapshot.data();
+        if (!validationIds.has(snapshot.id) && !validationIds.has(folio) && !validationIds.has(validationCode)) return;
+        transaction.update(snapshot.ref, firestoreData({ studentName: newName, ...generationUpdate, updatedAt: serverTimestamp() }));
       });
-      const response = { success: true, requestId, studentId: stableStudentId, certificateId, folio: current.certificateFolio, validationCode: current.validationCode, previousName: current.name, newName, normalizedName: newName };
-      return { response, audit: { actor, requestData, certificateId, studentId: response.studentId, folio: response.folio, studentName: newName, previousStudentName: current.name } };
+      buildAudit(db, requestId, requestData, actor, "CERTIFICATE_NAME_CORRECTED", {
+        certificateId,
+        studentId: stableStudentId,
+        folio: current.certificateFolio,
+        studentName: newName,
+        previousStudentName: current.name,
+        title: "Nombre de certificado corregido",
+        description: `Se corrigió nombre de ${current.name} a ${newName}.`,
+      }, transaction);
+      return { success: true, requestId, studentId: stableStudentId, certificateId, folio: current.certificateFolio, validationCode: current.validationCode, previousName: current.name, newName, normalizedName: newName };
     });
-    await buildAudit(db, requestId, result.audit.requestData, result.audit.actor, "CERTIFICATE_NAME_CORRECTED", { ...result.audit, title: "Nombre de certificado corregido", description: `Se corrigió nombre de ${result.audit.previousStudentName} a ${result.audit.studentName}.` });
-    await updatePublicDocumentsByIdentity(
-      db,
-      requestId,
-      [result.response.folio, result.response.validationCode],
-      firestoreData({ studentName: result.response.newName, generationStatus: "generating", updatedAt: serverTimestamp() })
-    );
     logStage("updateCertificatePersonName", "committed", requestId, request, payload, {
-      certificateId: result.response.certificateId,
-      folio: result.response.folio,
+      certificateId: result.certificateId,
+      folio: result.folio,
     });
-    return result.response;
+    return result;
   }
 
   async function deleteCertificatePerson(request) {
