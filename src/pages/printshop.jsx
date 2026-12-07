@@ -8833,35 +8833,40 @@ export default function PrintShop({ operationalNotifications = [] }) {
           : "Impresa";
 
       const requestRef = doc(db, "printRequests", selectedRequestId);
-      const batch = writeBatch(db);
+      const roster = (students) => normalizeRequestStudents(students)
+        .map(({ id, certificateFolio, validationCode }) => [id, certificateFolio, validationCode]);
+      await runTransaction(db, async (transaction) => {
+        const latest = (await transaction.get(requestRef)).data();
+        if (!latest || Number(latest.certificateRosterRevision || 0) !== Number(currentRequest.certificateRosterRevision || 0) ||
+            JSON.stringify(roster(latest.students)) !== JSON.stringify(roster(currentRequest.students))) {
+          throw new Error("La lista de destinatarios cambió. Vuelve a revisar la solicitud.");
+        }
+        transaction.update(requestRef, {
+          students: normalizedStudents,
+          requestedQuantity: deliveryCounts.total,
+          printedQuantity: deliveryCounts.printed,
+          digitalQuantity: deliveryCounts.digital,
+          deliveryType,
+          ...(shouldMoveToProduction
+            ? {
+                status: "En producción",
+                statusLabel: "En producción",
+                productionStartedAt: currentRequest.productionStartedAt || serverTimestamp(),
+              }
+            : {}),
+          updatedAt: serverTimestamp(),
+          updatedByUid: auditUser.uid,
+          updatedByName: auditUser.name,
+          updatedByEmail: auditUser.email,
+        });
 
-      batch.update(requestRef, {
-        students: normalizedStudents,
-        requestedQuantity: deliveryCounts.total,
-        printedQuantity: deliveryCounts.printed,
-        digitalQuantity: deliveryCounts.digital,
-        deliveryType,
-        ...(shouldMoveToProduction
-          ? {
-              status: "En producción",
-              statusLabel: "En producción",
-              productionStartedAt: currentRequest.productionStartedAt || serverTimestamp(),
-            }
-          : {}),
-        updatedAt: serverTimestamp(),
-        updatedByUid: auditUser.uid,
-        updatedByName: auditUser.name,
-        updatedByEmail: auditUser.email,
+        addGeneratedCertificateRegistration(
+          transaction,
+          { ...currentRequest, status: shouldMoveToProduction ? "En producción" : currentRequest.status },
+          normalizedStudents,
+          auditUser
+        );
       });
-
-      addGeneratedCertificateRegistration(
-        batch,
-        { ...currentRequest, status: shouldMoveToProduction ? "En producción" : currentRequest.status },
-        normalizedStudents,
-        auditUser
-      );
-
-      await batch.commit();
       setRequestMessage(successMessage);
       return true;
     } catch (error) {
@@ -8870,7 +8875,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
         error
       );
       setRequestMessage(
-        "No se pudieron registrar los certificados en el historial ni habilitar la validación por QR. Revisa tus permisos o la conexión. No se marcó como completado."
+        error.message || "No se pudieron registrar los certificados. Vuelve a revisar la solicitud."
       );
       return false;
     } finally {
@@ -9067,9 +9072,13 @@ export default function PrintShop({ operationalNotifications = [] }) {
       });
       if (!updated) return;
     } else {
-      const batch = writeBatch(db);
-      writeCertificate(batch, nextStudents);
-      await batch.commit();
+      await runTransaction(db, async (transaction) => {
+        const latest = (await transaction.get(requestRef)).data();
+        if (!latest || Number(latest.certificateRosterRevision || 0) !== Number(request.certificateRosterRevision || 0)) {
+          throw new Error("La lista de destinatarios cambió. Vuelve a revisar la solicitud.");
+        }
+        writeCertificate(transaction, nextStudents);
+      });
     }
     await createPrintshopLog({
       type: isRegeneration ? "CERTIFICATE_REGENERATED" : "CERTIFICATE_GENERATED",
@@ -9800,7 +9809,6 @@ export default function PrintShop({ operationalNotifications = [] }) {
       certificateId: student.certificateId || student.certificateRecordId || certificate?.id,
       folio: student.certificateFolio || certificate?.folio,
       validationCode: student.validationCode || certificate?.validationCode,
-      pdfStoragePath: certificate?.pdfStoragePath || student.pdfStoragePath,
     });
     setRequestMessage(`Persona y certificado ${result.folio || student.certificateFolio || ""} eliminados correctamente.`);
     return result;
@@ -9984,6 +9992,15 @@ export default function PrintShop({ operationalNotifications = [] }) {
     };
   }
 
+  function getLastRequestFolioSequence(request, students) {
+    const saved = Number(request.certificateFolioSequence || 0);
+    if (!saved) return 0;
+    return students.reduce((last, student) => {
+      const sequence = Number(student.certificateFolio.match(/-(\d{3,})$/)?.[1] || 0);
+      return Math.max(last, sequence);
+    }, saved);
+  }
+
   async function generateStudentFolio(studentId) {
     const currentRequest = selectedRequest;
     if (isInternalCertificateRequest(currentRequest)) {
@@ -10028,7 +10045,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
       const studentWithFolio = await buildStudentWithFolio(
         currentRequest,
         currentStudents[studentIndex],
-        studentIndex,
+        getLastRequestFolioSequence(currentRequest, currentStudents) || studentIndex,
         auditUser
       );
 
@@ -10082,6 +10099,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
       setRequestMessage("");
 
       const nextStudents = [];
+      let lastSequence = getLastRequestFolioSequence(currentRequest, currentStudents);
 
       for (let index = 0; index < currentStudents.length; index += 1) {
         const student = currentStudents[index];
@@ -10089,11 +10107,13 @@ export default function PrintShop({ operationalNotifications = [] }) {
         if (student.certificateFolio) {
           nextStudents.push(student);
         } else {
+          const folioIndex = lastSequence || index;
+          if (lastSequence) lastSequence += 1;
           // eslint-disable-next-line no-await-in-loop
           const studentWithFolio = await buildStudentWithFolio(
             currentRequest,
             student,
-            index,
+            folioIndex,
             auditUser
           );
           nextStudents.push(studentWithFolio);
@@ -19819,7 +19839,14 @@ function RequestDetailCard({
     dueDate: request.dueDate || request.requestedDeliveryDate,
     createdAt: request.createdAt,
   });
-  const certificateStudentsWithFolios = students.filter(
+  const activeCertificateStudents = students.filter((student) => {
+    const certificate = getGeneratedCertificateRecordForStudent(student);
+    return normalizeCertificateStatus(student.status) !== "Cancelado" && certificate?.status !== "Cancelado";
+  });
+  const activeInternalGroups = internalGroups?.filter((group) =>
+    activeCertificateStudents.some((student) => student.groupId === group.groupId)
+  );
+  const certificateStudentsWithFolios = activeCertificateStudents.filter(
     (student) => Boolean(student.certificateFolio) && Boolean(student.validationCode)
   );
   const certificateStudentsForRender = certificateStudentsWithFolios.map((student) =>
@@ -19927,9 +19954,9 @@ function RequestDetailCard({
     return Number(group?.layoutRevision || 0) > student.internalLayoutRevision;
   }
 
-  const regenerationGroup = internalGroups?.find((group) =>
+  const regenerationGroup = activeInternalGroups?.find((group) =>
     regenerationSelection?.requestId === request.id && regenerationSelection.groupId === group.groupId
-  ) || internalGroups?.[0];
+  ) || activeInternalGroups?.[0];
   function getStudentsToRegenerate(group, includeMissing = false) {
     if (!group) return [];
     return certificateStudentsWithFolios.filter((student) => {
@@ -19993,9 +20020,9 @@ function RequestDetailCard({
   }
 
   async function refreshAndRegenerateAllInternalGroups() {
-    if (!canCorrectLayout || !internalGroups?.length || !certificateStudentsWithFolios.length ||
+    if (!canCorrectLayout || !activeInternalGroups?.length || !certificateStudentsWithFolios.length ||
         internalCorrectionInProgress.current || bulkCertificateWorking) return;
-    if (!window.confirm(`¿Cargar las plantillas guardadas y regenerar los PDF pendientes o desactualizados de los ${internalGroups.length} grupos? Se conservarán los folios y códigos QR.`)) return;
+    if (!window.confirm(`¿Cargar las plantillas guardadas y regenerar los PDF pendientes o desactualizados de los ${activeInternalGroups.length} grupos? Se conservarán los folios y códigos QR.`)) return;
 
     internalCorrectionInProgress.current = true;
     setBulkCertificateWorking(true);
@@ -20003,8 +20030,8 @@ function RequestDetailCard({
     let regenerated = 0;
     let loaded = 0;
     try {
-      for (const [index, group] of internalGroups.entries()) {
-        const label = `Grupo ${index + 1} de ${internalGroups.length} · ${group.template?.name || "Plantilla"}`;
+      for (const [index, group] of activeInternalGroups.entries()) {
+        const label = `Grupo ${index + 1} de ${activeInternalGroups.length} · ${group.template?.name || "Plantilla"}`;
         setBulkCertificateMessage(`${label}. Cargando la plantilla guardada…`);
         let updatedGroup;
         try {
@@ -20035,7 +20062,7 @@ function RequestDetailCard({
         }
       }
 
-      const summary = `${loaded} de ${internalGroups.length} grupos revisados. ${regenerated} PDF(s) actualizados.`;
+      const summary = `${loaded} de ${activeInternalGroups.length} grupos revisados. ${regenerated} PDF(s) actualizados.`;
       const missingFolios = students.filter((student) => canRegenerateInternalStudent(student) && !student.certificateFolio).length;
       const folioMessage = missingFolios ? ` ${missingFolios} documento(s) siguen pendientes de folio.` : "";
       setBulkCertificateMessage(failures.length
@@ -20202,25 +20229,27 @@ function RequestDetailCard({
   }
 
   async function deleteStudent(student) {
+    if (bulkCertificateWorking || studentActionId || generatingStudentId || savingStudents) return;
     const certificate = getGeneratedCertificateRecordForStudent(student);
     const delivered = normalizeCertificateStatus(student.status) === "Entregado" || certificate?.status === "Entregado";
     if (delivered && selectedRole !== "admin") {
-      setAddPeopleMessage("Solo un administrador puede eliminar un certificado entregado.");
+      setBulkCertificateMessage("Solo un administrador puede eliminar un certificado entregado.");
       return;
     }
     const confirmed = window.confirm(
-      `Esta acción eliminará a ${student.name} de la solicitud, eliminará su certificado del historial e invalidará su folio. El certificado dejará de ser válido mediante su código QR.\n\nNombre: ${student.name}\nFolio: ${student.certificateFolio || "Sin folio"}\nEstado: ${student.status || "Pendiente"}${delivered ? "\n\nADVERTENCIA: el certificado ya fue entregado." : ""}\n\n¿Continuar?`
+      `¿Dar de baja a ${student.name}${student.certificateFolio ? ` (folio ${student.certificateFolio})` : ""}? Quedará fuera de impresión, entrega e historial visible. Su QR dejará de ser válido y la baja se registrará en bitácora.${delivered ? "\n\nEl certificado ya fue entregado." : ""}`
     );
     if (!confirmed) return;
     if (delivered && !window.confirm("Confirmación final: esta baja invalidará inmediatamente el QR y no reutilizará el folio. ¿Eliminar?")) return;
 
     try {
       setStudentActionId(student.id);
+      setBulkCertificateMessage("");
       await onDeleteStudent(student.id);
-      setAddPeopleMessage("Persona y certificado eliminados.");
+      setBulkCertificateMessage(`${student.name} fue retirado de esta solicitud.`);
     } catch (error) {
       console.error("No se pudo eliminar la persona:", error);
-      setAddPeopleMessage(error?.message || "No se pudo eliminar la persona. No se realizaron cambios parciales.");
+      setBulkCertificateMessage(error?.message || "No se pudo eliminar la persona. No se realizaron cambios parciales.");
     } finally {
       setStudentActionId("");
     }
@@ -20389,17 +20418,13 @@ function RequestDetailCard({
     }
   }
 
-  const printableCertificateStudents = isCertificateLike ? students.filter((student) => {
-    const certificate = getGeneratedCertificateRecordForStudent(student);
-    return normalizeCertificateStatus(student.status) !== "Cancelado" &&
-      (!certificate || (certificate.active !== false && !certificate.deleted && certificate.status !== "Cancelado"));
-  }) : [];
+  const printableCertificateStudents = isCertificateLike ? activeCertificateStudents : [];
   const certificatesWithoutFolio = printableCertificateStudents.filter((student) => !student.certificateFolio || !student.validationCode).length;
   const canPrintAllCertificates = canGenerateFolios && canRenderDocuments && !hasPendingRegeneration &&
     printableCertificateStudents.length > 0 && certificatesWithoutFolio === 0;
 
   async function openCertificatesPrintPdf({ print = false } = {}) {
-    if (bulkCertificateWorking || generatingStudentId || !canPrintAllCertificates) return;
+    if (bulkCertificateWorking || generatingStudentId || studentActionId || !canPrintAllCertificates) return;
     let printWindow = null;
     try {
       setBulkCertificateWorking(true);
@@ -20471,14 +20496,14 @@ function RequestDetailCard({
   }
 
   async function openCertificateDeliveryList() {
-    if (bulkCertificateWorking) return;
+    if (bulkCertificateWorking || studentActionId) return;
 
     if (!canGenerateFolios) {
       setBulkCertificateMessage("No tienes permisos para abrir la lista de entrega de esta solicitud.");
       return;
     }
 
-    if (students.length === 0) {
+    if (activeCertificateStudents.length === 0) {
       setBulkCertificateMessage("Agrega primero la lista de alumnos.");
       return;
     }
@@ -20491,7 +20516,7 @@ function RequestDetailCard({
     }
 
     deliveryListWindow.document.open();
-    deliveryListWindow.document.write(buildCertificateDeliveryListHtml(request, students));
+    deliveryListWindow.document.write(buildCertificateDeliveryListHtml(request, activeCertificateStudents));
     deliveryListWindow.document.close();
     if (typeof deliveryListWindow.focus === "function") {
       deliveryListWindow.focus();
@@ -20584,23 +20609,6 @@ function RequestDetailCard({
               Datos de producción
             </button>}
           </nav>
-        )}
-
-        {isCertificateLike && canGenerateFolios && (
-          <div className="request-bulk-certificate-buttons">
-            <button
-              type="button"
-              className="visual-primary-button"
-              disabled={bulkCertificateWorking || Boolean(generatingStudentId) || !canPrintAllCertificates}
-              onClick={() => openCertificatesPrintPdf({ print: true })}
-            >
-              Imprimir todos
-            </button>
-            {certificatesWithoutFolio > 0 && (
-              <span>Faltan folios para imprimir toda la solicitud ({certificatesWithoutFolio} pendiente(s)).</span>
-            )}
-            {hasPendingRegeneration && <span>Regenera los PDF pendientes antes de imprimir.</span>}
-          </div>
         )}
 
         {bulkCertificateMessage && (
@@ -20961,14 +20969,22 @@ function RequestDetailCard({
                 <div>
                   <strong>Acciones masivas de certificados</strong>
                   <p>
-                    Guarda PDFs faltantes, descarga ZIP o abre un solo PDF con todos los certificados para imprimirlos juntos.
+                    Imprime todos los certificados, guarda los PDF faltantes o descarga el ZIP.
                   </p>
                 </div>
                 <div className="request-bulk-certificate-buttons">
                   <button
                     type="button"
+                    className="visual-primary-button"
+                    disabled={bulkCertificateWorking || Boolean(generatingStudentId || studentActionId) || !canPrintAllCertificates}
+                    onClick={() => openCertificatesPrintPdf({ print: true })}
+                  >
+                    Imprimir todos
+                  </button>
+                  <button
+                    type="button"
                     className="visual-outline-button"
-                    disabled={bulkCertificateWorking || !canGenerateFolios || students.length === 0}
+                    disabled={bulkCertificateWorking || Boolean(studentActionId) || !canGenerateFolios || activeCertificateStudents.length === 0}
                     onClick={openCertificateDeliveryList}
                   >
                     Lista de entrega
@@ -20977,7 +20993,7 @@ function RequestDetailCard({
                     type="button"
                     className="visual-outline-button"
                     disabled={
-                      bulkCertificateWorking || hasPendingRegeneration ||
+                      bulkCertificateWorking || Boolean(studentActionId) || hasPendingRegeneration ||
                       !canRenderDocuments ||
                       !canGenerateFolios ||
                       certificateStudentsWithFolios.length === 0 ||
@@ -20990,7 +21006,7 @@ function RequestDetailCard({
                   <button
                     type="button"
                     className="visual-outline-button"
-                    disabled={bulkCertificateWorking || Boolean(generatingStudentId) || !canPrintAllCertificates}
+                    disabled={bulkCertificateWorking || Boolean(generatingStudentId || studentActionId) || !canPrintAllCertificates}
                     onClick={() => openCertificatesPrintPdf()}
                   >
                     {bulkCertificateWorking ? "Procesando..." : "Abrir PDF para impresión"}
@@ -21008,12 +21024,14 @@ function RequestDetailCard({
                   <button
                     type="button"
                     className="visual-primary-button"
-                    disabled={bulkCertificateWorking || hasPendingRegeneration || !canRenderDocuments || !canGenerateFolios || certificateStudentsWithFolios.length === 0}
+                    disabled={bulkCertificateWorking || Boolean(studentActionId) || hasPendingRegeneration || !canRenderDocuments || !canGenerateFolios || certificateStudentsWithFolios.length === 0}
                     onClick={downloadCertificatesZip}
                   >
                     {bulkCertificateWorking ? "Procesando..." : "Descargar ZIP"}
                   </button>
                 </div>
+                {certificatesWithoutFolio > 0 && <p>Faltan folios para imprimir toda la solicitud ({certificatesWithoutFolio} pendiente(s)).</p>}
+                {hasPendingRegeneration && <p>Regenera los PDF pendientes antes de imprimir.</p>}
                 {canCorrectLayout && regenerationGroup && (
                   <div className="request-detail-note">
                     <strong>Corregir plantilla y regenerar PDFs</strong>
@@ -21032,20 +21050,20 @@ function RequestDetailCard({
                         Grupo
                         <select
                           value={regenerationGroup.groupId}
-                          disabled={bulkCertificateWorking}
+                          disabled={bulkCertificateWorking || Boolean(studentActionId)}
                           onChange={(event) => setRegenerationSelection({ requestId: request.id, groupId: event.target.value })}
                         >
-                          {internalGroups.map((group, index) => (
+                          {activeInternalGroups.map((group, index) => (
                             <option key={group.groupId} value={group.groupId}>
-                              {index + 1}. {group.template?.name || "Plantilla"} · {group.recipientCount} documento(s)
+                              {index + 1}. {group.template?.name || "Plantilla"} · {activeCertificateStudents.filter((student) => student.groupId === group.groupId).length} documento(s)
                             </option>
                           ))}
                         </select>
                       </label>
-                      <button type="button" className="visual-outline-button" disabled={bulkCertificateWorking} onClick={refreshRegenerationGroup}>
+                      <button type="button" className="visual-outline-button" disabled={bulkCertificateWorking || Boolean(studentActionId)} onClick={refreshRegenerationGroup}>
                         Cargar plantilla corregida
                       </button>
-                      <button type="button" className="visual-primary-button" disabled={bulkCertificateWorking || !regenerationStudents.length} onClick={regenerateInternalGroupPdfs}>
+                      <button type="button" className="visual-primary-button" disabled={bulkCertificateWorking || Boolean(studentActionId) || !regenerationStudents.length} onClick={regenerateInternalGroupPdfs}>
                         Regenerar PDFs del grupo{regenerationStudents.length ? ` (${regenerationStudents.length})` : ""}
                       </button>
                     </div>
@@ -21238,7 +21256,7 @@ Mariana Torres`}
                                 </button>
                               )}
 
-                              {canManageStudents && !internal && (
+                              {canManageStudents && typeof onDeleteStudent === "function" && (
                                 <details className="request-student-more-actions">
                                   <summary
                                     aria-label={`Más acciones para ${student.name}`}
@@ -21247,31 +21265,33 @@ Mariana Torres`}
                                     •••
                                   </summary>
                                   <div className="request-student-more-menu">
-                                    <button
-                                      type="button"
-                                      className="visual-outline-button"
-                                      disabled={studentActionId === student.id || savingStudents || Boolean(generatingStudentId)}
-                                      onClick={() => startStudentNameEdit(student)}
-                                    >
-                                      Editar nombre
-                                    </button>
-                                    {student.certificateFolio && canGenerateFolios && (
+                                    {!internal && <>
                                       <button
                                         type="button"
                                         className="visual-outline-button"
                                         disabled={studentActionId === student.id || savingStudents || Boolean(generatingStudentId)}
-                                        onClick={() => regenerateStudent(student)}
+                                        onClick={() => startStudentNameEdit(student)}
                                       >
-                                        {studentActionId === student.id ? "Procesando..." : "Regenerar certificado"}
+                                        Editar nombre
                                       </button>
-                                    )}
+                                      {student.certificateFolio && canGenerateFolios && (
+                                        <button
+                                          type="button"
+                                          className="visual-outline-button"
+                                          disabled={studentActionId === student.id || savingStudents || Boolean(generatingStudentId)}
+                                          onClick={() => regenerateStudent(student)}
+                                        >
+                                          {studentActionId === student.id ? "Procesando..." : "Regenerar certificado"}
+                                        </button>
+                                      )}
+                                    </>}
                                     <button
                                       type="button"
                                       className="danger-table-button"
-                                      disabled={savingStudents || Boolean(generatingStudentId)}
+                                      disabled={bulkCertificateWorking || savingStudents || Boolean(generatingStudentId || studentActionId)}
                                       onClick={() => deleteStudent(student)}
                                     >
-                                      Eliminar
+                                      {student.certificateFolio ? "Dar de baja certificado" : "Quitar de la solicitud"}
                                     </button>
                                   </div>
                                 </details>

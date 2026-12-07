@@ -122,7 +122,6 @@ const certificatePersonHandlers = createCertificatePersonHandlers({
   db,
   FieldValue,
   Timestamp,
-  bucket: storageBucket,
   logger,
 });
 

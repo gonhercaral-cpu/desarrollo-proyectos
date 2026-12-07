@@ -14,7 +14,6 @@ integrationTest("alta, QR, edición y eliminación persisten para admin, respons
     FieldValue,
     Timestamp,
     logger,
-    bucket: { file: () => ({ delete: async () => {} }) },
   });
   const auth = { uid: "admin-user" };
   const requestId = "delivered-request";
@@ -197,6 +196,18 @@ integrationTest("alta, QR, edición y eliminación persisten para admin, respons
   const failedStudent = requestSnapshot.data().students.find((student) => student.studentId === first.student.studentId);
   assert.ok(failedStudent.generationFailedAt instanceof Timestamp);
 
+  const delivered = concurrent[0];
+  const deliveredRef = db.collection("generatedCertificates").doc(delivered.certificateId);
+  await deliveredRef.update({ status: "Entregado" });
+  await assert.rejects(handlers.deleteCertificatePerson({
+    auth: { uid: "production-user" },
+    data: { requestId, studentId: delivered.student.studentId },
+  }), { code: "permission-denied" });
+  await deliveredRef.update({ status: "Pendiente" });
+
+  const alias = db.collection("publicCertificateValidations").doc("validacion-historica");
+  await alias.set({ requestId, folio: first.folio, validationCode: first.validationCode, active: true });
+
   for (const [deleteAuth, person] of [
     [auth, first],
     [{ uid: "production-user" }, concurrent[0]],
@@ -219,6 +230,13 @@ integrationTest("alta, QR, edición y eliminación persisten para admin, respons
 
   requestSnapshot = await db.collection("printRequests").doc(requestId).get();
   assert.equal(requestSnapshot.data().students.length, 0);
+  assert.equal((await alias.get()).data().deleted, true);
+  assert.equal((await db.collection("printshopLogs").where("type", "==", "CERTIFICATE_DELETED").get()).size, 3);
+  const next = await handlers.addCertificatePerson({
+    auth, data: { requestId, name: "Persona posterior", operationId: "add-after-retirement" },
+  });
+  assert.equal([first.folio, ...concurrent.map(person => person.folio)].includes(next.folio), false);
+
 
   await assert.rejects(
     handlers.addCertificatePerson({
