@@ -1,4 +1,4 @@
-import { collection, getDocs, query, where } from "firebase/firestore";
+import { collection, doc, getDocFromServer, getDocs, query, where } from "firebase/firestore";
 import { getBlob, ref as storageRef } from "firebase/storage";
 import { httpsCallable } from "firebase/functions";
 import { db, functions, storage } from "./firebase";
@@ -58,6 +58,12 @@ export async function loadInternalCertificateGroups(requestId) {
   return snapshot.docs
     .map((document) => ({ groupId: document.id, ...document.data() }))
     .sort((first, second) => (first.order || 0) - (second.order || 0));
+}
+
+export async function loadInternalCertificateGroup(requestId, groupId) {
+  const snapshot = await getDocFromServer(doc(db, "printRequests", requestId, "certificateGroups", groupId));
+  if (!snapshot.exists()) throw new Error("No se encontró el grupo de la solicitud.");
+  return hydrateInternalGroupAssets({ ...snapshot.data(), groupId: snapshot.id });
 }
 
 function blobToDataUrl(blob) {
