@@ -161,7 +161,7 @@ function LineChart({ title, unit, series }) {
   );
 }
 
-export function AnalyticsChartCard({ className = "", title, unit, children, action }) {
+export function AnalyticsChartCard({ className = "", title, unit = null, children, action = null }) {
   return (
     <section className={`md-chart ${className}`} aria-label={title}>
       <header className="md-chart-heading">
@@ -351,8 +351,8 @@ export function AnalyticsDashboard({ Icon, elementId, title, description, catego
           <>
             <div className="md-analysis-grid" key={current.key}>
               <div className="md-metric-stack">
-                {stats.metrics.map(({ helper, badge, ...metric }) => (
-                  <CompactKpiCard Icon={Icon} key={metric.label} {...metric} context={helper} helper={badge} />
+                {stats.metrics.map(({ label, value, icon, tone, helper, badge }) => (
+                  <CompactKpiCard Icon={Icon} key={label} label={label} value={value} icon={icon} tone={tone} context={helper} helper={badge} />
                 ))}
               </div>
               <AnalyticsChartCard className="md-trend" title={stats.chart.title} unit={stats.chart.unit}>

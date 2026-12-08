@@ -1372,60 +1372,78 @@ button.md-footer:hover,
 
 /* The older global theme stamps colors on all main-content controls with
    !important; restore the dashboard's local semantic states at that boundary. */
-html[data-theme="dark"] .main-content .module-dashboard button.md-metric {
+html[data-theme="dark"] #root .main-content .module-dashboard :is(.md-icon, .md-badge) {
+  background: var(--md-tone-soft, var(--md-blue-soft)) !important;
+  border-color: transparent !important;
+  color: var(--md-tone, var(--md-blue)) !important;
+}
+
+html[data-theme="dark"] #root .main-content .module-dashboard :is(.md-panel-header, .md-panel-content, .md-item-copy, .md-table-scroll) {
+  background-color: transparent !important;
+  border-color: var(--md-border) !important;
+  color: var(--md-text) !important;
+}
+
+html[data-theme="dark"] #root .main-content .module-dashboard button.md-metric {
   background: var(--md-surface) !important;
   border-color: var(--md-border) !important;
   color: var(--md-text) !important;
 }
 
-html[data-theme="dark"] .main-content .module-dashboard button.md-metric:hover {
+html[data-theme="dark"] #root .main-content .module-dashboard button.md-metric:hover {
   background: var(--md-surface-raised) !important;
   border-color: var(--md-border-strong) !important;
 }
 
-html[data-theme="dark"] .main-content .module-dashboard .md-control input {
+html[data-theme="dark"] #root .main-content .module-dashboard .md-control input {
   background: transparent !important;
   color: var(--md-text) !important;
 }
 
-html[data-theme="dark"] .main-content .module-dashboard :is(.md-filters select, .md-filters input, .md-chart-heading select) {
+html[data-theme="dark"] #root .main-content .module-dashboard :is(.md-filters select, .md-filters input, .md-chart-heading select) {
   background: var(--md-surface) !important;
   border-color: var(--md-border-strong) !important;
   color: var(--md-text) !important;
 }
 
-html[data-theme="dark"] .main-content .module-dashboard .md-button {
+html[data-theme="dark"] #root .main-content .module-dashboard .md-button {
   background: var(--md-surface) !important;
   border-color: var(--md-border) !important;
   color: var(--md-text) !important;
 }
 
-html[data-theme="dark"] .main-content .module-dashboard :is(.md-button.md-primary, .md-nav-list .md-button[aria-current="page"]) {
+html[data-theme="dark"] #root .main-content .module-dashboard :is(.md-button.md-primary, .md-nav-list .md-button[aria-current="page"]) {
   background: var(--md-accent-fill) !important;
   border-color: transparent !important;
   color: var(--md-accent-on) !important;
 }
 
-html[data-theme="dark"] .main-content .module-dashboard :is(.md-tabs, .md-item, .md-footer, .md-row-action, .md-popover button, .md-tabs[data-variant="underline"] .md-button) {
+html[data-theme="dark"] #root .main-content .module-dashboard :is(.md-tabs, .md-item, .md-row-action, .md-popover button, .md-tabs[data-variant="underline"] .md-button) {
   background: transparent !important;
   border-color: var(--md-border) !important;
   color: var(--md-text) !important;
 }
 
-html[data-theme="dark"] .main-content .module-dashboard .md-tabs[data-variant="underline"] .md-button[aria-selected="true"] {
+html[data-theme="dark"] #root .main-content .module-dashboard .md-tabs[data-variant="underline"] .md-button[aria-selected="true"] {
   border-bottom-color: var(--md-accent) !important;
   color: var(--md-accent) !important;
 }
 
-html[data-theme="dark"] .main-content .module-dashboard :is(.md-footer, .md-clear) {
+html[data-theme="dark"] #root .main-content .module-dashboard .md-footer {
+  background: transparent !important;
+  border-color: var(--md-border) !important;
   color: var(--md-accent) !important;
 }
 
-html[data-theme="dark"] .main-content .module-dashboard :is(.md-button, .md-item, .md-row-action):hover {
+html[data-theme="dark"] #root .main-content .module-dashboard .md-clear {
+  color: var(--md-accent) !important;
+}
+
+html[data-theme="dark"] #root .main-content .module-dashboard :is(.md-button, .md-item, .md-row-action):hover {
   background: var(--md-stripe) !important;
 }
 
-html[data-theme="dark"] .main-content .module-dashboard .md-button.md-primary:hover {
+html[data-theme="dark"] #root .main-content .module-dashboard .md-button.md-primary:hover {
   background: var(--md-accent-hover) !important;
 }
 
@@ -1465,11 +1483,11 @@ html[data-theme="dark"] .main-content .module-dashboard .md-button.md-primary:ho
   outline-offset: 1px;
 }
 
-html[data-theme="dark"] .main-content .module-dashboard :is(.md-items > :last-child .md-item, .md-tabs[data-variant="underline"] .md-button[aria-selected="false"]) {
+html[data-theme="dark"] #root .main-content .module-dashboard :is(.md-items > :last-child .md-item, .md-tabs[data-variant="underline"] .md-button[aria-selected="false"]) {
   border-bottom-color: transparent !important;
 }
 
-html[data-theme="dark"] .main-content .module-dashboard .md-popover .md-button[aria-current="page"] {
+html[data-theme="dark"] #root .main-content .module-dashboard .md-popover .md-button[aria-current="page"] {
   background: var(--md-accent-fill) !important;
   color: var(--md-accent-on) !important;
 }

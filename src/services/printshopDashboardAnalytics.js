@@ -146,7 +146,16 @@ function matches(filter, actual) {
   return !filter || filter === actual;
 }
 
-function group(records, labelOf, valueOfRecord = () => 1) {
+/** @type {(record: unknown) => number} */
+const countRecord = () => 1;
+
+/**
+ * @template Record
+ * @param {Record[]} records
+ * @param {(record: Record) => string} labelOf
+ * @param {(record: Record) => number} [valueOfRecord]
+ */
+function group(records, labelOf, valueOfRecord = countRecord) {
   const totals = new Map();
   for (const record of records) {
     const label = labelOf(record);
@@ -161,7 +170,13 @@ function metric(label, value, tone, icon, helper) {
   return { label, value, tone, icon, helper };
 }
 
-function events(records, timeOfRecord, valueOfRecord = () => 1) {
+/**
+ * @template Record
+ * @param {Record[]} records
+ * @param {(record: Record) => number | null} timeOfRecord
+ * @param {(record: Record) => number} [valueOfRecord]
+ */
+function events(records, timeOfRecord, valueOfRecord = countRecord) {
   return records.map((record) => ({ time: timeOfRecord(record), value: valueOfRecord(record) }))
     .filter(({ time, value }) => time !== null && value > 0);
 }
@@ -332,7 +347,7 @@ function certificateAnalytics(data, filters, period) {
       facet("status", "Estado", requests.map(certificateStatus)),
     ],
     chart: chart("Certificados solicitados vs. entregados", "Documentos", period, [
-      { label: "Solicitados", tone: "blue", entries: events(selected, ({ date }) => date, requestedUnits) },
+      { label: "Solicitados", tone: "blue", entries: events(selected, ({ date }) => date, (entry) => requestedUnits(entry)) },
       { label: "Entregados", tone: "green", entries: events(delivered, (certificate) => timeOf(certificate.deliveredAt)) },
     ]),
     rankings: [

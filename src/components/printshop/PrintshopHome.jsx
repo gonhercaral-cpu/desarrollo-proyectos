@@ -40,7 +40,7 @@ function HomeIcon({ name }) {
   );
 }
 
-function OperationalPanel({ Icon, groups, variant, summaryId }) {
+function OperationalPanel({ Icon, groups, variant, summaryId = null }) {
   const [activeKey, setActiveKey] = useState(null);
   const id = useId();
   const current = groups.find((group) => group.key === activeKey) || groups[0];

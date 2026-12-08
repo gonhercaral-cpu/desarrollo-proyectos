@@ -51,3 +51,7 @@ Para añadir una categoría al análisis, registra su `key`, etiqueta e icono y 
 - **Periodos y actividad.** Los rangos se calculan en `America/Tijuana`. El corte máximo es el momento de consulta. La comparación usa periodos equivalentes y se omite el porcentaje cuando la base es cero. El Inicio consulta las últimas acciones de la bitácora y muestra hasta cuatro. Los vencimientos consideran compromisos reales, con una ventana de siete días además de los atrasados.
 
 Para comprobar el diseño, prueba ambos temas en escritorio, tablet y móvil. Recorre la navegación, la búsqueda, las pestañas y los filtros con teclado. Usa Firebase emulado para capturas con datos de muestra y prueba con perfiles que tengan permisos distintos.
+
+## Capturas de verificación
+
+Las capturas se generaron con datos ficticios en Firebase emulado. [Escritorio claro](./capturas/light-1920.webp) · [Escritorio oscuro](./capturas/dark-1440.webp) · [Móvil](./capturas/light-390.webp).

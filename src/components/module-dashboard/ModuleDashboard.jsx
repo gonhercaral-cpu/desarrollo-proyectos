@@ -138,7 +138,7 @@ export function ModuleHeader({ Icon, title, description, icon, actions, search }
   );
 }
 
-function NavigationButton({ Icon, item, active, onClick, probe = false }) {
+function NavigationButton({ Icon, item, active, onClick = null, probe = false }) {
   return (
     <button
       type="button"
@@ -256,7 +256,7 @@ export function StatusBadge({ tone = "blue", children }) {
   return <span className="md-badge" data-tone={tone}>{children}</span>;
 }
 
-export function CompactKpiCard({ Icon, label, value, icon, tone = "blue", helper, context, onClick }) {
+export function CompactKpiCard({ Icon, label, value, icon, tone = "blue", helper = null, context = null, onClick = null }) {
   const content = (
     <>
       <DashboardIcon Icon={Icon} name={icon} tone={tone} />
@@ -297,7 +297,7 @@ export function PanelHeader({ Icon, id, icon, title, description, children }) {
   );
 }
 
-export function DashboardPanel({ Icon, icon, title, description, action, footer, children }) {
+export function DashboardPanel({ Icon, icon, title, description, action = null, footer, children }) {
   const id = useId();
   return (
     <section className="md-panel" aria-labelledby={id}>
