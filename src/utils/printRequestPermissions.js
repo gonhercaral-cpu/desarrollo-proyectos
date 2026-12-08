@@ -57,6 +57,7 @@ function collectSupportUserIds(request) {
   return ids.filter((userId, index, allIds) => allIds.indexOf(userId) === index);
 }
 
+/** @param {Record<string, unknown>} [request] */
 export function normalizePrintRequestAssignments(request = {}) {
   const source = request && typeof request === "object" ? request : {};
   const assignedUserId = firstUserId(source, PRIMARY_USER_ID_FIELDS);

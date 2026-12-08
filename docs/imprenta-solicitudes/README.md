@@ -1,0 +1,42 @@
+# Solicitudes de Imprenta y gestión de registros
+
+Esta vista amplía el [sistema visual de Inicio](../imprenta-inicio/README.md). El [mockup aprobado](./mockup-solicitudes.png) muestra la distribución de escritorio. El encabezado global conserva la navegación lateral de la aplicación.
+
+## Patrones compartidos
+
+- `ModuleHeader` y `ModuleNavigation` aportan el encabezado compacto, las acciones de contexto y el desbordamiento de pestañas. La vista pasa sus propias acciones a estos componentes.
+- `ManagementPageHeader` presenta el título, el total de resultados y los indicadores operativos. El resumen cuenta todas las solicitudes disponibles para el usuario. Cada indicador aplica el filtro que representa.
+- `ManagementFilter`, `QuickFilterChips` y `QuickFilterMenu` reciben valores y acciones controlados. La etiqueta identifica el campo antes de seleccionar un valor.
+- `ManagementTable` recibe columnas con `key`, `label` y `render`. La selección puede cambiar con ratón o con el botón del título. Los encabezados ordenables anuncian la dirección mediante `aria-sort`. El folio puede copiarse sin abrir el registro.
+- `RecordViewSelector`, `RecordPageSize` y `RecordPagination` coordinan la consulta. Las tarjetas y la tabla reciben la misma página de resultados. La preferencia de vista se guarda localmente por usuario.
+- `CollapsibleRecordPanel`, `RecordDetailFields` y `RecordProgress` presentan el detalle lateral. Reutiliza `ActivityTimeline`, `StatusBadge`, `EmptyState` y `LoadingSkeleton` para los estados comunes.
+
+```jsx
+<div className="module-dashboard">
+  <ManagementTable
+    label="Registros"
+    columns={columns}
+    rows={pageRows}
+    selectedId={selectedId}
+    sort={sort}
+    onSort={setSortField}
+    onSelect={selectRecord}
+  />
+  <RecordPagination Icon={ModuleIcon} pagination={pagination} recordLabel="registros" />
+</div>
+```
+
+`RecordManagement.css` aplica los tokens de `.module-dashboard`. En escritorio la lista y el detalle ocupan aproximadamente 70 % y 30 %. En pantallas estrechas se apilan y el desplazamiento de la tabla queda dentro de su región. El tema oscuro conserva los colores semánticos de selección y prioridad. Para extender el estándar, aporta descriptores y callbacks por módulo y comprueba textos largos antes de reducir la densidad.
+
+## Reglas de la consulta
+
+- El campo de búsqueda y los filtros usan la colección de solicitudes ya autorizada y cargada por Imprenta. Los cambios de filtro, orden o página se resuelven localmente.
+- «Asignadas a mí» usa la asignación real como responsable o apoyo. «Con novedades» usa las notificaciones no leídas. «Urgentes» busca solicitudes urgentes que siguen abiertas. En el selector de prioridad, «Urgente» puede combinarse con cualquier estado. «Sin compromiso» usa el compromiso vigente y sus campos históricos.
+- El detalle lateral conserva la selección al cambiar de vista. Si el registro deja de pertenecer a la página visible, se selecciona el primer resultado de la página o se presenta el estado vacío. Abrir la información completa conserva el flujo existente.
+- «Generar reporte» y «Exportar» reutilizan la plantilla de reportes de Imprenta con el conjunto completo filtrado y ordenado. El permiso sigue siendo el de reportes de Imprenta.
+- La actividad usa una consulta del registro seleccionado por ID, referencia histórica o folio. La respuesta se ordena por fecha registrada y se muestran hasta cinco eventos. Firestore conserva las reglas vigentes de bitácora. El historial de otras solicitudes queda fuera del panel.
+- La acción de eliminar solicita la confirmación existente y aplica una baja lógica. Si Firestore rechaza esa actualización, se informa del rechazo.
+
+## Capturas de verificación
+
+Chrome con Firebase emulado y datos ficticios. [Escritorio claro](./capturas/light-1920.webp) · [Escritorio oscuro](./capturas/dark-1440.webp) · [Móvil](./capturas/light-390.webp).
