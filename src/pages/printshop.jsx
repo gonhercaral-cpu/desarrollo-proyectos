@@ -54,6 +54,9 @@ import InternalCertificateRequest from "../components/printshop/InternalCertific
 import { InternalRequestModeDialog } from "../components/printshop/InternalRequestModeDialog";
 import { confirmLegacyCertificatePrint, useIssuedPrintOptions } from "../services/printDocuments";
 import PrintshopHome from "../components/printshop/PrintshopHome";
+import PrintshopRequests, { PrintshopRequestsShell } from "../components/printshop/PrintshopRequests";
+import { filterRequestManagement, getRequestCommitment, REQUEST_MANAGEMENT_DEFAULTS, sortManagedRequests } from "../services/printRequestManagement";
+import { usePrintRequestActivity } from "../services/printRequestActivity";
 import {
   findCertificateRequest,
   getCertificateAssociation,
@@ -4176,6 +4179,7 @@ function getPrintRequestMemberRole(request, actor = {}, isAdminUser = false) {
 }
 
 const ProductionWorkspace = lazy(() => import("../print-production/ProductionWorkspace"));
+const PRINT_MANAGEMENT_SORT = { key: "createdAt", direction: "desc" };
 
 export default function PrintShop({ operationalNotifications = [] }) {
   const { firebaseUser: user, profile, isAdmin } = useAuth();
@@ -4187,12 +4191,13 @@ export default function PrintShop({ operationalNotifications = [] }) {
     canProfileGeneratePrintshopReport(profile, isAdmin) && profile?.active !== false;
   const canViewCertificateStatistics =
     isAdmin || getProfileDepartmentNames(profile).includes("imprenta");
-  const printingNotifications = (Array.isArray(operationalNotifications) ? operationalNotifications : [])
-    .filter((notification) => notification.module === "printing");
-  const unreadPrintingNotifications = printingNotifications.filter((notification) => notification.read !== true);
-  const requestNotificationIds = new Set(unreadPrintingNotifications
+  const unreadPrintingNotifications = useMemo(() =>
+    (Array.isArray(operationalNotifications) ? operationalNotifications : [])
+      .filter((notification) => notification.module === "printing" && notification.read !== true),
+  [operationalNotifications]);
+  const requestNotificationIds = useMemo(() => new Set(unreadPrintingNotifications
     .filter((notification) => notification.entityType === "printRequest")
-    .map((notification) => notification.entityId));
+    .map((notification) => notification.entityId)), [unreadPrintingNotifications]);
   const batchNotificationIds = new Set(unreadPrintingNotifications
     .filter((notification) => ["productionBatch", "qualityAudit"].includes(notification.entityType))
     .map((notification) => notification.entityId));
@@ -4308,6 +4313,9 @@ export default function PrintShop({ operationalNotifications = [] }) {
   const [savingRequest, setSavingRequest] = useState(false);
   const [requestMessage, setRequestMessage] = useState("");
   const [requestSearch, setRequestSearch] = useState("");
+  const [managementFilters, setManagementFilters] = useState(REQUEST_MANAGEMENT_DEFAULTS);
+  const [requestSort, setRequestSort] = useState(PRINT_MANAGEMENT_SORT);
+  const [requestRetry, setRequestRetry] = useState(0);
   const [requestStatusFilter, setRequestStatusFilter] = useState("Todos");
   const [requestTypeFilter, setRequestTypeFilter] = useState("Todos");
   const [requestPriorityFilter, setRequestPriorityFilter] = useState("Todas");
@@ -4739,7 +4747,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
     );
 
     return () => unsubscribe();
-  }, [dashboardRetry]);
+  }, [dashboardRetry, requestRetry]);
 
   useEffect(() => {
     setLoadingSigners(true);
@@ -5305,7 +5313,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
 
   const requestCampusOptions = useMemo(
     () =>
-      [...new Set(printRequests.map((request) => String(request.campus || "").trim()).filter(Boolean))].sort(
+      [...new Set(printRequests.flatMap(requestLocationLabels))].sort(
         (a, b) => a.localeCompare(b, "es")
       ),
     [printRequests]
@@ -5319,21 +5327,19 @@ export default function PrintShop({ operationalNotifications = [] }) {
     [printRequests]
   );
 
+  const requestRequesterOptions = useMemo(() =>
+    [...new Set(printRequests.map((request) => String(request.requesterName || "").trim()).filter(Boolean))]
+      .sort((first, second) => first.localeCompare(second, "es")),
+  [printRequests]);
+
   const filteredRequests = useMemo(() => {
-    const normalizedSearch = requestSearch.trim().toLowerCase();
+    const normalizedSearch = normalizeSupplySearchText(requestSearch);
 
     return printRequests.filter((request) => {
-      const matchesSearch =
-        !normalizedSearch ||
-        `${request.folio || ""} ${request.productName || ""} ${request.requestType || ""} ${getRequestTeacherName(request, "")} ${getRequestClassSchedule(request, "")} ${request.requesterName || ""} ${request.requesterArea || ""}`
-          .toLowerCase()
-          .includes(normalizedSearch);
-
-      const matchesStatus =
-        requestStatusFilter === "Todos" ||
-        (requestStatusFilter === "Pendientes" && isRequestPending(getEffectiveRequestStatus(request))) ||
-        (requestStatusFilter === "Lista para entrega" && getEffectiveRequestStatus(request) === requestStatusFilter) ||
-        request.status === requestStatusFilter;
+      const matchesSearch = !normalizedSearch || requestSearchText(request).includes(normalizedSearch);
+      const status = getEffectiveRequestStatus(request);
+      const matchesStatus = requestStatusFilter === "Todos" ||
+        (requestStatusFilter === "Pendientes" ? isRequestPending(status) : status === requestStatusFilter);
 
       const matchesType =
         requestTypeFilter === "Todos" || request.requestType === requestTypeFilter;
@@ -5342,7 +5348,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
         requestPriorityFilter === "Todas" || request.priority === requestPriorityFilter;
 
       const matchesCampus =
-        requestCampusFilter === "Todos" || String(request.campus || "").trim() === requestCampusFilter;
+        requestCampusFilter === "Todos" || requestLocationLabels(request).includes(requestCampusFilter);
 
       const matchesResponsible =
         requestResponsibleFilter === "Todos" ||
@@ -5371,7 +5377,42 @@ export default function PrintShop({ operationalNotifications = [] }) {
     requestReportPeriodRange,
   ]);
 
+  const managedRequests = useMemo(() => {
+    const matching = filterRequestManagement(filteredRequests, managementFilters, {
+      uid: user?.uid || profile?.uid || profile?.id || "",
+      notificationIds: requestNotificationIds,
+    });
+    return sortManagedRequests(matching, { ...requestSort, getStatus: getEffectiveRequestStatus });
+  }, [filteredRequests, managementFilters, profile?.id, profile?.uid, requestNotificationIds, requestSort, user?.uid]);
+
+  function clearRequestManagement() {
+    setRequestSearch("");
+    setRequestStatusFilter("Todos");
+    setRequestTypeFilter("Todos");
+    setRequestPriorityFilter("Todas");
+    setRequestPeriodFilter("Todo el periodo");
+    setRequestPeriodStart("");
+    setRequestPeriodEnd("");
+    setRequestCampusFilter("Todos");
+    setRequestResponsibleFilter("Todos");
+    setManagementFilters(REQUEST_MANAGEMENT_DEFAULTS);
+    setRequestSort(PRINT_MANAGEMENT_SORT);
+    setRequestMessage("");
+  }
+
+  function changeManagementFilter(key, value) {
+    setManagementFilters((current) => ({ ...current, [key]: value }));
+  }
+
+  function sortRequestsBy(key) {
+    setRequestSort((current) => {
+      const direction = current.key === key && current.direction === "desc" ? "asc" : "desc";
+      return { key, direction };
+    });
+  }
+
   function generateRequestsReport() {
+    setRequestMessage("");
     if (!canGeneratePrintshopReport) {
       setRequestMessage("No tienes permisos para generar reportes de Imprenta.");
       return;
@@ -5387,7 +5428,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
       return;
     }
 
-    const reportRequests = filteredRequests;
+    const reportRequests = managedRequests;
 
     if (reportRequests.length === 0) {
       setRequestMessage("No hay solicitudes para los filtros seleccionados.");
@@ -5408,6 +5449,11 @@ export default function PrintShop({ operationalNotifications = [] }) {
       requestCampusFilter !== "Todos" ? `Plantel: ${requestCampusFilter}` : "",
       requestResponsibleFilter !== "Todos" ? `Responsable: ${requestResponsibleFilter}` : "",
       requestSearch.trim() ? `Búsqueda: "${requestSearch.trim()}"` : "",
+      managementFilters.requester ? `Solicitante: ${managementFilters.requester}` : "",
+      managementFilters.assignedOnly ? "Asignadas a mí" : "",
+      managementFilters.withNews ? "Con novedades" : "",
+      managementFilters.urgentOnly ? "Urgentes pendientes de atención" : "",
+      managementFilters.noCommitment ? "Sin compromiso" : "",
     ]
       .filter(Boolean)
       .join("  ·  ");
@@ -5748,7 +5794,6 @@ export default function PrintShop({ operationalNotifications = [] }) {
     const canUseHardDeleteFallback = [
       "printProductionBatches",
       "generatedCredentials",
-      "printRequests",
     ].includes(collectionName);
 
     let hardDeleted = false;
@@ -11780,13 +11825,8 @@ export default function PrintShop({ operationalNotifications = [] }) {
     setProductionSource(null);
 
     if (section === "requests" && options.dashboard) {
-      setRequestSearch("");
-      setRequestStatusFilter(options.status || "Todos");
-      setRequestTypeFilter("Todos");
-      setRequestPriorityFilter("Todas");
-      setRequestPeriodFilter("Todo el periodo");
-      setRequestCampusFilter("Todos");
-      setRequestResponsibleFilter("Todos");
+      clearRequestManagement();
+      if (options.status) setRequestStatusFilter(options.status);
       if (options.create && isAdmin) {
         resetRequestForm();
         setDashboardShortcut({ createRequest: true });
@@ -11834,9 +11874,15 @@ export default function PrintShop({ operationalNotifications = [] }) {
     setActiveSection(section);
   }
 
+  const moduleTabs = getPrintshopTabs(isAdmin, canUseProduction).map((tab) => ({
+    ...tab,
+    badge: tab.key === "requests" ? requestNotificationIds.size
+      : tab.key === "batches" ? batchNotificationIds.size : undefined,
+  }));
+
   return (
     <div className="printshop-page">
-      {activeSection !== "dashboard" && <>
+      {!["dashboard", "requests"].includes(activeSection) && <>
       <section className="printshop-topbar">
         <div className="printshop-topbar-main">
           <span className="printshop-topbar-module-icon">
@@ -11957,11 +12003,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
         </Suspense>
       ) : activeSection === "dashboard" ? (
         <PrintshopDashboard
-          tabs={getPrintshopTabs(isAdmin, canUseProduction).map((tab) => ({
-            ...tab,
-            badge: tab.key === "requests" ? requestNotificationIds.size
-              : tab.key === "batches" ? batchNotificationIds.size : undefined,
-          }))}
+          tabs={moduleTabs}
           canCreateRequest={isAdmin}
           canViewCertificates={canViewCertificateStatistics}
           products={products}
@@ -12131,7 +12173,16 @@ export default function PrintShop({ operationalNotifications = [] }) {
           initialDetail={dashboardShortcut.requestDetail}
           initialCreate={dashboardShortcut.createRequest}
           printRequests={printRequests}
-          filteredRequests={filteredRequests}
+          filteredRequests={managedRequests}
+          tabs={moduleTabs}
+          onNavigate={navigateFromDashboard}
+          managementFilters={managementFilters}
+          requestSort={requestSort}
+          requestRequesterOptions={requestRequesterOptions}
+          onManagementFilter={changeManagementFilter}
+          onSort={(key) => sortRequestsBy(key === "due" ? "dueDate" : key)}
+          onClearManagement={clearRequestManagement}
+          onRetryRequests={() => setRequestRetry((attempt) => attempt + 1)}
           products={products}
           activeUsers={activeUsers}
           activePrincipalSigners={activePrincipalSigners}
@@ -12170,16 +12221,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
             ),
           } : null}
           generatedCertificates={generatedCertificates}
-          filteredCertificates={filteredGeneratedCertificates}
-          loadingCertificates={loadingGeneratedCertificates}
-          certificatesError={generatedCertificatesError}
-          certificateSearch={generatedCertificateSearch}
-          certificateStatusFilter={generatedCertificateStatusFilter}
           certificateYearFilter={generatedCertificateYearFilter}
-          certificateCampusFilter={generatedCertificateCampusFilter}
-          certificateTeacherFilter={generatedCertificateTeacherFilter}
-          certificateLevelFilter={generatedCertificateLevelFilter}
-          updatingCertificateId={updatingGeneratedCertificateId}
           loadingRequests={loadingRequests}
           requestsError={requestsError}
           requestStats={requestStats}
@@ -12241,7 +12283,6 @@ export default function PrintShop({ operationalNotifications = [] }) {
           onGenerateAllStudentFolios={generateAllStudentFolios}
           onResetCertificateFolios={resetRequestCertificateFolios}
           onRegisterGeneratedCertificate={registerGeneratedCertificate}
-          onRegisterStandaloneGeneratedCertificate={registerStandaloneGeneratedCertificate}
           onLogPrintshopAction={createPrintshopLog}
           onMarkRequestInProduction={markRequestInProduction}
           onMarkRequestReadyForDelivery={markRequestReadyForDelivery}
@@ -16852,23 +16893,90 @@ function SupplyInventoryView({
 }
 
 
+const REQUEST_LIST_DATE = new Intl.DateTimeFormat("es-MX", {
+  dateStyle: "medium",
+  timeZone: REQUEST_REPORT_TIME_ZONE,
+});
+
+function requestLocationLabels(request) {
+  return [request.campus, request.requesterArea].map((value) => String(value || "").trim()).filter(Boolean);
+}
+
+function requestSearchText(request) {
+  return normalizeSupplySearchText([
+    request.folio, request.title, request.requestTitle, request.productName, request.requestType,
+    getRequestTeacherName(request, ""), getRequestClassSchedule(request, ""),
+    request.requesterName, request.requesterArea, request.campus,
+  ].filter(Boolean).join(" "));
+}
+
+function requestRow(record, notificationIds, today) {
+  const summary = getInternalCertificateRequestSummary(record);
+  const status = getEffectiveRequestStatus(record);
+  const priority = record.priority || "Normal";
+  const created = [record.createdAt, record.assignmentEvaluatedAt, record.requestDate].map(toReportDate).find(Boolean);
+  const commitment = getRequestCommitment(record);
+  const due = toReportDate(commitment);
+  const commitmentDay = due ? REQUEST_LIST_DATE.format(due) : "";
+  const dueParts = due && getTijuanaCalendarParts(due);
+  const dueDay = dueParts ? Date.UTC(dueParts.year, dueParts.month, dueParts.day) : null;
+  const students = Array.isArray(record.students) ? record.students : [];
+  const quantities = record.internalCertificateSummary?.counts;
+  return {
+    id: record.id,
+    folio: record.folio || "",
+    type: record.requestType || "Solicitud",
+    title: summary?.title || record.title || record.requestTitle || getRequestProductLabel(record),
+    teacher: summary ? "" : getRequestTeacherName(record, ""),
+    schedule: summary ? "" : getRequestClassSchedule(record, ""),
+    internalLabel: summary?.countLabel || "",
+    requester: record.requesterName || "",
+    requesterArea: record.requesterArea || "",
+    campus: record.campus || "",
+    responsible: record.responsibleName || record.assignedUserName || "",
+    status,
+    statusTone: getRequestStatusTone(status),
+    progress: getEffectiveRequestProgress(record),
+    priority,
+    priorityTone: getPriorityTone(priority),
+    createdDate: created ? REQUEST_LIST_DATE.format(created) : "Sin fecha",
+    createdAt: formatPrintRequestCreatedAt(record),
+    due: commitmentDay || "Sin compromiso",
+    overdue: dueDay !== null && dueDay < today && !["Entregada", "Cancelada"].includes(status),
+    notes: record.notes || record.description || "",
+    quantity: record.requestedQuantity ?? quantities?.requested ?? (students.length || null),
+    delivered: record.deliveredQuantity ?? quantities?.delivered ?? null,
+    hasNews: notificationIds.has(record.id),
+  };
+}
+
+function requestFilter(key, label, value, values, onChange) {
+  return {
+    key, label, value, onChange,
+    options: [...new Set(values)].map((option) => ({ value: option, label: option })),
+  };
+}
+
 function PrintRequestsView({
   initialDetail,
   initialCreate,
   printRequests,
   filteredRequests,
+  tabs,
+  onNavigate,
+  managementFilters,
+  requestSort,
+  requestRequesterOptions,
+  onManagementFilter,
+  onSort,
+  onClearManagement,
+  onRetryRequests,
   products,
   activeUsers,
   activePrincipalSigners,
   activeTeacherSigners,
   activeCertificateTemplates,
   generatedCertificates,
-  filteredCertificates,
-  loadingCertificates,
-  certificatesError,
-  certificateSearch,
-  certificateStatusFilter,
-  updatingCertificateId,
   loadingRequests,
   requestsError,
   requestStats,
@@ -16930,7 +17038,6 @@ function PrintRequestsView({
   onGenerateAllStudentFolios,
   onResetCertificateFolios,
   onRegisterGeneratedCertificate,
-  onRegisterStandaloneGeneratedCertificate,
   onLogPrintshopAction,
   onMarkRequestInProduction,
   onMarkRequestReadyForDelivery,
@@ -16961,8 +17068,12 @@ function PrintRequestsView({
   const [requestEditOpen, setRequestEditOpen] = useState(false);
   const [requestPageSize, setRequestPageSize] = useState(5);
   const [requestPage, setRequestPage] = useState(1);
-  const [onlyAssignedToMe, setOnlyAssignedToMe] = useState(false);
-  const [onlyWithNews, setOnlyWithNews] = useState(false);
+  const [previewId, setPreviewId] = useState(null);
+  const [todayClock, setTodayClock] = useState(() => new Date());
+  useEffect(() => {
+    const interval = window.setInterval(() => setTodayClock(new Date()), 60000);
+    return () => window.clearInterval(interval);
+  }, []);
   const [requestModeOpen, setRequestModeOpen] = useState(Boolean(initialCreate && isAdmin && internalCertificateRequest));
   const [internalDraft, setInternalDraft] = useState(null);
   const [loadingInternalDraft, setLoadingInternalDraft] = useState("");
@@ -16971,31 +17082,15 @@ function PrintRequestsView({
   const internalDrafts = canCreateInternalRequest ? internalCertificateRequest.drafts || [] : [];
 
 
-  const operationalFilteredRequests = filteredRequests.filter((request) => {
-    const assigned = getPrintRequestMemberRole(request, { uid: currentUserUid }, isAdmin) !== "viewer";
-    if (onlyAssignedToMe && !assigned) return false;
-    if (onlyWithNews && !notificationEntityIds.has(request.id)) return false;
-    return true;
-  });
-  const requestTotalPages = Math.max(1, Math.ceil(operationalFilteredRequests.length / requestPageSize));
+  const requestTotalPages = Math.max(1, Math.ceil(filteredRequests.length / requestPageSize));
   const normalizedRequestPage = Math.min(requestPage, requestTotalPages);
-  const requestPageStartIndex = operationalFilteredRequests.length === 0 ? 0 : (normalizedRequestPage - 1) * requestPageSize;
-  const visibleRequests = operationalFilteredRequests.slice(requestPageStartIndex, requestPageStartIndex + requestPageSize);
-  const requestPageEndIndex = requestPageStartIndex + visibleRequests.length;
-  const requestPageOptions = [5, 10, 20];
-
-  const previewRequest = selectedRequest || visibleRequests[0] || operationalFilteredRequests[0] || null;
-  const previewRequestId = selectedRequestId || previewRequest?.id || "";
-
-  useEffect(() => {
-    setRequestPage(1);
-  }, [requestSearch, requestStatusFilter, requestTypeFilter, requestPriorityFilter, requestPageSize]);
-
-  useEffect(() => {
-    if (requestPage > requestTotalPages) {
-      setRequestPage(requestTotalPages);
-    }
-  }, [requestPage, requestTotalPages]);
+  const pageOffset = (normalizedRequestPage - 1) * requestPageSize;
+  const visibleRequests = filteredRequests.slice(pageOffset, pageOffset + requestPageSize);
+  const showManagement = !requestFocusOpen || Boolean(selectedRequestId && !selectedRequest);
+  const previewRequest = loadingRequests || requestsError
+    ? null
+    : visibleRequests.find((request) => request.id === previewId) || visibleRequests[0];
+  const activity = usePrintRequestActivity(previewRequest, showManagement && !internalDraft);
 
   function openRequestFocus(request = null) {
     if (request && !isInternalCertificateRequest(request) && isRequestCertificateLike(request.requestType) && typeof onOpenCertificateRequest === "function") {
@@ -17049,6 +17144,9 @@ function PrintRequestsView({
     const result = await internalCertificateRequest.onSubmit(draft);
     if (result?.requestId) {
       setInternalDraft(null);
+      setRequestFocusOpen(false);
+      setRequestEditOpen(false);
+      onResetRequestForm();
       setInternalRequestMessage("Solicitud enviada a Imprenta.");
     }
     return result;
@@ -17060,904 +17158,638 @@ function PrintRequestsView({
     setRequestFocusOpen(false);
   }
 
-  function handlePreviewRequest(request) {
-    if (!request) return;
-    onSelectRequest(request);
+  const { year, month, day } = getTijuanaCalendarParts(todayClock);
+  const today = Date.UTC(year, month, day);
+  const toRow = (record) => requestRow(record, notificationEntityIds, today);
+  const allStatuses = [...printRequestStatuses, ...printRequests.map((record) => record.status).filter(Boolean)];
+  const allTypes = [...printRequestTypes, ...printRequests.map((record) => record.requestType).filter(Boolean)];
+  const filters = [
+    { key: "search", label: "Buscar folio, título, producto o solicitante", value: requestSearch, onChange: onRequestSearchChange, type: "search" },
+    requestFilter("status", "Estado", requestStatusFilter, ["Todos", "Pendientes", ...allStatuses], onRequestStatusFilterChange),
+    requestFilter("priority", "Prioridad", requestPriorityFilter, ["Todas", ...printRequestPriorities], onRequestPriorityFilterChange),
+    requestFilter("campus", "Área / Plantel", requestCampusFilter, ["Todos", ...requestCampusOptions], onRequestCampusFilterChange),
+    requestFilter("period", "Periodo", requestPeriodFilter, REQUEST_REPORT_PERIOD_OPTIONS, onRequestPeriodFilterChange),
+    requestFilter("requester", "Solicitante", managementFilters.requester, ["", ...requestRequesterOptions], (value) => onManagementFilter("requester", value)),
+    requestFilter("responsible", "Responsable", requestResponsibleFilter, ["Todos", ...requestResponsibleOptions], onRequestResponsibleFilterChange),
+    requestFilter("type", "Tipo", requestTypeFilter, ["Todos", ...allTypes], onRequestTypeFilterChange),
+    ...(requestPeriodFilter === "Rango personalizado" ? [
+      { key: "start", label: "Fecha inicial", value: requestPeriodStart, onChange: onRequestPeriodStartChange, type: "date" },
+      { key: "end", label: "Fecha final", value: requestPeriodEnd, onChange: onRequestPeriodEndChange, type: "date" },
+    ] : []),
+  ].map((filter) => ({
+    ...filter,
+    onChange: (value) => {
+      filter.onChange(value);
+      setRequestPage(1);
+      setPreviewId(null);
+    },
+  }));
+
+  function toggleQuickFilter(key) {
+    onManagementFilter(key, !managementFilters[key]);
+    setRequestPage(1);
+    setPreviewId(null);
   }
 
-  const requestMetricCards = [
-    {
-      tone: "blue",
-      icon: "▤",
-      label: "Pendientes",
-      value: requestStats.pending,
-      helper: "Por atender",
-    },
-    {
-      tone: "orange",
-      icon: "◷",
-      label: "En producción",
-      value: requestStats.inProduction,
-      helper: "En proceso",
-    },
-    {
-      tone: "teal",
-      icon: "✓",
-      label: "Listas para entrega",
-      value: requestStats.ready,
-      helper: "Finalizadas",
-    },
-    {
-      tone: "red",
-      icon: "⚑",
-      label: "Urgentes",
-      value: requestStats.urgent,
-      helper: "Prioritarias",
-    },
-    {
-      tone: "purple",
-      icon: "▣",
-      label: "Entregadas",
-      value: requestStats.delivered,
-      helper: "Cerradas",
-    },
-  ];
+  const quickFilters = [
+    { key: "assignedOnly", label: "Asignadas a mí", icon: "user" },
+    { key: "withNews", label: "Con novedades", icon: "logs" },
+    { key: "urgentOnly", label: "Urgentes", icon: "urgent", tone: "red" },
+    { key: "noCommitment", label: "Sin compromiso", icon: "today" },
+  ].map((filter) => ({
+    ...filter, active: managementFilters[filter.key], onToggle: () => toggleQuickFilter(filter.key),
+  }));
 
+  const metrics = [
+    { key: "pending", target: "Pendientes", label: "Pendientes", value: requestStats.pending, tone: "blue", icon: "requests", helper: "Trabajos por atender" },
+    { key: "production", target: "En producción", label: "En producción", value: requestStats.inProduction, tone: "orange", icon: "today", helper: "En proceso de impresión" },
+    { key: "ready", target: "Lista para entrega", label: "Listas para entrega", value: requestStats.ready, tone: "green", icon: "ready", helper: "Solicitudes listas" },
+    { key: "urgent", label: "Urgentes", value: requestStats.urgent, tone: "red", icon: "urgent", helper: "Requieren atención prioritaria" },
+  ].map((metric) => ({
+    ...metric,
+    value: loadingRequests || requestsError ? "—" : metric.value,
+    active: metric.target ? requestStatusFilter === metric.target : managementFilters.urgentOnly,
+    onClick: () => {
+      if (metric.target) {
+        onRequestStatusFilterChange(requestStatusFilter === metric.target ? "Todos" : metric.target);
+        setRequestPage(1);
+        setPreviewId(null);
+      } else {
+        toggleQuickFilter("urgentOnly");
+      }
+    },
+  }));
+
+  function searchRequests(value) {
+    const search = normalizeSupplySearchText(value);
+    if (!search) return [];
+    const direct = printRequests.filter((item) => requestSearchText(item).includes(search)).slice(0, 5)
+      .map((record) => ({
+        id: `request-${record.id}`, label: toRow(record).title,
+        detail: [record.folio, record.requesterName].filter(Boolean).join(" · "),
+        onClick: () => openRequestFocus(record),
+      }));
+    const issued = generatedCertificates.filter((item) =>
+      normalizeSupplySearchText([item.folio, item.studentName, item.validationCode].filter(Boolean).join(" ")).includes(search)
+    ).slice(0, 3).map((record) => ({
+      id: `document-${record.id}`, label: record.studentName || record.folio || "Certificado",
+      detail: [record.folio, "Certificado generado"].filter(Boolean).join(" · "),
+      onClick: () => onNavigate("certificates", { record }),
+    }));
+    return [...direct, ...issued];
+  }
+
+  const sharedShell = {
+    Icon: PrintshopIcon, tabs, onNavigate,
+    onCreate: canCreateRequest && !internalDraft ? chooseRequestMode : null,
+    onExport: canGenerateReport && !internalDraft ? onGenerateReport : null,
+    onSearch: searchRequests,
+  };
+
+  const creationDialog = requestModeOpen && (
+    <InternalRequestModeDialog
+      onCancel={() => setRequestModeOpen(false)}
+      onSelectMaterial={() => {
+        setRequestModeOpen(false);
+        openRequestFocus();
+      }}
+      onSelectCertificate={() => openInternalRequest({})}
+    />
+  );
   if (internalDraft && canCreateInternalRequest) {
     return (
-      <InternalCertificateRequest
-        key={internalDraft.id || "new"}
-        templates={internalCertificateRequest.templates}
-        signers={internalCertificateRequest.signers}
-        requesterName={internalCertificateRequest.requesterName}
-        initialDraft={internalDraft}
-        onSaveDraft={internalCertificateRequest.onSaveDraft}
-        onSubmit={submitInternalRequest}
-        onCancel={() => setInternalDraft(null)}
-        renderPreview={internalCertificateRequest.renderPreview}
-      />
+      <PrintshopRequestsShell {...sharedShell}>
+        <InternalCertificateRequest
+          key={internalDraft.id || "new"}
+          templates={internalCertificateRequest.templates}
+          signers={internalCertificateRequest.signers}
+          requesterName={internalCertificateRequest.requesterName}
+          initialDraft={internalDraft}
+          onSaveDraft={internalCertificateRequest.onSaveDraft}
+          onSubmit={submitInternalRequest}
+          onCancel={() => setInternalDraft(null)}
+          renderPreview={internalCertificateRequest.renderPreview}
+        />
+      </PrintshopRequestsShell>
+    );
+  }
+
+  if (showManagement) {
+    return (
+      <PrintshopRequests
+        {...sharedShell}
+        preferenceUserId={currentUserUid}
+        filters={filters}
+        quickFilters={quickFilters}
+        metrics={metrics}
+        rows={visibleRequests.map(toRow)}
+        selected={previewRequest ? toRow(previewRequest) : null}
+        activity={activity}
+        loading={loadingRequests}
+        error={requestsError}
+        onRetry={onRetryRequests}
+        pagination={{
+          start: visibleRequests.length ? pageOffset + 1 : 0,
+          end: pageOffset + visibleRequests.length,
+          total: filteredRequests.length,
+          page: normalizedRequestPage,
+          pages: requestTotalPages,
+          pageSize: requestPageSize,
+          pageSizes: [5, 10, 20, 25, 50],
+          onPage: (page) => { setRequestPage(page); setPreviewId(null); },
+          onPageSize: (size) => { setRequestPageSize(Number(size)); setRequestPage(1); setPreviewId(null); },
+        }}
+        sort={{ ...requestSort, key: requestSort.key === "dueDate" ? "due" : requestSort.key }}
+        onSort={(key) => { onSort(key); setRequestPage(1); setPreviewId(null); }}
+        onClear={() => { onClearManagement(); setRequestPage(1); setPreviewId(null); }}
+        onSelect={setPreviewId}
+        onOpen={(id) => { const record = visibleRequests.find((item) => item.id === id); if (record) openRequestFocus(record); }}
+        onDelete={isAdmin ? (id) => { const record = visibleRequests.find((item) => item.id === id); if (record) onSoftDeleteRequest(record); } : null}
+        reportMessage={requestMessage}
+      >
+        {creationDialog}
+        {internalRequestMessage && <p className="internal-cert-status" role="status">{internalRequestMessage}</p>}
+
+        {internalDrafts.length > 0 && (
+          <details className="internal-cert-drafts">
+            <summary>Borradores de certificados y reconocimientos <span>{internalDrafts.length}</span></summary>
+            <ul>
+              {internalDrafts.map((draft) => (
+                <li key={draft.id}>
+                  <strong>{draft.title || "Solicitud sin título"}</strong>
+                  <button
+                    type="button"
+                    className="visual-outline-button"
+                    disabled={Boolean(loadingInternalDraft)}
+                    onClick={() => openSavedInternalDraft(draft)}
+                  >
+                    {loadingInternalDraft === draft.id ? "Abriendo…" : "Continuar borrador"}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
+
+      </PrintshopRequests>
     );
   }
 
   return (
-    <section className="printshop-requests-section printshop-requests-redesign printshop-tab-redesign">
-      <div className="printshop-section-heading printshop-requests-hero-redesign">
-        <div>
-          <p className="section-kicker printshop-kicker">Solicitudes de imprenta</p>
-          <h2>Trabajos solicitados por áreas y planteles</h2>
-          <p>
-            Registra certificados, diplomas, volantes, viniles, hojas de actividades y
-            otros materiales solicitados a Imprenta.
-          </p>
-        </div>
-
-        {canCreateRequest && (
-          <button type="button" className="visual-primary-button" onClick={chooseRequestMode}>
-            + Nueva solicitud
-          </button>
-        )}
-      </div>
-
-      {requestModeOpen && (
-        <InternalRequestModeDialog
-          onCancel={() => setRequestModeOpen(false)}
-          onSelectMaterial={() => {
-            setRequestModeOpen(false);
-            openRequestFocus();
-          }}
-          onSelectCertificate={() => openInternalRequest({})}
-        />
-      )}
-
-      {internalRequestMessage && <p className="internal-cert-status" role="status">{internalRequestMessage}</p>}
-
-      {internalDrafts.length > 0 && (
-        <details className="internal-cert-drafts">
-          <summary>Borradores de certificados y reconocimientos <span>{internalDrafts.length}</span></summary>
-          <ul>
-            {internalDrafts.map((draft) => (
-              <li key={draft.id}>
-                <strong>{draft.title || "Solicitud sin título"}</strong>
-                <button
-                  type="button"
-                  className="visual-outline-button"
-                  disabled={Boolean(loadingInternalDraft)}
-                  onClick={() => openSavedInternalDraft(draft)}
-                >
-                  {loadingInternalDraft === draft.id ? "Abriendo…" : "Continuar borrador"}
+    <PrintshopRequestsShell {...sharedShell}>
+      {creationDialog}
+      <section className="printshop-requests-section printshop-requests-redesign printshop-tab-redesign">
+        <div className={`printshop-batches-layout request-layout request-dashboard-layout printshop-focused-layout ${selectedRequest ? "request-has-detail" : "request-new"} ${selectedRequest && requestEditOpen ? "request-edit-focused" : ""}`}>
+          <aside
+            className={`printshop-batches-side request-side-column ${
+              requestFocusOpen && selectedRequest && !requestEditOpen ? "request-detail-only" : ""
+            } ${requestFocusOpen && selectedRequest && requestEditOpen ? "request-edit-only" : ""}`}
+          >
+            {requestFocusOpen && (
+              <div className="printshop-focused-header">
+                <button type="button" className="visual-outline-button" onClick={closeRequestFocus}>
+                  ← Regresar a solicitudes
                 </button>
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
-
-      <div className="request-metrics-grid request-metrics-redesign">
-        {requestMetricCards.map((metric) => (
-          <article key={metric.label} className={`request-metric-card ${metric.tone}`}>
-            <div className="printshop-info-card-icon">{renderPrintshopIcon(metric.icon)}</div>
-            <strong className="printshop-info-card-value">{metric.value}</strong>
-            <span className="printshop-info-card-label">{metric.label}</span>
-            <p className="printshop-info-card-helper">{metric.helper}</p>
-          </article>
-        ))}
-      </div>
-
-      <div className={`printshop-batches-layout request-layout request-dashboard-layout ${requestFocusOpen ? "printshop-focused-layout" : ""} ${requestFocusOpen && selectedRequest ? "request-has-detail" : requestFocusOpen ? "request-new" : ""} ${requestFocusOpen && selectedRequest && requestEditOpen ? "request-edit-focused" : ""}`}>
-        <div className="printshop-batches-main request-list-column">
-          <section className="printshop-panel request-list-panel-redesign">
-            <div className="printshop-panel-header request-list-header-redesign">
-              <div>
-                <span><PrintshopIcon name="requests" /></span>
-                <h2>Solicitudes registradas</h2>
-              </div>
-              <div className="request-list-count-control">
-                <span>{operationalFilteredRequests.length} visibles</span>
-                <label>
-                  <span>Ver</span>
-                  <select
-                    value={requestPageSize}
-                    onChange={(event) => setRequestPageSize(Number(event.target.value))}
+                <span>
+                  {selectedRequest
+                    ? requestEditOpen
+                      ? "Vista enfocada de edición"
+                      : "Vista enfocada de seguimiento"
+                    : "Vista enfocada de alta"}
+                </span>
+                {selectedRequest && (
+                  <button
+                    type="button"
+                    className="visual-outline-button request-edit-toggle-button"
+                    onClick={() => setRequestEditOpen((current) => !current)}
                   >
-                    {requestPageOptions.map((option) => (
-                      <option key={option} value={option}>
-                        {option}
+                    {requestEditOpen ? "Volver a certificados" : "Editar datos"}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {requestFocusOpen && selectedRequest && !requestEditOpen && (
+              <RequestDetailCard
+                key={`${selectedRequest.id}:${reprintCertificateStudentId || ""}`}
+                request={selectedRequest}
+                selectedRole={selectedRole}
+                activePrincipalSigners={activePrincipalSigners}
+                activeTeacherSigners={activeTeacherSigners}
+                activeCertificateTemplates={activeCertificateTemplates}
+                generatedCertificates={generatedCertificates}
+                activeUsers={activeUsers}
+                requestForm={requestForm}
+                selectedRequestId={selectedRequestId}
+                savingRequest={savingRequest}
+                requestMessage={requestMessage}
+                onRequestInputChange={onRequestInputChange}
+                onRequestNumberInputChange={onRequestNumberInputChange}
+                onSavePrintRequest={onSavePrintRequest}
+                canManageStudents={canManageRequestStudents(selectedRequest, { uid: currentUserUid, email: currentUserEmail }, isAdmin)}
+                canGenerateFolios={canGenerateFolios}
+                studentName={studentName}
+                studentDeliveryType={studentDeliveryType}
+                bulkStudentsText={bulkStudentsText}
+                bulkStudentsDeliveryType={bulkStudentsDeliveryType}
+                savingStudents={savingStudents}
+                generatingStudentId={generatingStudentId}
+                reprintCertificateStudentId={reprintCertificateStudentId}
+                addingStudentsAfterClosure={addingStudentsAfterClosure}
+                onStudentNameChange={onStudentNameChange}
+                onStudentDeliveryTypeChange={onStudentDeliveryTypeChange}
+                onBulkStudentsTextChange={onBulkStudentsTextChange}
+                onBulkStudentsDeliveryTypeChange={onBulkStudentsDeliveryTypeChange}
+                onAddSingleStudent={onAddSingleStudent}
+                onAddBulkStudents={onAddBulkStudents}
+                onUpdateStudent={onUpdateStudent}
+                onUpdateStudentName={onUpdateStudentName}
+                onDeleteStudent={onDeleteStudent}
+                onAddStudentsAfterClosure={onAddStudentsAfterClosure}
+                onGenerateStudentFolio={onGenerateStudentFolio}
+                onGenerateAllStudentFolios={onGenerateAllStudentFolios}
+                onResetCertificateFolios={onResetCertificateFolios}
+                onRegisterGeneratedCertificate={onRegisterGeneratedCertificate}
+                onLogPrintshopAction={onLogPrintshopAction}
+                onMarkRequestReadyForDelivery={onMarkRequestReadyForDelivery}
+              />
+            )}
+
+            {requestFocusOpen && (!selectedRequest || requestEditOpen) && (
+            <Panel
+              title={selectedRequest ? "Editar datos de la solicitud" : "Nueva solicitud"}
+              icon={selectedRequest ? "✎" : "＋"}
+              actionLabel={selectedRequest ? "Edición enfocada" : "Alta"}
+            >
+              <form className="printshop-product-form request-form" onSubmit={onSavePrintRequest}>
+                {isEditingExistingRequest && (
+                  <div className="request-source-lock-note full">
+                    <strong>Datos importados desde Dirección Académica</strong>
+                    <p>
+                      {sourceFieldsLocked
+                        ? "La información se cargó desde la solicitud original. En tu rol puedes ajustar seguimiento, entrega, observaciones y datos de producción del certificado."
+                        : "La información se cargó automáticamente desde la solicitud original de certificados. Como administrador puedes corregir cualquier campo antes de continuar con la producción."}
+                    </p>
+                  </div>
+                )}
+
+                <label className="full">
+                  <span>Producto o servicio</span>
+                  <select
+                    name="productId"
+                    value={requestForm.productId}
+                    onChange={onRequestInputChange}
+                    disabled={sourceFieldsLocked || !canEditAdministrativeFields || (requestProducts.length === 0 && !selectedRequest?.productName)}
+                  >
+                    <option value="">
+                      {selectedRequest?.productName
+                        ? `${selectedRequest.productName} - ${selectedRequest.requestType || requestForm.requestType || "Servicio"}${selectedRequest.productId ? "" : " (sin catálogo)"}`
+                        : "Seleccionar producto del catálogo"}
+                    </option>
+                    {requestProducts.map((product) => (
+                      <option key={product.id} value={product.id}>
+                        {product.name} - {product.category}
                       </option>
                     ))}
                   </select>
                 </label>
-              </div>
-            </div>
 
-            <div className="catalog-toolbar request-toolbar request-toolbar-redesign">
-              <label className="visual-search catalog-search request-search-redesign">
-                <span>⌕</span>
-                <input
-                  type="search"
-                  placeholder="Buscar folio, título, producto o solicitante"
-                  value={requestSearch}
-                  onChange={(event) => onRequestSearchChange(event.target.value)}
-                />
-              </label>
-
-              <select value={requestStatusFilter} onChange={(event) => onRequestStatusFilterChange(event.target.value)} aria-label="Estado">
-                <option>Todos</option>
-                    <option>Pendientes</option>
-                {printRequestStatuses.map((status) => (
-                  <option key={status}>{status}</option>
-                ))}
-              </select>
-
-              <select value={requestTypeFilter} onChange={(event) => onRequestTypeFilterChange(event.target.value)}>
-                <option>Todos</option>
-                {printRequestTypes.map((type) => (
-                  <option key={type}>{type}</option>
-                ))}
-              </select>
-
-              <select value={requestPriorityFilter} onChange={(event) => onRequestPriorityFilterChange(event.target.value)}>
-                <option>Todas</option>
-                {printRequestPriorities.map((priority) => (
-                  <option key={priority}>{priority}</option>
-                ))}
-              </select>
-
-              {canGenerateReport && (
-                <>
+                <label>
+                  <span>Tipo</span>
                   <select
-                    value={requestPeriodFilter}
-                    onChange={(event) => onRequestPeriodFilterChange(event.target.value)}
-                    aria-label="Periodo del reporte"
-                    title="Periodo del reporte"
+                    name="requestType"
+                    value={requestForm.requestType}
+                    onChange={onRequestInputChange}
+                        disabled={sourceFieldsLocked || !canEditAdministrativeFields}
                   >
-                    {REQUEST_REPORT_PERIOD_OPTIONS.map((period) => (
-                      <option key={period}>{period}</option>
+                    {printRequestTypes.map((type) => (
+                      <option key={type}>{type}</option>
                     ))}
                   </select>
+                </label>
 
-                  {requestPeriodFilter === "Rango personalizado" && (
-                    <>
+                <label>
+                  <span>Prioridad</span>
+                  <select
+                    name="priority"
+                    value={requestForm.priority}
+                    onChange={onRequestInputChange}
+                    disabled={!canEditAdministrativeFields}
+                  >
+                    {printRequestPriorities.map((priority) => (
+                      <option key={priority}>{priority}</option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="full">
+                  <span>Solicitante</span>
+                  <input
+                    name="requesterName"
+                    value={requestForm.requesterName}
+                    onChange={onRequestInputChange}
+                    placeholder="Nombre o área que solicita"
+                    disabled={sourceFieldsLocked || !canEditAdministrativeFields}
+                  />
+                </label>
+
+                <label>
+                  <span>Área solicitante</span>
+                  <input
+                    name="requesterArea"
+                    value={requestForm.requesterArea}
+                    onChange={onRequestInputChange}
+                    placeholder="Recepción, Dirección Académica, Administración..."
+                    disabled={sourceFieldsLocked || !canEditAdministrativeFields}
+                  />
+                </label>
+
+                <label>
+                  <span>Plantel</span>
+                  <select
+                    name="campus"
+                    value={requestForm.campus}
+                    onChange={onRequestInputChange}
+                    disabled={sourceFieldsLocked || !canEditAdministrativeFields}
+                  >
+                    {printCampuses.map((campus) => (
+                      <option key={campus}>{campus}</option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="full">
+                  <span>Responsable de producción</span>
+                  <select
+                    name="responsibleUid"
+                    value={requestForm.responsibleUid}
+                    onChange={onRequestInputChange}
+                    disabled={!canEditAdministrativeFields || activeUsers.length === 0}
+                  >
+                    <option value="">Seleccionar responsable</option>
+                    {activeUsers.map((person) => (
+                      <option key={person.uid || person.id} value={person.uid || person.id}>
+                        {person.name} - {person.email || "sin correo"}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label>
+                  <span>Cantidad solicitada</span>
+                  <input
+                    type="number"
+                    name="requestedQuantity"
+                    min="0"
+                    value={requestForm.requestedQuantity}
+                    onChange={onRequestNumberInputChange}
+                    disabled={sourceFieldsLocked || !canEditAdministrativeFields}
+                  />
+                </label>
+
+                <label>
+                  <span>Cantidad entregada</span>
+                  <input
+                    type="number"
+                    name="deliveredQuantity"
+                    min="0"
+                    value={requestForm.deliveredQuantity}
+                    onChange={onRequestNumberInputChange}
+                    disabled={!canEditOperationalFields}
+                  />
+                </label>
+
+                <label>
+                  <span>Tipo de entrega</span>
+                  <select
+                    name="deliveryType"
+                    value={requestForm.deliveryType}
+                    onChange={onRequestInputChange}
+                    disabled={!canEditOperationalFields}
+                  >
+                    {printDeliveryTypes.map((type) => (
+                      <option key={type}>{type}</option>
+                    ))}
+                  </select>
+                </label>
+
+                <label>
+                  <span>Estado</span>
+                  <select
+                    name="status"
+                    value={requestForm.status}
+                    onChange={onRequestInputChange}
+                    disabled={!canEditOperationalFields}
+                  >
+                    {printRequestStatuses.map((status) => (
+                      <option key={status}>{status}</option>
+                    ))}
+                  </select>
+                </label>
+
+                <label>
+                  <span>Fecha solicitada</span>
+                  <input
+                    type="date"
+                    name="requestDate"
+                    value={requestForm.requestDate}
+                    onChange={onRequestInputChange}
+                    disabled={sourceFieldsLocked || !canEditAdministrativeFields}
+                  />
+                </label>
+
+                <label>
+                  <span>Fecha compromiso</span>
+                  <input
+                    type="date"
+                    name="dueDate"
+                    value={requestForm.dueDate}
+                    onChange={onRequestInputChange}
+                    disabled={!canEditOperationalFields}
+                  />
+                </label>
+
+                {isCertificateLike && (
+                  <div className="request-certificate-fields full">
+                    <div className="batch-quality-header">
+                      <div>
+                        <strong>Datos para certificados o diplomas</strong>
+                        <p>Selecciona firmantes y la fecha que aparecerá impresa en el certificado.</p>
+                      </div>
+                    </div>
+
+                    {activeCertificateTemplates.length === 0 && (
+                      <div className="request-detail-note important full">
+                        <strong>Faltan plantillas registradas</strong>
+                        <p>Primero registra al menos una plantilla en la pestaña Plantillas.</p>
+                      </div>
+                    )}
+
+                    {(activePrincipalSigners.length === 0 || activeTeacherSigners.length === 0) && (
+                      <div className="request-detail-note important full">
+                        <strong>Faltan firmas registradas</strong>
+                        <p>Primero registra al menos un principal y un teacher en la pestaña Firmas.</p>
+                      </div>
+                    )}
+
+                    <label className="full">
+                      <span>Plantilla de certificado</span>
+                      <select
+                        name="certificateTemplateId"
+                        value={requestForm.certificateTemplateId}
+                        onChange={onRequestInputChange}
+                        disabled={!canEditCertificateProductionFields || activeCertificateTemplates.length === 0}
+                      >
+                        <option value="">Seleccionar plantilla</option>
+                        {activeCertificateTemplates.map((template) => (
+                          <option key={template.id} value={template.id}>
+                            {template.name} - {template.level} - {template.audience}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label>
+                      <span>Nivel</span>
+                      <select name="level" value={requestForm.level} onChange={onRequestInputChange} disabled={!canEditAdministrativeFields}>
+                        {levels.map((level) => (
+                          <option key={level}>{level}</option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label>
+                      <span>Grupo</span>
+                      <input name="group" value={requestForm.group} onChange={onRequestInputChange} placeholder="Ej. Grupo Teacher Samantha" disabled={!canEditOperationalFields} />
+                    </label>
+
+                    <label>
+                      <span>Firmante principal</span>
+                      <select
+                        name="principalSignerId"
+                        value={requestForm.principalSignerId}
+                        onChange={onRequestInputChange}
+                        disabled={!canEditCertificateProductionFields || activePrincipalSigners.length === 0}
+                      >
+                        <option value="">Seleccionar principal</option>
+                        {activePrincipalSigners.map((signer) => (
+                          <option key={signer.id} value={signer.id}>
+                            {signer.name} - {signer.role}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label>
+                      <span>Teacher</span>
+                      <select
+                        name="teacherSignerId"
+                        value={requestForm.teacherSignerId}
+                        onChange={onRequestInputChange}
+                        disabled={!canEditCertificateProductionFields || activeTeacherSigners.length === 0}
+                      >
+                        <option value="">Seleccionar teacher</option>
+                        {activeTeacherSigners.map((signer) => (
+                          <option key={signer.id} value={signer.id}>
+                            {signer.name} - {signer.role}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label>
+                      <span>Maestro / nombre visible</span>
+                      <input name="teacherName" value={requestForm.teacherName} onChange={onRequestInputChange} placeholder="Nombre del maestro" disabled={!canEditOperationalFields} />
+                    </label>
+
+                    <label>
+                      <span>Horario</span>
+                      <input name="schedule" value={requestForm.schedule} onChange={onRequestInputChange} placeholder="Ej. Lun/Mié 6:00 pm" disabled={!canEditOperationalFields} />
+                    </label>
+
+                    <label>
+                      <span>Fecha del certificado</span>
                       <input
                         type="date"
-                        value={requestPeriodStart}
-                        onChange={(event) => onRequestPeriodStartChange(event.target.value)}
-                        aria-label="Fecha inicial"
-                        title="Fecha inicial"
+                        name="certificateIssueDate"
+                        value={requestForm.certificateIssueDate}
+                        onChange={onRequestInputChange}
+                    disabled={!canEditCertificateProductionFields}
                       />
-                      <input
-                        type="date"
-                        value={requestPeriodEnd}
-                        onChange={(event) => onRequestPeriodEndChange(event.target.value)}
-                        aria-label="Fecha final"
-                        title="Fecha final"
-                      />
-                    </>
-                  )}
+                    </label>
 
-                  {(requestCampusOptions || []).length > 0 && (
-                    <select
-                      value={requestCampusFilter}
-                      onChange={(event) => onRequestCampusFilterChange(event.target.value)}
-                      aria-label="Plantel"
-                      title="Plantel"
-                    >
-                      <option>Todos</option>
-                      {(requestCampusOptions || []).map((campus) => (
-                        <option key={campus}>{campus}</option>
-                      ))}
-                    </select>
-                  )}
+                    <label>
+                      <span>Impresos</span>
+                      <input type="number" name="printedQuantity" min="0" value={requestForm.printedQuantity} onChange={onRequestNumberInputChange} disabled={!canEditOperationalFields} />
+                    </label>
 
-                  {(requestResponsibleOptions || []).length > 0 && (
-                    <select
-                      value={requestResponsibleFilter}
-                      onChange={(event) => onRequestResponsibleFilterChange(event.target.value)}
-                      aria-label="Responsable"
-                      title="Responsable"
-                    >
-                      <option>Todos</option>
-                      {(requestResponsibleOptions || []).map((responsible) => (
-                        <option key={responsible}>{responsible}</option>
-                      ))}
-                    </select>
+                    <label>
+                      <span>Digitales</span>
+                      <input type="number" name="digitalQuantity" min="0" value={requestForm.digitalQuantity} onChange={onRequestNumberInputChange} disabled={!canEditOperationalFields} />
+                    </label>
+                  </div>
+                )}
+
+                <label className="full">
+                  <span>Observaciones</span>
+                  <textarea
+                    name="notes"
+                    value={requestForm.notes}
+                    onChange={onRequestInputChange}
+                    placeholder="Notas, instrucciones de impresión, medidas, colores, archivos pendientes, etc."
+                    disabled={!canEditOperationalFields}
+                  />
+                </label>
+
+                {selectedRequestId && (
+                  <div className="batch-role-summary full">
+                    <span>Tu rol en esta solicitud</span>
+                    <strong>
+                      {selectedRole === "admin"
+                        ? "Administrador"
+                        : selectedRole === "responsible"
+                          ? "Responsable asignado"
+                          : selectedRole === "collaborator"
+                            ? "Colaborador asignado"
+                          : "Solo lectura"}
+                    </strong>
+                  </div>
+                )}
+
+                {requestMessage && <div className="message-box full">{requestMessage}</div>}
+
+                <div className="printshop-form-actions full">
+                  {selectedRequestId && (
+                    <button type="button" className="visual-outline-button" onClick={chooseRequestMode}>
+                      Nueva solicitud
+                    </button>
                   )}
 
                   <button
-                    type="button"
-                    className="visual-primary-button request-report-button"
-                    onClick={onGenerateReport}
-                    title="Genera un reporte imprimible con los filtros activos"
+                    type="submit"
+                    className="visual-primary-button"
+                    disabled={savingRequest || (!canCreateRequest && !canEditOperationalFields) || (requestProducts.length === 0 && !selectedRequest?.productName)}
                   >
-                    Generar reporte
+                    {savingRequest
+                      ? "Guardando..."
+                      : selectedRequestId
+                        ? "Guardar cambios"
+                        : "Crear solicitud"}
                   </button>
-                </>
-              )}
-            </div>
-
-            <div className="printshop-notification-filters" aria-label="Filtros operativos de solicitudes">
-              <button type="button" className={onlyAssignedToMe ? "active" : ""} onClick={() => setOnlyAssignedToMe((current) => !current)}>
-                Asignadas a mí
-              </button>
-              <button type="button" className={onlyWithNews ? "active" : ""} onClick={() => setOnlyWithNews((current) => !current)}>
-                Con novedades {notificationEntityIds.size > 0 ? `(${notificationEntityIds.size})` : ""}
-              </button>
-            </div>
-
-            {requestsError && <div className="form-error">{requestsError}</div>}
-
-            {loadingRequests ? (
-              <div className="empty-state small">
-                <p>Cargando solicitudes de imprenta...</p>
-              </div>
-            ) : operationalFilteredRequests.length === 0 ? (
-              <div className="empty-state small">
-                <div><PrintshopIcon name="requests" /></div>
-                <p>No hay solicitudes con los filtros seleccionados.</p>
-              </div>
-            ) : (
-              <>
-                <div className="visual-table-wrap request-table-wrap-redesign">
-                  <table className="visual-table production-batches-table request-table request-table-redesign">
-                    <thead>
-                      <tr>
-                        <th>Folio</th>
-                        <th>Solicitud / Producto</th>
-                        <th>Solicitante</th>
-                        <th>Área / Plantel</th>
-                        <th>Estado</th>
-                        <th>Prioridad</th>
-                        <th>Fecha solicitud</th>
-                        <th>Compromiso</th>
-                        <th>Acciones</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {visibleRequests.map((request) => {
-                        const effectiveStatus = getEffectiveRequestStatus(request);
-                        const progress = getEffectiveRequestProgress(request);
-                        const isActiveRow = previewRequestId === request.id;
-                        const internalCertificate = getInternalCertificateRequestSummary(request);
-
-                        return (
-                          <tr
-                            key={request.id}
-                            className={`${isActiveRow ? "selected-user-row request-selected-row" : ""} ${getPriorityClassName(request.priority)} ${notificationEntityIds.has(request.id) ? "printshop-row-has-notification" : ""}`}
-                            onClick={() => handlePreviewRequest(request)}
-                          >
-                            <td className="request-table-folio-cell">
-                              <strong title={request.folio || "Sin folio"}>
-                                {request.folio || "Sin folio"}
-                              </strong>
-                              <small title={request.requestType || "Solicitud"}>
-                                {request.requestType || "Solicitud"}
-                              </small>
-                              {notificationEntityIds.has(request.id) && <span className="printshop-new-indicator">Nueva asignación</span>}
-                            </td>
-                            <td className="request-table-product-cell">
-                              {internalCertificate ? (
-                                <>
-                                  <strong title={internalCertificate.title}>{internalCertificate.title}</strong>
-                                  <small><span className="internal-cert-origin">Origen interno</span></small>
-                                  <small>{internalCertificate.countLabel}</small>
-                                </>
-                              ) : (
-                                <>
-                                  <strong title={getRequestProductLabel(request)}>
-                                    {getRequestProductLabel(request)}
-                                  </strong>
-                                  <small title={`Maestro: ${getRequestTeacherName(request)}`}>
-                                    <b>Maestro:</b> {getRequestTeacherName(request)}
-                                  </small>
-                                  <small title={`Horario: ${getRequestClassSchedule(request)}`}>
-                                    <b>Horario:</b> {getRequestClassSchedule(request)}
-                                  </small>
-                                </>
-                              )}
-                            </td>
-                            <td className="request-table-requester-cell">
-                              <strong title={request.requesterName || "Sin solicitante"}>
-                                {request.requesterName || "Sin solicitante"}
-                              </strong>
-                              <small title={request.requesterArea || "Sin área"}>
-                                {request.requesterArea || "Sin área"}
-                              </small>
-                              <small
-                                className="request-table-compact-only"
-                                title={`${request.campus || "Sin plantel"}${request.responsibleName ? ` · Responsable: ${request.responsibleName}` : ""}`}
-                              >
-                                {request.campus || "Sin plantel"}
-                                {request.responsibleName ? ` · Resp. ${request.responsibleName}` : ""}
-                              </small>
-                            </td>
-                            <td className="request-table-campus-cell">
-                              <strong title={request.campus || "Sin plantel"}>
-                                {request.campus || "Sin plantel"}
-                              </strong>
-                              <small title={request.responsibleName ? `Responsable: ${request.responsibleName}` : "Sin responsable"}>
-                                {request.responsibleName ? `Resp. ${request.responsibleName}` : "Sin responsable"}
-                              </small>
-                            </td>
-                            <td>
-                              <StatusBadge tone={getRequestStatusTone(effectiveStatus)}>{effectiveStatus}</StatusBadge>
-                              <small>{progress}% completado</small>
-                              <small className="request-table-compact-only">
-                                Prioridad: {request.priority || "Normal"}
-                              </small>
-                            </td>
-                            <td>
-                              <StatusBadge tone={getPriorityTone(request.priority)}>{request.priority || "Normal"}</StatusBadge>
-                            </td>
-                            <td>
-                              <strong>{formatPrintRequestCreatedAt(request)}</strong>
-                              <small className="request-table-compact-only" title={`Compromiso: ${getRequestDueLabel(request)}`}>
-                                Compromiso: {getRequestDueLabel(request)}
-                              </small>
-                            </td>
-                            <td>{getRequestDueLabel(request)}</td>
-                            <td>
-                              <div className="table-actions request-row-actions">
-                                <button
-                                  type="button"
-                                  className="request-action-button request-action-view"
-                                  title="Ver información completa"
-                                  aria-label="Ver información completa"
-                                  onClick={(event) => {
-                                    event.stopPropagation();
-                                    openRequestFocus(request);
-                                  }}
-                                >
-                                  <PrintshopIcon name="view" />
-                                </button>
-                                {isAdmin && (
-                                  <button
-                                    type="button"
-                                    className="danger-table-button request-action-button request-action-delete"
-                                    title="Eliminar solicitud"
-                                    aria-label="Eliminar solicitud"
-                                    onClick={(event) => {
-                                      event.stopPropagation();
-                                      onSoftDeleteRequest(request);
-                                    }}
-                                  >
-                                    <PrintshopIcon name="trash" />
-                                  </button>
-                                )}
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
                 </div>
 
-                <div className="request-table-footer-redesign">
-                  <span>
-                    Mostrando {operationalFilteredRequests.length === 0 ? "0" : `${requestPageStartIndex + 1} a ${requestPageEndIndex}`} de {operationalFilteredRequests.length} solicitudes
-                  </span>
-                  <div>
-                    <button
-                      type="button"
-                      disabled={normalizedRequestPage <= 1}
-                      onClick={() => setRequestPage((current) => Math.max(1, current - 1))}
-                      aria-label="Pagina anterior"
-                    >
-                      ‹
-                    </button>
-                    <button type="button" className="active" aria-current="page">
-                      {normalizedRequestPage} / {requestTotalPages}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={normalizedRequestPage >= requestTotalPages}
-                      onClick={() => setRequestPage((current) => Math.min(requestTotalPages, current + 1))}
-                      aria-label="Pagina siguiente"
-                    >
-                      ›
-                    </button>
-                  </div>
-                </div>
-              </>
-            )}
-          </section>
-        </div>
-
-        <aside
-          className={`printshop-batches-side request-side-column ${
-            requestFocusOpen && selectedRequest && !requestEditOpen ? "request-detail-only" : ""
-          } ${requestFocusOpen && selectedRequest && requestEditOpen ? "request-edit-only" : ""}`}
-        >
-          {!requestFocusOpen && (
-            <RequestPreviewPanel
-              request={previewRequest}
-              onOpen={() => previewRequest && openRequestFocus(previewRequest)}
-            />
-          )}
-
-          {requestFocusOpen && (
-            <div className="printshop-focused-header">
-              <button type="button" className="visual-outline-button" onClick={closeRequestFocus}>
-                ← Regresar a solicitudes
-              </button>
-              <span>
-                {selectedRequest
-                  ? requestEditOpen
-                    ? "Vista enfocada de edición"
-                    : "Vista enfocada de seguimiento"
-                  : "Vista enfocada de alta"}
-              </span>
-              {selectedRequest && (
-                <button
-                  type="button"
-                  className="visual-outline-button request-edit-toggle-button"
-                  onClick={() => setRequestEditOpen((current) => !current)}
-                >
-                  {requestEditOpen ? "Volver a certificados" : "Editar datos"}
-                </button>
-              )}
-            </div>
-          )}
-
-          {requestFocusOpen && selectedRequest && !requestEditOpen && (
-            <RequestDetailCard
-              key={`${selectedRequest.id}:${reprintCertificateStudentId || ""}`}
-              request={selectedRequest}
-              selectedRole={selectedRole}
-              activePrincipalSigners={activePrincipalSigners}
-              activeTeacherSigners={activeTeacherSigners}
-              activeCertificateTemplates={activeCertificateTemplates}
-              generatedCertificates={generatedCertificates}
-              activeUsers={activeUsers}
-              requestForm={requestForm}
-              selectedRequestId={selectedRequestId}
-              savingRequest={savingRequest}
-              requestMessage={requestMessage}
-              onRequestInputChange={onRequestInputChange}
-              onRequestNumberInputChange={onRequestNumberInputChange}
-              onSavePrintRequest={onSavePrintRequest}
-              canManageStudents={canManageRequestStudents(selectedRequest, { uid: currentUserUid, email: currentUserEmail }, isAdmin)}
-              canGenerateFolios={canGenerateFolios}
-              studentName={studentName}
-              studentDeliveryType={studentDeliveryType}
-              bulkStudentsText={bulkStudentsText}
-              bulkStudentsDeliveryType={bulkStudentsDeliveryType}
-              savingStudents={savingStudents}
-              generatingStudentId={generatingStudentId}
-              reprintCertificateStudentId={reprintCertificateStudentId}
-              addingStudentsAfterClosure={addingStudentsAfterClosure}
-              onStudentNameChange={onStudentNameChange}
-              onStudentDeliveryTypeChange={onStudentDeliveryTypeChange}
-              onBulkStudentsTextChange={onBulkStudentsTextChange}
-              onBulkStudentsDeliveryTypeChange={onBulkStudentsDeliveryTypeChange}
-              onAddSingleStudent={onAddSingleStudent}
-              onAddBulkStudents={onAddBulkStudents}
-              onUpdateStudent={onUpdateStudent}
-              onUpdateStudentName={onUpdateStudentName}
-              onDeleteStudent={onDeleteStudent}
-              onAddStudentsAfterClosure={onAddStudentsAfterClosure}
-              onGenerateStudentFolio={onGenerateStudentFolio}
-              onGenerateAllStudentFolios={onGenerateAllStudentFolios}
-              onResetCertificateFolios={onResetCertificateFolios}
-              onRegisterGeneratedCertificate={onRegisterGeneratedCertificate}
-              onLogPrintshopAction={onLogPrintshopAction}
-              onMarkRequestReadyForDelivery={onMarkRequestReadyForDelivery}
-            />
-          )}
-
-          {requestFocusOpen && (!selectedRequest || requestEditOpen) && (
-          <Panel
-            title={selectedRequest ? "Editar datos de la solicitud" : "Nueva solicitud"}
-            icon={selectedRequest ? "✎" : "＋"}
-            actionLabel={selectedRequest ? "Edición enfocada" : "Alta"}
-          >
-            <form className="printshop-product-form request-form" onSubmit={onSavePrintRequest}>
-              {isEditingExistingRequest && (
-                <div className="request-source-lock-note full">
-                  <strong>Datos importados desde Dirección Académica</strong>
-                  <p>
-                    {sourceFieldsLocked
-                      ? "La información se cargó desde la solicitud original. En tu rol puedes ajustar seguimiento, entrega, observaciones y datos de producción del certificado."
-                      : "La información se cargó automáticamente desde la solicitud original de certificados. Como administrador puedes corregir cualquier campo antes de continuar con la producción."}
+                {requestProducts.length === 0 && !selectedRequest?.productName && (
+                  <p className="inventory-side-help full">
+                    Primero crea productos o servicios de solicitud en el catálogo.
                   </p>
-                </div>
-              )}
-
-              <label className="full">
-                <span>Producto o servicio</span>
-                <select
-                  name="productId"
-                  value={requestForm.productId}
-                  onChange={onRequestInputChange}
-                  disabled={sourceFieldsLocked || !canEditAdministrativeFields || (requestProducts.length === 0 && !selectedRequest?.productName)}
-                >
-                  <option value="">
-                    {selectedRequest?.productName
-                      ? `${selectedRequest.productName} - ${selectedRequest.requestType || requestForm.requestType || "Servicio"}${selectedRequest.productId ? "" : " (sin catálogo)"}`
-                      : "Seleccionar producto del catálogo"}
-                  </option>
-                  {requestProducts.map((product) => (
-                    <option key={product.id} value={product.id}>
-                      {product.name} - {product.category}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label>
-                <span>Tipo</span>
-                <select
-                  name="requestType"
-                  value={requestForm.requestType}
-                  onChange={onRequestInputChange}
-                      disabled={sourceFieldsLocked || !canEditAdministrativeFields}
-                >
-                  {printRequestTypes.map((type) => (
-                    <option key={type}>{type}</option>
-                  ))}
-                </select>
-              </label>
-
-              <label>
-                <span>Prioridad</span>
-                <select
-                  name="priority"
-                  value={requestForm.priority}
-                  onChange={onRequestInputChange}
-                  disabled={!canEditAdministrativeFields}
-                >
-                  {printRequestPriorities.map((priority) => (
-                    <option key={priority}>{priority}</option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="full">
-                <span>Solicitante</span>
-                <input
-                  name="requesterName"
-                  value={requestForm.requesterName}
-                  onChange={onRequestInputChange}
-                  placeholder="Nombre o área que solicita"
-                  disabled={sourceFieldsLocked || !canEditAdministrativeFields}
-                />
-              </label>
-
-              <label>
-                <span>Área solicitante</span>
-                <input
-                  name="requesterArea"
-                  value={requestForm.requesterArea}
-                  onChange={onRequestInputChange}
-                  placeholder="Recepción, Dirección Académica, Administración..."
-                  disabled={sourceFieldsLocked || !canEditAdministrativeFields}
-                />
-              </label>
-
-              <label>
-                <span>Plantel</span>
-                <select
-                  name="campus"
-                  value={requestForm.campus}
-                  onChange={onRequestInputChange}
-                  disabled={sourceFieldsLocked || !canEditAdministrativeFields}
-                >
-                  {printCampuses.map((campus) => (
-                    <option key={campus}>{campus}</option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="full">
-                <span>Responsable de producción</span>
-                <select
-                  name="responsibleUid"
-                  value={requestForm.responsibleUid}
-                  onChange={onRequestInputChange}
-                  disabled={!canEditAdministrativeFields || activeUsers.length === 0}
-                >
-                  <option value="">Seleccionar responsable</option>
-                  {activeUsers.map((person) => (
-                    <option key={person.uid || person.id} value={person.uid || person.id}>
-                      {person.name} - {person.email || "sin correo"}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label>
-                <span>Cantidad solicitada</span>
-                <input
-                  type="number"
-                  name="requestedQuantity"
-                  min="0"
-                  value={requestForm.requestedQuantity}
-                  onChange={onRequestNumberInputChange}
-                  disabled={sourceFieldsLocked || !canEditAdministrativeFields}
-                />
-              </label>
-
-              <label>
-                <span>Cantidad entregada</span>
-                <input
-                  type="number"
-                  name="deliveredQuantity"
-                  min="0"
-                  value={requestForm.deliveredQuantity}
-                  onChange={onRequestNumberInputChange}
-                  disabled={!canEditOperationalFields}
-                />
-              </label>
-
-              <label>
-                <span>Tipo de entrega</span>
-                <select
-                  name="deliveryType"
-                  value={requestForm.deliveryType}
-                  onChange={onRequestInputChange}
-                  disabled={!canEditOperationalFields}
-                >
-                  {printDeliveryTypes.map((type) => (
-                    <option key={type}>{type}</option>
-                  ))}
-                </select>
-              </label>
-
-              <label>
-                <span>Estado</span>
-                <select
-                  name="status"
-                  value={requestForm.status}
-                  onChange={onRequestInputChange}
-                  disabled={!canEditOperationalFields}
-                >
-                  {printRequestStatuses.map((status) => (
-                    <option key={status}>{status}</option>
-                  ))}
-                </select>
-              </label>
-
-              <label>
-                <span>Fecha solicitada</span>
-                <input
-                  type="date"
-                  name="requestDate"
-                  value={requestForm.requestDate}
-                  onChange={onRequestInputChange}
-                  disabled={sourceFieldsLocked || !canEditAdministrativeFields}
-                />
-              </label>
-
-              <label>
-                <span>Fecha compromiso</span>
-                <input
-                  type="date"
-                  name="dueDate"
-                  value={requestForm.dueDate}
-                  onChange={onRequestInputChange}
-                  disabled={!canEditOperationalFields}
-                />
-              </label>
-
-              {isCertificateLike && (
-                <div className="request-certificate-fields full">
-                  <div className="batch-quality-header">
-                    <div>
-                      <strong>Datos para certificados o diplomas</strong>
-                      <p>Selecciona firmantes y la fecha que aparecerá impresa en el certificado.</p>
-                    </div>
-                  </div>
-
-                  {activeCertificateTemplates.length === 0 && (
-                    <div className="request-detail-note important full">
-                      <strong>Faltan plantillas registradas</strong>
-                      <p>Primero registra al menos una plantilla en la pestaña Plantillas.</p>
-                    </div>
-                  )}
-
-                  {(activePrincipalSigners.length === 0 || activeTeacherSigners.length === 0) && (
-                    <div className="request-detail-note important full">
-                      <strong>Faltan firmas registradas</strong>
-                      <p>Primero registra al menos un principal y un teacher en la pestaña Firmas.</p>
-                    </div>
-                  )}
-
-                  <label className="full">
-                    <span>Plantilla de certificado</span>
-                    <select
-                      name="certificateTemplateId"
-                      value={requestForm.certificateTemplateId}
-                      onChange={onRequestInputChange}
-                      disabled={!canEditCertificateProductionFields || activeCertificateTemplates.length === 0}
-                    >
-                      <option value="">Seleccionar plantilla</option>
-                      {activeCertificateTemplates.map((template) => (
-                        <option key={template.id} value={template.id}>
-                          {template.name} - {template.level} - {template.audience}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <label>
-                    <span>Nivel</span>
-                    <select name="level" value={requestForm.level} onChange={onRequestInputChange} disabled={!canEditAdministrativeFields}>
-                      {levels.map((level) => (
-                        <option key={level}>{level}</option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <label>
-                    <span>Grupo</span>
-                    <input name="group" value={requestForm.group} onChange={onRequestInputChange} placeholder="Ej. Grupo Teacher Samantha" disabled={!canEditOperationalFields} />
-                  </label>
-
-                  <label>
-                    <span>Firmante principal</span>
-                    <select
-                      name="principalSignerId"
-                      value={requestForm.principalSignerId}
-                      onChange={onRequestInputChange}
-                      disabled={!canEditCertificateProductionFields || activePrincipalSigners.length === 0}
-                    >
-                      <option value="">Seleccionar principal</option>
-                      {activePrincipalSigners.map((signer) => (
-                        <option key={signer.id} value={signer.id}>
-                          {signer.name} - {signer.role}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <label>
-                    <span>Teacher</span>
-                    <select
-                      name="teacherSignerId"
-                      value={requestForm.teacherSignerId}
-                      onChange={onRequestInputChange}
-                      disabled={!canEditCertificateProductionFields || activeTeacherSigners.length === 0}
-                    >
-                      <option value="">Seleccionar teacher</option>
-                      {activeTeacherSigners.map((signer) => (
-                        <option key={signer.id} value={signer.id}>
-                          {signer.name} - {signer.role}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <label>
-                    <span>Maestro / nombre visible</span>
-                    <input name="teacherName" value={requestForm.teacherName} onChange={onRequestInputChange} placeholder="Nombre del maestro" disabled={!canEditOperationalFields} />
-                  </label>
-
-                  <label>
-                    <span>Horario</span>
-                    <input name="schedule" value={requestForm.schedule} onChange={onRequestInputChange} placeholder="Ej. Lun/Mié 6:00 pm" disabled={!canEditOperationalFields} />
-                  </label>
-
-                  <label>
-                    <span>Fecha del certificado</span>
-                    <input
-                      type="date"
-                      name="certificateIssueDate"
-                      value={requestForm.certificateIssueDate}
-                      onChange={onRequestInputChange}
-                  disabled={!canEditCertificateProductionFields}
-                    />
-                  </label>
-
-                  <label>
-                    <span>Impresos</span>
-                    <input type="number" name="printedQuantity" min="0" value={requestForm.printedQuantity} onChange={onRequestNumberInputChange} disabled={!canEditOperationalFields} />
-                  </label>
-
-                  <label>
-                    <span>Digitales</span>
-                    <input type="number" name="digitalQuantity" min="0" value={requestForm.digitalQuantity} onChange={onRequestNumberInputChange} disabled={!canEditOperationalFields} />
-                  </label>
-                </div>
-              )}
-
-              <label className="full">
-                <span>Observaciones</span>
-                <textarea
-                  name="notes"
-                  value={requestForm.notes}
-                  onChange={onRequestInputChange}
-                  placeholder="Notas, instrucciones de impresión, medidas, colores, archivos pendientes, etc."
-                  disabled={!canEditOperationalFields}
-                />
-              </label>
-
-              {selectedRequestId && (
-                <div className="batch-role-summary full">
-                  <span>Tu rol en esta solicitud</span>
-                  <strong>
-                    {selectedRole === "admin"
-                      ? "Administrador"
-                      : selectedRole === "responsible"
-                        ? "Responsable asignado"
-                        : selectedRole === "collaborator"
-                          ? "Colaborador asignado"
-                        : "Solo lectura"}
-                  </strong>
-                </div>
-              )}
-
-              {requestMessage && <div className="message-box full">{requestMessage}</div>}
-
-              <div className="printshop-form-actions full">
-                {selectedRequestId && (
-                  <button type="button" className="visual-outline-button" onClick={chooseRequestMode}>
-                    Nueva solicitud
-                  </button>
                 )}
-
-                <button
-                  type="submit"
-                  className="visual-primary-button"
-                  disabled={savingRequest || (!canCreateRequest && !canEditOperationalFields) || (requestProducts.length === 0 && !selectedRequest?.productName)}
-                >
-                  {savingRequest
-                    ? "Guardando..."
-                    : selectedRequestId
-                      ? "Guardar cambios"
-                      : "Crear solicitud"}
-                </button>
-              </div>
-
-              {requestProducts.length === 0 && !selectedRequest?.productName && (
-                <p className="inventory-side-help full">
-                  Primero crea productos o servicios de solicitud en el catálogo.
-                </p>
-              )}
-            </form>
-          </Panel>
-          )}
-        </aside>
-      </div>
-    </section>
+              </form>
+            </Panel>
+            )}
+          </aside>
+        </div>
+      </section>
+    </PrintshopRequestsShell>
   );
 }
 
@@ -17972,118 +17804,6 @@ function getInternalCertificateRequestSummary(request) {
     title: request.title || request.requestTitle || getRequestProductLabel(request),
     countLabel: `${documentCount} ${documentCount === 1 ? "documento" : "documentos"} · ${groupCount} ${groupCount === 1 ? "grupo" : "grupos"}`,
   };
-}
-
-function RequestPreviewPanel({ request, onOpen }) {
-  if (!request) {
-    return (
-      <section className="printshop-panel request-preview-panel request-preview-empty">
-        <div className="printshop-panel-header request-preview-header">
-          <div>
-            <span>◉</span>
-            <h2>Detalle de la solicitud</h2>
-          </div>
-        </div>
-
-        <div className="empty-state small">
-          <div><PrintshopIcon name="requests" /></div>
-          <p>Selecciona una solicitud para ver el detalle.</p>
-        </div>
-      </section>
-    );
-  }
-
-  const internalCertificate = getInternalCertificateRequestSummary(request);
-  const effectiveStatus = getEffectiveRequestStatus(request);
-  const progress = getEffectiveRequestProgress(request);
-  const requestedQuantity = Number(request.requestedQuantity || 0);
-  const deliveredQuantity = Number(request.deliveredQuantity || 0);
-  const progressLabel = `${progress}% completado`;
-
-  return (
-    <section className="printshop-panel request-preview-panel">
-      <div className="printshop-panel-header request-preview-header">
-        <div>
-          <span>◉</span>
-          <h2>Detalle de la solicitud</h2>
-        </div>
-        <button type="button" aria-label="Ocultar detalle">⌃</button>
-      </div>
-
-      <div className="request-preview-content">
-        <div className="request-preview-title-row">
-          <span className="request-preview-folio">{request.folio || "Sin folio"}</span>
-          <StatusBadge tone={getRequestStatusTone(effectiveStatus)}>
-            {effectiveStatus}
-          </StatusBadge>
-        </div>
-
-        <h3>{internalCertificate?.title || getRequestProductLabel(request)}</h3>
-
-        <div className="request-preview-info-list">
-          {internalCertificate ? (
-            <>
-              <div><span>Origen</span><strong>Solicitud interna</strong></div>
-              <div><span>Producción</span><strong>{internalCertificate.countLabel}</strong></div>
-            </>
-          ) : (
-            <>
-              <div>
-                <span>Maestro</span>
-                <strong title={getRequestTeacherName(request)}>
-                  {getRequestTeacherName(request)}
-                </strong>
-              </div>
-              <div>
-                <span>Horario del grupo</span>
-                <strong title={getRequestClassSchedule(request)}>
-                  {getRequestClassSchedule(request)}
-                </strong>
-              </div>
-            </>
-          )}
-          <div>
-            <span>Solicitante</span>
-            <strong>{request.requesterName || "Sin solicitante"}</strong>
-          </div>
-          <div>
-            <span>Área / Plantel</span>
-            <strong>{request.requesterArea || "Sin área"} - {request.campus || "Sin plantel"}</strong>
-          </div>
-          <div>
-            <span>Fechas</span>
-            <strong>Solicitud</strong>
-            <small>{formatPrintRequestCreatedAt(request)}</small>
-            <strong>Compromiso</strong>
-            <small>{getRequestDueLabel(request)}</small>
-          </div>
-        </div>
-
-        <div className="request-preview-progress">
-          <div>
-            <span>Progreso</span>
-            <strong>{progress}%</strong>
-          </div>
-          <ProgressBar value={progress} tone={getRequestStatusTone(effectiveStatus)} />
-          <small>{progressLabel}</small>
-        </div>
-
-        <div className="request-preview-description">
-          <span>Descripción</span>
-          <p>{request.notes || `${getRequestProductLabel(request)} solicitado a Imprenta.`}</p>
-        </div>
-
-        <div className="request-preview-quantity">
-          <span>Cantidad</span>
-          <strong>{deliveredQuantity} / {requestedQuantity}</strong>
-        </div>
-
-        <button type="button" className="visual-primary-button request-preview-open-button" onClick={onOpen}>
-          Ver información completa
-        </button>
-      </div>
-    </section>
-  );
 }
 
 function CertificatesWorkspaceView({

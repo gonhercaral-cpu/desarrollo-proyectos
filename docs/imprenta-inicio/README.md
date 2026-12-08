@@ -55,3 +55,7 @@ Para comprobar el diseño, prueba ambos temas en escritorio, tablet y móvil. Re
 ## Capturas de verificación
 
 Las capturas se generaron con datos ficticios en Firebase emulado. [Escritorio claro](./capturas/light-1920.webp) · [Escritorio oscuro](./capturas/dark-1440.webp) · [Móvil](./capturas/light-390.webp).
+
+## Gestión de registros
+
+La pestaña Solicitudes usa los mismos tokens y componentes de Imprenta. El patrón de gestión incorpora encabezado operativo, filtros combinables, tabla y tarjetas, paginación, paneles plegables, progreso y actividad por registro. Consulta el [contrato y la referencia aprobada](../imprenta-solicitudes/README.md).
