@@ -15,6 +15,7 @@ import {
   getDoc,
   getDocFromServer,
   getDocs,
+  limit,
   onSnapshot,
   orderBy,
   query,
@@ -52,7 +53,7 @@ import { IssuedDocumentAction, RequestProductionStatus } from "../components/pri
 import InternalCertificateRequest from "../components/printshop/InternalCertificateRequest";
 import { InternalRequestModeDialog } from "../components/printshop/InternalRequestModeDialog";
 import { confirmLegacyCertificatePrint, useIssuedPrintOptions } from "../services/printDocuments";
-import { buildCertificateStatistics, CERTIFICATE_QUICK_RANGES } from "../services/certificateStats";
+import PrintshopHome from "../components/printshop/PrintshopHome";
 import {
   findCertificateRequest,
   getCertificateAssociation,
@@ -910,183 +911,6 @@ const basePrintProducts = [
     requiresValidationQr: false,
     active: true,
     notes: "Material interno para clases o actividades académicas.",
-  },
-];
-
-const metrics = [
-  {
-    label: "Solicitudes pendientes",
-    value: "18",
-    helper: "Trabajos por atender",
-    icon: "▤",
-    tone: "blue",
-  },
-  {
-    label: "Lotes activos",
-    value: "7",
-    helper: "Producción en curso",
-    icon: "▧",
-    tone: "teal",
-  },
-  {
-    label: "Libros con stock bajo",
-    value: "3",
-    helper: "Requieren reposición",
-    icon: "▣",
-    tone: "orange",
-  },
-  {
-    label: "Listos para entrega",
-    value: "12",
-    helper: "Pendientes de salida",
-    icon: "✓",
-    tone: "green",
-  },
-  {
-    label: "Insumos críticos",
-    value: "4",
-    helper: "Debajo del mínimo",
-    icon: "!",
-    tone: "red",
-  },
-  {
-    label: "Merma del mes",
-    value: "2.4%",
-    helper: "Producción registrada",
-    icon: "↗",
-    tone: "purple",
-  },
-];
-
-const requests = [
-  {
-    folio: "IMP-2026-0012",
-    product: "Certificados A2",
-    requester: "Dirección Académica",
-    status: "En revisión",
-    statusTone: "blue",
-    delivery: "Hoy 5:00 pm",
-  },
-  {
-    folio: "IMP-2026-0013",
-    product: "Volantes",
-    requester: "Recepción",
-    status: "En producción",
-    statusTone: "orange",
-    delivery: "Mañana",
-  },
-  {
-    folio: "IMP-2026-0014",
-    product: "Vinil",
-    requester: "Administración",
-    status: "Lista para entrega",
-    statusTone: "green",
-    delivery: "Viernes",
-  },
-];
-
-const batches = [
-  {
-    folio: "LOTE-JOURNEY-2026-001",
-    product: "Journey A1",
-    progress: 75,
-    status: "En encuadernado",
-    statusTone: "blue",
-    quantity: "1,200 / 1,600",
-  },
-  {
-    folio: "LOTE-EXPLORE-2026-002",
-    product: "Explore A2",
-    progress: 45,
-    status: "En revisión de calidad",
-    statusTone: "orange",
-    quantity: "800 / 1,800",
-  },
-  {
-    folio: "LOTE-DISCOVER-2026-003",
-    product: "Discover B1",
-    progress: 100,
-    status: "Ingresado a inventario",
-    statusTone: "green",
-    quantity: "1,500 / 1,500",
-  },
-];
-
-const finishedInventory = [
-  {
-    product: "Journey A1",
-    stock: 8,
-    minimum: 10,
-    status: "Bajo",
-    tone: "red",
-  },
-  {
-    product: "Explore A2",
-    stock: 12,
-    minimum: 10,
-    status: "OK",
-    tone: "green",
-  },
-  {
-    product: "Discover B1",
-    stock: 5,
-    minimum: 10,
-    status: "Bajo",
-    tone: "red",
-  },
-];
-
-const criticalSupplies = [
-  {
-    icon: "▤",
-    name: "Papel bond carta",
-    spec: "75 g/m²",
-    available: "3 resmas",
-    minimum: "10 resmas",
-    status: "Crítico",
-    tone: "red",
-  },
-  {
-    icon: "▥",
-    name: "Opalina",
-    spec: "225 g/m²",
-    available: "2 paquetes",
-    minimum: "5 paquetes",
-    status: "Crítico",
-    tone: "red",
-  },
-  {
-    icon: "●",
-    name: "Tinta Epson 544",
-    spec: "Negra",
-    available: "1 unidad",
-    minimum: "4 unidades",
-    status: "Crítico",
-    tone: "red",
-  },
-  {
-    icon: "▨",
-    name: "Cartucho Canon PFI-120",
-    spec: "Cyan",
-    available: "2 unidades",
-    minimum: "4 unidades",
-    status: "Bajo",
-    tone: "orange",
-  },
-];
-
-const certificateStudents = [
-  {
-    name: "Ana López Martínez",
-    delivery: "Impreso",
-  },
-  {
-    name: "Carlos Ramírez Gómez",
-    delivery: "Digital",
-  },
-  {
-    name: "Mariana Torres Ruiz",
-    delivery: "Ambos",
   },
 ];
 
@@ -4395,6 +4219,8 @@ export default function PrintShop({ operationalNotifications = [] }) {
     const requestedTab = new URLSearchParams(window.location.search).get("printTab");
     return ["requests", "batches", "production"].includes(requestedTab) ? requestedTab : "dashboard";
   });
+  const [dashboardShortcut, setDashboardShortcut] = useState({});
+  const [dashboardRetry, setDashboardRetry] = useState(0);
   const [products, setProducts] = useState([]);
   const [loadingProducts, setLoadingProducts] = useState(true);
   const [productsError, setProductsError] = useState("");
@@ -4410,6 +4236,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
 
   const [inventoryItems, setInventoryItems] = useState([]);
   const [inventoryMovements, setInventoryMovements] = useState([]);
+  const [loadingInventoryMovements, setLoadingInventoryMovements] = useState(true);
   const [loadingInventory, setLoadingInventory] = useState(true);
   const [inventoryError, setInventoryError] = useState("");
   const [inventoryForm, setInventoryForm] = useState(inventoryFormInitialState);
@@ -4421,6 +4248,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
 
   const [supplyItems, setSupplyItems] = useState([]);
   const [supplyMovements, setSupplyMovements] = useState([]);
+  const [loadingSupplyMovements, setLoadingSupplyMovements] = useState(true);
   const [loadingSupplies, setLoadingSupplies] = useState(true);
   const [suppliesError, setSuppliesError] = useState("");
   const [supplyForm, setSupplyForm] = useState(supplyFormInitialState);
@@ -4697,7 +4525,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
     );
 
     return () => unsubscribe();
-  }, []);
+  }, [dashboardRetry]);
 
   useEffect(() => {
     setLoadingInventory(true);
@@ -4731,7 +4559,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
     );
 
     return () => unsubscribe();
-  }, []);
+  }, [dashboardRetry]);
 
   useEffect(() => {
     const movementsQuery = query(
@@ -4748,8 +4576,10 @@ export default function PrintShop({ operationalNotifications = [] }) {
         }));
 
         setInventoryMovements(nextMovements);
+        setLoadingInventoryMovements(false);
       },
       (error) => {
+        setLoadingInventoryMovements(false);
         console.error("No se pudo cargar el historial de inventario:", error);
         setInventoryError(
           "No se pudo cargar el historial de movimientos. Revisa las reglas de Firestore."
@@ -4758,7 +4588,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
     );
 
     return () => unsubscribe();
-  }, []);
+  }, [dashboardRetry]);
 
   useEffect(() => {
     setLoadingSupplies(true);
@@ -4792,7 +4622,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
     );
 
     return () => unsubscribe();
-  }, []);
+  }, [dashboardRetry]);
 
   useEffect(() => {
     const movementsQuery = query(
@@ -4811,15 +4641,17 @@ export default function PrintShop({ operationalNotifications = [] }) {
         );
 
         setSupplyMovements(nextMovements);
+        setLoadingSupplyMovements(false);
       },
       (error) => {
+        setLoadingSupplyMovements(false);
         console.error("No se pudo cargar el historial de movimientos de insumos:", error);
         setSuppliesError("No se pudo cargar el historial de movimientos de insumos.");
       }
     );
 
     return () => unsubscribe();
-  }, []);
+  }, [dashboardRetry]);
 
 
   useEffect(() => {
@@ -4854,7 +4686,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
     );
 
     return () => unsubscribe();
-  }, []);
+  }, [dashboardRetry]);
 
   useEffect(() => {
     if (!isAdmin) return undefined;
@@ -4907,7 +4739,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
     );
 
     return () => unsubscribe();
-  }, []);
+  }, [dashboardRetry]);
 
   useEffect(() => {
     setLoadingSigners(true);
@@ -5009,7 +4841,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
     );
 
     return () => unsubscribe();
-  }, []);
+  }, [dashboardRetry]);
 
   useEffect(() => {
     setLoadingCertificateHistoryBatches(true);
@@ -5102,13 +4934,16 @@ export default function PrintShop({ operationalNotifications = [] }) {
     return () => unsubscribe();
   }, []);
 
+  const logView = ["dashboard", "logs"].includes(activeSection) ? activeSection : "";
   useEffect(() => {
+    if (!logView) return undefined;
     setLoadingPrintshopLogs(true);
     setPrintshopLogsError("");
 
     const logsQuery = query(
       collection(db, "printshopLogs"),
-      orderBy("createdAt", "desc")
+      orderBy("createdAt", "desc"),
+      ...(logView === "dashboard" ? [limit(12)] : [])
     );
 
     const unsubscribe = onSnapshot(
@@ -5132,7 +4967,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
     );
 
     return () => unsubscribe();
-  }, []);
+  }, [logView, dashboardRetry]);
 
   const productStats = useMemo(() => {
     const activeProducts = products.filter((product) => product.active !== false);
@@ -5495,7 +5330,10 @@ export default function PrintShop({ operationalNotifications = [] }) {
           .includes(normalizedSearch);
 
       const matchesStatus =
-        requestStatusFilter === "Todos" || request.status === requestStatusFilter;
+        requestStatusFilter === "Todos" ||
+        (requestStatusFilter === "Pendientes" && isRequestPending(getEffectiveRequestStatus(request))) ||
+        (requestStatusFilter === "Lista para entrega" && getEffectiveRequestStatus(request) === requestStatusFilter) ||
+        request.status === requestStatusFilter;
 
       const matchesType =
         requestTypeFilter === "Todos" || request.requestType === requestTypeFilter;
@@ -11937,8 +11775,68 @@ export default function PrintShop({ operationalNotifications = [] }) {
     }
   }
 
+  function navigateFromDashboard(section, options = {}) {
+    setDashboardShortcut({});
+    setProductionSource(null);
+
+    if (section === "requests" && options.dashboard) {
+      setRequestSearch("");
+      setRequestStatusFilter(options.status || "Todos");
+      setRequestTypeFilter("Todos");
+      setRequestPriorityFilter("Todas");
+      setRequestPeriodFilter("Todo el periodo");
+      setRequestCampusFilter("Todos");
+      setRequestResponsibleFilter("Todos");
+      if (options.create && isAdmin) {
+        resetRequestForm();
+        setDashboardShortcut({ createRequest: true });
+      } else if (options.record) {
+        if (!isInternalCertificateRequest(options.record) && isRequestCertificateLike(options.record.requestType)) {
+          openCertificateRequest(options.record);
+          return;
+        }
+        selectRequest(options.record);
+        setDashboardShortcut({ requestDetail: true });
+      }
+    } else if (section === "batches" && options.dashboard) {
+      setBatchSummaryFrom("");
+      setBatchSummaryTo("");
+      if (options.record) selectBatch(options.record);
+      setDashboardShortcut({ batchDetail: Boolean(options.record), batchStatus: options.status });
+    } else if (section === "inventory") {
+      setDashboardShortcut({ inventory: options.record?.id || options.status });
+    } else if (section === "supplies" && options.dashboard) {
+      setSupplySearch(options.record?.name || "");
+      setSupplyCategoryFilter("Todas");
+      setSupplyStatusFilter("Todos");
+      setSupplyAttentionFilter(options.status || "all");
+      setSupplyUnitFilter("Todas");
+      setSupplyActiveFilter("Activos");
+      setSupplyPage(1);
+    } else if (section === "catalog" && options.record) {
+      setProductSearch(options.record.name);
+      setCategoryFilter("Todas");
+      setTypeFilter("Todos");
+      setStatusFilter("Activos");
+    } else if (section === "certificates" && options.record) {
+      setDashboardShortcut({ certificate: options.record });
+      setGeneratedCertificateSearch(options.record.folio || options.record.validationCode || options.record.studentName);
+      setGeneratedCertificateStatusFilter("Todos");
+      setGeneratedCertificateYearFilter("Todos");
+      setGeneratedCertificateCampusFilter("Todos");
+      setGeneratedCertificateTeacherFilter("Todos");
+      setGeneratedCertificateLevelFilter("Todos");
+    } else if (section === "logs" && options.dashboard) {
+      setPrintshopLogSearch(options.reference || "");
+      setPrintshopLogModuleFilter("Todos");
+      setPrintshopLogTypeFilter("Todos");
+    }
+    setActiveSection(section);
+  }
+
   return (
     <div className="printshop-page">
+      {activeSection !== "dashboard" && <>
       <section className="printshop-topbar">
         <div className="printshop-topbar-main">
           <span className="printshop-topbar-module-icon">
@@ -12014,7 +11912,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
             key={tab.key}
             type="button"
             className={activeSection === tab.key ? "active" : ""}
-            onClick={() => { setProductionSource(null); setActiveSection(tab.key); }}
+            onClick={() => navigateFromDashboard(tab.key)}
           >
             <span className="printshop-tab-icon">
               <PrintshopIcon name={tab.icon} />
@@ -12033,6 +11931,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
           </button>
         ))}
       </section>
+      </>}
 
       {activeSection === "production" && canUseProduction ? (
         <Suspense fallback={<p role="status">Cargando el Gestor de Impresiones…</p>}>
@@ -12057,21 +11956,34 @@ export default function PrintShop({ operationalNotifications = [] }) {
           />
         </Suspense>
       ) : activeSection === "dashboard" ? (
-        <DashboardView
+        <PrintshopDashboard
+          tabs={getPrintshopTabs(isAdmin, canUseProduction).map((tab) => ({
+            ...tab,
+            badge: tab.key === "requests" ? requestNotificationIds.size
+              : tab.key === "batches" ? batchNotificationIds.size : undefined,
+          }))}
+          canCreateRequest={isAdmin}
+          canViewCertificates={canViewCertificateStatistics}
           products={products}
-          productStats={productStats}
-          inventoryItems={visibleInventoryItems}
-          inventoryStats={inventoryStats}
-          productionBatches={productionBatches}
-          batchStats={batchStats}
-          printRequests={printRequests}
-          requestStats={requestStats}
-          generatedCertificates={generatedCertificates}
-          canViewCertificateStatistics={canViewCertificateStatistics}
-          onOpenCatalog={() => setActiveSection("catalog")}
-          onOpenInventory={() => setActiveSection("inventory")}
-          onOpenBatches={() => setActiveSection("batches")}
-          onOpenRequests={() => setActiveSection("requests")}
+          inventory={visibleInventoryItems}
+          inventoryMovements={visibleInventoryMovements}
+          batches={productionBatches}
+          requests={printRequests}
+          certificates={canViewCertificateStatistics ? generatedCertificates : []}
+          supplies={supplyItems}
+          supplyMovements={supplyMovements}
+          logs={printshopLogs}
+          loading={{
+            products: loadingProducts, requests: loadingRequests, certificates: loadingGeneratedCertificates,
+            inventory: loadingInventory, batches: loadingBatches, supplies: loadingSupplies, logs: loadingPrintshopLogs,
+            inventoryMovements: loadingInventoryMovements, supplyMovements: loadingSupplyMovements,
+          }}
+          errors={{
+            products: productsError, requests: requestsError, certificates: generatedCertificatesError,
+            inventory: inventoryError, batches: batchesError, supplies: suppliesError, logs: printshopLogsError,
+          }}
+          onNavigate={navigateFromDashboard}
+          onRetry={() => setDashboardRetry((attempt) => attempt + 1)}
         />
       ) : activeSection === "catalog" ? (
         <ProductCatalogView
@@ -12115,6 +12027,8 @@ export default function PrintShop({ operationalNotifications = [] }) {
         />
       ) : activeSection === "inventory" ? (
         <FinishedInventoryView
+          shortcut={dashboardShortcut.inventory}
+          onClearShortcut={() => setDashboardShortcut({})}
           productsWithoutInventory={productsWithoutInventory}
           inventoryProducts={inventoryProducts}
           inventoryItems={visibleInventoryItems}
@@ -12214,6 +12128,8 @@ export default function PrintShop({ operationalNotifications = [] }) {
         />
       ) : activeSection === "requests" ? (
         <PrintRequestsView
+          initialDetail={dashboardShortcut.requestDetail}
+          initialCreate={dashboardShortcut.createRequest}
           printRequests={printRequests}
           filteredRequests={filteredRequests}
           products={products}
@@ -12338,6 +12254,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
         />
       ) : activeSection === "certificates" ? (
         <CertificatesWorkspaceView
+          initialHistoryCertificate={dashboardShortcut.certificate}
           certificateRequests={certificateRequests}
           filteredCertificateRequests={filteredCertificateRequests}
           selectedRequest={selectedRequest}
@@ -12616,6 +12533,8 @@ export default function PrintShop({ operationalNotifications = [] }) {
         />
       ) : (
         <ProductionBatchesView
+          initialDetail={dashboardShortcut.batchDetail}
+          initialStatusFilter={dashboardShortcut.batchStatus}
           inventoryProducts={inventoryProducts}
           inventoryItems={visibleInventoryItems}
           productionBatches={productionBatches}
@@ -13123,499 +13042,252 @@ function GeneratedCertificatesView({
   );
 }
 
-function DashboardView({
-  productStats,
-  inventoryItems,
-  inventoryStats,
-  productionBatches,
-  batchStats,
-  printRequests,
-  requestStats,
-  generatedCertificates,
-  canViewCertificateStatistics,
-  onOpenCatalog,
-  onOpenInventory,
-  onOpenBatches,
-  onOpenRequests,
-}) {
-  const lowInventoryItems = inventoryItems
-    .filter((item) => {
-      const currentStock = Number(item.currentStock || 0);
-      const minStock = Number(item.minStock || 0);
-      return minStock > 0 && currentStock < minStock;
-    })
-    .slice(0, 5);
-
-  const dashboardMetrics = metrics
-    .map((metric) => {
-      if (metric.label === "Solicitudes pendientes") {
-        return {
-          ...metric,
-          value: String(requestStats.pending),
-          helper: requestStats.pending === 1 ? "Trabajo por atender" : "Trabajos por atender",
-        };
-      }
-
-      if (metric.label === "Listos para entrega") {
-        return {
-          ...metric,
-          value: String(requestStats.ready),
-          helper: requestStats.ready === 1 ? "Solicitud lista" : "Solicitudes listas",
-        };
-      }
-
-      if (metric.label === "Libros con stock bajo") {
-        return {
-          ...metric,
-          value: String(inventoryStats.lowStock),
-          helper:
-            inventoryStats.lowStock === 1
-              ? "Libro bajo mínimo"
-              : "Libros bajo mínimo",
-        };
-      }
-
-      if (metric.label === "Lotes activos") {
-        return {
-          ...metric,
-          value: String(batchStats.active),
-          helper: batchStats.active === 1 ? "Producción en curso" : "Producciones en curso",
-        };
-      }
-
-      return metric;
-    })
-    .filter((metric) =>
-      [
-        "Solicitudes pendientes",
-        "Lotes activos",
-        "Libros con stock bajo",
-        "Listos para entrega",
-      ].includes(metric.label)
-    );
-
-  const visibleDashboardRequests = printRequests.filter(isVisiblePrintshopRecord);
-  const visibleDashboardBatches = productionBatches.filter(isVisiblePrintshopRecord);
-
-  const dashboardRequests = visibleDashboardRequests
-    .slice(0, 4)
-    .map((request) => ({
-        folio: request.folio || "Sin folio",
-        product: getRequestProductLabel(request),
-        requester: request.requesterName || request.requesterArea || "Sin solicitante",
-        status: request.status || "Solicitud recibida",
-        statusTone: getRequestStatusTone(request.status),
-        delivery: getRequestDueLabel(request),
-      }));
-
-  const dashboardBatches = visibleDashboardBatches
-    .slice(0, 3)
-    .map((batch) => ({
-        folio: batch.folio || "Sin folio",
-        product: batch.productName || "Producto sin nombre",
-        progress: getBatchProgress(batch),
-        status: batch.status || "Planeado",
-        statusTone: getBatchStatusTone(batch.status),
-        quantity: `${Number(batch.approvedQuantity || 0)} aprobados / ${Number(batch.plannedQuantity || 0)} planeados`,
-      }));
-
-  return (
-    <>
-      <section className="printshop-metrics-grid printshop-metrics-enhanced printshop-dashboard-compact-metrics">
-        {dashboardMetrics.map((metric) => (
-          <MetricCard key={metric.label} metric={metric} />
-        ))}
-      </section>
-
-      <section className="printshop-dashboard-compact-layout">
-        <Panel title="Trabajo actual" icon="▦" actionLabel="Resumen operativo">
-          <div className="printshop-workboard-grid compact-home">
-            <div className="printshop-workboard-column">
-              <div className="printshop-mini-heading">
-                <span><PrintshopIcon name="requests" /></span>
-                <div>
-                  <strong>Solicitudes recientes</strong>
-                  <p>Trabajos pedidos por áreas o planteles.</p>
-                </div>
-              </div>
-
-              <div className="printshop-request-card-list">
-                {dashboardRequests.length === 0 ? (
-                  <div className="printshop-small-empty">
-                    <strong>Sin solicitudes activas</strong>
-                    <span>No hay solicitudes recientes para mostrar.</span>
-                  </div>
-                ) : dashboardRequests.map((request) => (
-                  <button
-                    type="button"
-                    className="printshop-request-card home-clickable-card"
-                    key={request.folio}
-                    onClick={onOpenRequests}
-                  >
-                    <div>
-                      <strong>{request.product}</strong>
-                      <span>{request.folio} - {request.requester}</span>
-                    </div>
-                    <div>
-                      <StatusBadge tone={request.statusTone}>{request.status}</StatusBadge>
-                      <small>{request.delivery}</small>
-                    </div>
-                  </button>
-                ))}
-              </div>
-
-              <button
-                type="button"
-                className="printshop-home-footer-link"
-                onClick={onOpenRequests}
-              >
-                Ver todas las solicitudes <span>›</span>
-              </button>
-            </div>
-
-            <div className="printshop-workboard-column">
-              <div className="printshop-mini-heading">
-                <span><PrintshopIcon name="batches" /></span>
-                <div>
-                  <strong>Lotes de producción</strong>
-                  <p>Producción interna para mantener inventario.</p>
-                </div>
-              </div>
-
-              <div className="printshop-batch-card-list">
-                {dashboardBatches.length === 0 ? (
-                  <div className="printshop-small-empty">
-                    <strong>Sin lotes activos</strong>
-                    <span>No hay lotes de produccion recientes para mostrar.</span>
-                  </div>
-                ) : dashboardBatches.map((batch) => (
-                  <button
-                    type="button"
-                    className="printshop-batch-card home-clickable-card"
-                    key={batch.folio}
-                    onClick={onOpenBatches}
-                  >
-                    <div className="printshop-batch-card-top">
-                      <div>
-                        <strong>{batch.product}</strong>
-                        <span>{batch.folio}</span>
-                      </div>
-                      <StatusBadge tone={batch.statusTone}>{batch.status}</StatusBadge>
-                    </div>
-                    <ProgressBar value={batch.progress} tone={batch.statusTone} />
-                    <small>{batch.quantity}</small>
-                  </button>
-                ))}
-              </div>
-
-              <button
-                type="button"
-                className="printshop-home-footer-link"
-                onClick={onOpenBatches}
-              >
-                Ver todos los lotes <span>›</span>
-              </button>
-            </div>
-          </div>
-        </Panel>
-
-        <Panel title="Inventario que requiere atención" icon="▣" actionLabel={`${inventoryStats.total} productos`}>
-          <div className="finished-inventory-list enhanced compact-home-inventory">
-            {inventoryItems.length === 0 ? (
-              <div className="printshop-small-empty">
-                <strong>Inventario pendiente</strong>
-                <span>Configura los libros terminados desde la pestaña Inventario.</span>
-              </div>
-            ) : lowInventoryItems.length === 0 ? (
-              inventoryItems.slice(0, 4).map((item) => {
-                const status = getInventoryStatus(item);
-
-                return (
-                  <button
-                    type="button"
-                    className="finished-inventory-row home-clickable-card"
-                    key={item.id}
-                    onClick={onOpenInventory}
-                  >
-                    <div>
-                      <strong>{item.productName}</strong>
-                      <span>Stock {Number(item.currentStock || 0)} - mínimo {Number(item.minStock || 0)}</span>
-                    </div>
-                    <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
-                  </button>
-                );
-              })
-            ) : (
-              lowInventoryItems.map((item) => {
-                const status = getInventoryStatus(item);
-
-                return (
-                  <button
-                    type="button"
-                    className="finished-inventory-row home-clickable-card"
-                    key={item.id}
-                    onClick={onOpenInventory}
-                  >
-                    <div>
-                      <strong>{item.productName}</strong>
-                      <span>Stock {Number(item.currentStock || 0)} - mínimo {Number(item.minStock || 0)}</span>
-                    </div>
-                    <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
-                  </button>
-                );
-              })
-            )}
-          </div>
-
-          <button
-            type="button"
-            className="printshop-home-footer-link full-width"
-            onClick={onOpenInventory}
-          >
-            Ver inventario completo <span>›</span>
-          </button>
-        </Panel>
-      </section>
-
-      {canViewCertificateStatistics && (
-        <CertificateStatisticsSection
-          printRequests={printRequests}
-          generatedCertificates={generatedCertificates}
-        />
-      )}
-    </>
-  );
-}
-
-const certificateStatsStatusOptions = [
-  "Solicitud recibida",
-  "Datos incompletos",
-  "En revisión",
-  "Aprobada",
-  "En producción",
-  "En revisión de calidad",
-  "Lista para entrega",
-  "Entregada",
-  "Cancelada",
+const DASHBOARD_DATE = new Intl.DateTimeFormat("es-MX", { dateStyle: "medium" });
+const DASHBOARD_RELATIVE_TIME = new Intl.RelativeTimeFormat("es-MX", { numeric: "auto", style: "short" });
+const DASHBOARD_REQUEST_COLUMNS = [
+  { key: "product", label: "Solicitud / Producto" },
+  { key: "requester", label: "Solicitante" },
+  { key: "date", label: "Fecha" },
+  { key: "status", label: "Estado" },
 ];
 
-function CertificateStatisticsSection({ printRequests, generatedCertificates }) {
-  const [rangeKey, setRangeKey] = useState("month");
-  const [customStart, setCustomStart] = useState("");
-  const [customEnd, setCustomEnd] = useState("");
-  const [levelFilter, setLevelFilter] = useState("");
-  const [requesterFilter, setRequesterFilter] = useState("");
-  const [teacherFilter, setTeacherFilter] = useState("");
-  const [typeFilter, setTypeFilter] = useState("");
-  const [statusFilterValue, setStatusFilterValue] = useState("");
+function needsInventoryAttention(item) {
+  return ["red", "orange"].includes(getInventoryStatus(item).tone);
+}
 
-  const certificateRequests = useMemo(
-    () =>
-      (printRequests || [])
-        .filter(isVisiblePrintshopRecord)
-        .filter((request) => isRequestCertificateLike(request.requestType)),
-    [printRequests]
-  );
+function isActivePrintBatch(batch) {
+  return ![BATCH_STATUS.INVENTORIED, BATCH_STATUS.CLOSED, BATCH_STATUS.CANCELLED]
+    .includes(normalizeProductionBatchStatus(batch.status));
+}
 
-  const filterOptions = useMemo(() => {
-    const levelsSet = new Set();
-    const requestersSet = new Set();
-    const teachersSet = new Set();
+function getDashboardDeadline(value) {
+  if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return new Date(`${value}T23:59:59`).getTime() || 0;
+  }
+  return getDateValueMs(value);
+}
 
-    certificateRequests.forEach((request) => {
-      if (request.level) levelsSet.add(request.level);
-      if (request.requesterName) requestersSet.add(request.requesterName);
-      if (request.teacherName) teachersSet.add(request.teacherName);
-    });
+function formatDashboardDate(value) {
+  const time = getDashboardDeadline(value);
+  return time ? DASHBOARD_DATE.format(time) : "—";
+}
 
-    return {
-      levels: Array.from(levelsSet).sort((a, b) => a.localeCompare(b, "es")),
-      requesters: Array.from(requestersSet).sort((a, b) => a.localeCompare(b, "es")),
-      teachers: Array.from(teachersSet).sort((a, b) => a.localeCompare(b, "es")),
-    };
-  }, [certificateRequests]);
+function formatDashboardActivityTime(value, now) {
+  const time = getDateValueMs(value);
+  if (!time) return "—";
+  const minutes = Math.max(0, Math.floor((now - time) / 60000));
+  if (minutes < 60) return DASHBOARD_RELATIVE_TIME.format(-minutes, "minute");
+  if (minutes < 1440) return DASHBOARD_RELATIVE_TIME.format(-Math.floor(minutes / 60), "hour");
+  return DASHBOARD_RELATIVE_TIME.format(-Math.floor(minutes / 1440), "day");
+}
 
-  const stats = useMemo(
-    () =>
-      buildCertificateStatistics(printRequests || [], generatedCertificates || [], {
-        rangeKey,
-        startDate: customStart,
-        endDate: customEnd,
-        level: levelFilter,
-        requesterName: requesterFilter,
-        teacherName: teacherFilter,
-        requestType: typeFilter,
-        status: statusFilterValue,
+function DashboardRecordLabel({ label, folio }) {
+  return <><strong>{label}</strong>{folio && <small>{folio}</small>}</>;
+}
+
+function PrintshopDashboard({
+  tabs, canCreateRequest, canViewCertificates, products, inventory, inventoryMovements,
+  batches, requests, certificates, supplies, supplyMovements, logs, loading, errors, onNavigate, onRetry,
+}) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 60000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const visibleSupplies = useMemo(() => supplies.filter(isVisibleSupplyItem), [supplies]);
+  const analyticsData = useMemo(() => ({
+    requests, certificates, inventory, inventoryMovements, batches, supplies: visibleSupplies, supplyMovements, products,
+  }), [requests, certificates, inventory, inventoryMovements, batches, visibleSupplies, supplyMovements, products]);
+  const navigate = (section, options) => onNavigate(section, { dashboard: true, ...options });
+  const activeBatches = batches.filter(isActivePrintBatch);
+  const pending = requests.filter((request) => isRequestPending(getEffectiveRequestStatus(request)));
+  const ready = requests.filter((request) => getEffectiveRequestStatus(request) === "Lista para entrega");
+  const critical = inventory.filter(needsInventoryAttention).sort((a, b) => {
+    const depleted = Number(Number(b.currentStock || 0) <= 0) - Number(Number(a.currentStock || 0) <= 0);
+    return depleted || (Number(b.minStock || 0) - Number(b.currentStock || 0)) -
+      (Number(a.minStock || 0) - Number(a.currentStock || 0));
+  });
+  const lowSupplies = visibleSupplies.filter((item) => getSupplyStockStatus(item).requiresAttention)
+    .sort((a, b) => compareSupplies(a, b, SUPPLY_STOCK_SORT_OPTIONS.STATUS_URGENT));
+  const deadlineEnd = new Date(now);
+  deadlineEnd.setDate(deadlineEnd.getDate() + 7);
+  deadlineEnd.setHours(23, 59, 59, 999);
+  const deadlines = [
+    ...[...pending, ...ready].map((record) => ({
+      section: "requests", record, label: getRequestProductLabel(record), icon: "requests",
+    })),
+    ...activeBatches.filter((record) => !record.inventoryApplied).map((record) => ({
+      section: "batches", record, label: record.productName || "Lote", icon: "batches",
+    })),
+  ].map((entry) => ({ ...entry, time: getDashboardDeadline(entry.record.dueDate) }))
+    .filter(({ time }) => time && time <= deadlineEnd.getTime())
+    .sort((a, b) => a.time - b.time);
+
+  const metrics = [
+    { label: "Pendientes", value: pending.length, icon: "requests", tone: "blue", section: "requests", status: "Pendientes" },
+    { label: "En producción", value: activeBatches.length, icon: "batches", tone: "green", section: "batches", status: "Activos" },
+    { label: "Listos para entrega", value: ready.length, icon: "ready", tone: "green", section: "requests", status: "Lista para entrega" },
+    { label: "Stock crítico", value: critical.length, icon: "alert", tone: "orange", section: "inventory", status: "attention" },
+  ].map(({ section, status, ...metric }) => ({
+    ...metric,
+    value: errors[section] || loading[section] ? "—" : metric.value,
+    helper: section === "batches" ? "Lotes activos" : section === "inventory" ? "Agotados o bajo mínimo" : undefined,
+    onClick: () => navigate(section, { status }),
+  }));
+
+  function requestRows(items, isReady) {
+    return items.slice(0, 3).map((record) => ({
+      id: record.id, label: record.folio || getRequestProductLabel(record),
+      cells: {
+        product: <DashboardRecordLabel label={getRequestProductLabel(record)} folio={record.folio} />,
+        requester: record.requesterName || record.requesterArea || "—",
+        date: formatDashboardDate(isReady ? record.readyForDeliveryAt || record.dueDate : record.createdAt),
+        quantity: record.requestedQuantity ?? record.students?.length ?? "—",
+        status: <span className="md-badge" data-tone={getEffectiveRequestStatusTone(record)}>{getEffectiveRequestStatus(record)}</span>,
+      },
+      onClick: () => navigate("requests", { record }),
+    }));
+  }
+
+  const work = [
+    { key: "recent", label: "Solicitudes recientes", icon: "requests", count: Math.min(3, requests.length),
+      columns: DASHBOARD_REQUEST_COLUMNS, rows: requestRows(requests, false),
+      loading: loading.requests, error: errors.requests, onRetry,
+      footer: { label: `Ver todas las solicitudes (${requests.length})`, onClick: () => navigate("requests") } },
+    { key: "production", label: "Producción activa", icon: "batches", count: Math.min(3, activeBatches.length),
+      columns: [
+        { key: "product", label: "Producto / Lote" }, { key: "quantity", label: "Producidas / plan" },
+        { key: "progress", label: "Avance" }, { key: "status", label: "Estado" },
+      ],
+      rows: activeBatches.slice(0, 3).map((record) => {
+        const status = normalizeProductionBatchStatus(record.status);
+        const progress = getBatchProgress(record);
+        return {
+          id: record.id, label: record.folio || record.productName,
+          cells: {
+            product: <DashboardRecordLabel label={record.productName || "Lote"} folio={record.folio} />,
+            quantity: `${record.producedQuantity ?? 0} / ${record.plannedQuantity ?? "—"}`,
+            progress: <span className="md-progress"><progress value={progress} max={100} aria-label="Avance del lote" /> {progress}%</span>,
+            status: <span className="md-badge" data-tone={getBatchStatusTone(status)}>{status}</span>,
+          },
+          onClick: () => navigate("batches", { record }),
+        };
       }),
-    [
-      printRequests,
-      generatedCertificates,
-      rangeKey,
-      customStart,
-      customEnd,
-      levelFilter,
-      requesterFilter,
-      teacherFilter,
-      typeFilter,
-      statusFilterValue,
-    ]
-  );
-
-  const hasData = stats.totals.requested > 0 || stats.totals.certificatesGenerated > 0;
-  const topCertificatesMax = stats.topCertificates[0]?.count || 1;
-  const topRequestersMax = stats.topRequesters[0]?.count || 1;
-  const topTeachersMax = stats.topTeachers[0]?.count || 1;
-  const byLevelMax = stats.byLevel[0]?.count || 1;
-
-  const statMetrics = [
-    { label: "Solicitados", value: String(stats.totals.requested), tone: "blue", icon: "requests", helper: "Certificados y diplomas solicitados" },
-    { label: "Entregados", value: String(stats.totals.certificatesDelivered), tone: "green", icon: "ready", helper: "Certificados entregados" },
-    { label: "En proceso", value: String(stats.totals.inProgress), tone: "orange", icon: "batches", helper: "En producción o revisión" },
-    { label: "Pendientes", value: String(stats.totals.pending), tone: "purple", icon: "alert", helper: "Recién recibidas o incompletas" },
-    { label: "Cancelados", value: String(stats.totals.cancelled), tone: "red", icon: "critical", helper: "Solicitudes canceladas" },
+      loading: loading.batches, error: errors.batches, onRetry,
+      footer: { label: `Ver lotes activos (${activeBatches.length})`, onClick: () => navigate("batches", { status: "Activos" }) } },
+    { key: "ready", label: "Listos para entregar", icon: "ready", count: Math.min(3, ready.length),
+      columns: [...DASHBOARD_REQUEST_COLUMNS.slice(0, 3), { key: "quantity", label: "Cantidad" }, DASHBOARD_REQUEST_COLUMNS[3]],
+      rows: requestRows(ready, true), loading: loading.requests, error: errors.requests, onRetry,
+      footer: { label: `Ver solicitudes listas (${ready.length})`, onClick: () => navigate("requests", { status: "Lista para entrega" }) } },
   ];
 
-  function renderRankingRows(items, max, tone) {
-    if (items.length === 0) {
-      return <p className="certificate-stats-ranking-empty">Sin datos.</p>;
-    }
+  const alerts = [
+    { key: "inventory", label: "Inventario crítico", count: Math.min(4, critical.length),
+      rows: critical.slice(0, 4).map((record) => {
+        const status = getInventoryStatus(record);
+        return {
+          id: record.id, label: record.productName, icon: "inventory", badge: status.label, tone: status.tone,
+          detail: `Stock: ${record.currentStock ?? 0} · Mínimo: ${Number(record.minStock) > 0 ? record.minStock : "Sin configurar"}`,
+          onClick: () => navigate("inventory", { record }),
+        };
+      }),
+      loading: loading.inventory, error: errors.inventory, onRetry, empty: "Sin productos agotados o por debajo del mínimo.",
+      footer: { label: `Ver inventario completo (${inventory.length} productos)`, onClick: () => navigate("inventory") } },
+    { key: "supplies", label: "Insumos bajos", count: Math.min(4, lowSupplies.length),
+      rows: lowSupplies.slice(0, 4).map((record) => {
+        const { label, tone, currentStock, minStock, hasMinimum } = getSupplyStockStatus(record);
+        return {
+          id: record.id, label: record.name, icon: "supplies", badge: label, tone,
+          detail: `Stock: ${currentStock} ${record.stockUnit || ""} · Mínimo: ${hasMinimum ? minStock : "Sin configurar"}`,
+          onClick: () => navigate("supplies", { record }),
+        };
+      }),
+      loading: loading.supplies, error: errors.supplies, onRetry, empty: "Sin insumos que requieran reposición.",
+      footer: { label: `Ver insumos por abastecer (${lowSupplies.length})`, onClick: () => navigate("supplies", { status: "attention" }) } },
+    { key: "deadlines", label: "Vencimientos", count: Math.min(4, deadlines.length),
+      rows: deadlines.slice(0, 4).map(({ record, label, icon, section, time }) => ({
+        id: `${section}-${record.id}`, label, icon, detail: [record.folio, formatDashboardDate(time)].filter(Boolean).join(" · "),
+        badge: time < now ? "Vencido" : "Próximo", tone: time < now ? "red" : "orange",
+        onClick: () => navigate(section, { record }),
+      })),
+      loading: loading.requests || loading.batches, error: errors.requests || errors.batches, onRetry,
+      empty: "Sin compromisos vencidos ni próximos en siete días.",
+      footer: { label: "Ver solicitudes", onClick: () => navigate("requests") } },
+  ];
 
-    return items.map((item) => (
-      <div className="certificate-stats-ranking-row" key={item.label}>
-        <span>{item.label}</span>
-        <div className="printshop-progress-track">
-          <div
-            className={`printshop-progress-fill ${tone}`}
-            style={{ width: `${Math.round((item.count / max) * 100)}%` }}
-          />
-        </div>
-        <strong>{item.count}</strong>
-      </div>
-    ));
+  const activity = {
+    loading: loading.logs, error: errors.logs, onRetry,
+    rows: logs.slice(0, 4).map((log) => {
+      const reference = log.requestFolio || log.batchFolio || log.certificateFolio || log.productName;
+      const icons = { requests: "requests", certificates: "certificates", batches: "batches", supplies: "supplies", inventory: "inventory" };
+      return {
+        id: log.id, label: log.title, detail: reference || log.description || getPrintshopLogModuleLabel(log.module),
+        icon: icons[log.module] || "logs", tone: log.module === "inventory" ? "orange" : log.module === "batches" ? "green" : "blue",
+        time: formatDashboardActivityTime(log.createdAt, now),
+        onClick: () => navigate("logs", { reference: reference || log.title }),
+      };
+    }),
+    footer: { label: "Ver toda la actividad", onClick: () => navigate("logs") },
+  };
+
+  function search(query) {
+    const normalized = normalizeSupplySearchText(query);
+    if (!normalized) return [];
+    const sources = [
+      ["requests", requests, getRequestProductLabel, (item) => item.folio],
+      ["batches", batches, (item) => item.productName, (item) => item.folio],
+      ["supplies", visibleSupplies, (item) => item.name, (item) => item.barcode || item.category],
+      ["certificates", certificates, (item) => item.studentName, (item) => item.folio || item.validationCode],
+      ["inventory", inventory, (item) => item.productName, (item) => item.level],
+      ["catalog", products.filter((item) => item.active !== false), (item) => item.name, (item) => item.category],
+    ];
+    return sources.flatMap(([section, items, getLabel, getDetail]) => items
+      .filter((item) => normalizeSupplySearchText([getLabel(item), getDetail(item), item.validationCode].filter(Boolean).join(" ")).includes(normalized))
+      .slice(0, 2)
+      .map((record) => ({
+        id: `${section}-${record.id}`, label: getLabel(record) || getDetail(record) || "Ver registro",
+        detail: [tabs.find((tab) => tab.key === section)?.label, getDetail(record)].filter(Boolean).join(" · "),
+        onClick: () => navigate(section, { record }),
+      })));
   }
 
   return (
-    <Panel
-      title="Estadísticas de certificados"
-      icon="☑"
-      actionLabel={
-        stats.comparison
-          ? `${stats.comparison.deltaPct >= 0 ? "↑" : "↓"} ${Math.abs(stats.comparison.deltaPct)}% vs periodo anterior`
-          : undefined
-      }
-    >
-      <div className="certificate-stats-filters">
-        <div className="printshop-section-tabs">
-          {CERTIFICATE_QUICK_RANGES.filter((option) => option.key !== "custom").map((option) => (
-            <button
-              key={option.key}
-              type="button"
-              className={rangeKey === option.key ? "active" : ""}
-              onClick={() => setRangeKey(option.key)}
-            >
-              {option.label}
-            </button>
-          ))}
-          <button
-            type="button"
-            className={rangeKey === "custom" ? "active" : ""}
-            onClick={() => setRangeKey("custom")}
-          >
-            Personalizado
-          </button>
-        </div>
-
-        {rangeKey === "custom" && (
-          <div className="certificate-stats-custom-range">
-            <label>
-              <span>Desde</span>
-              <input type="date" value={customStart} onChange={(event) => setCustomStart(event.target.value)} />
-            </label>
-            <label>
-              <span>Hasta</span>
-              <input type="date" value={customEnd} onChange={(event) => setCustomEnd(event.target.value)} />
-            </label>
-          </div>
-        )}
-
-        <div className="certificate-stats-select-filters">
-          <select value={levelFilter} onChange={(event) => setLevelFilter(event.target.value)}>
-            <option value="">Todos los niveles</option>
-            {filterOptions.levels.map((level) => (
-              <option key={level} value={level}>{level}</option>
-            ))}
-          </select>
-
-          <select value={typeFilter} onChange={(event) => setTypeFilter(event.target.value)}>
-            <option value="">Certificados y diplomas</option>
-            <option value="Certificado">Certificado</option>
-            <option value="Diploma">Diploma</option>
-          </select>
-
-          <select value={requesterFilter} onChange={(event) => setRequesterFilter(event.target.value)}>
-            <option value="">Todos los solicitantes</option>
-            {filterOptions.requesters.map((name) => (
-              <option key={name} value={name}>{name}</option>
-            ))}
-          </select>
-
-          <select value={teacherFilter} onChange={(event) => setTeacherFilter(event.target.value)}>
-            <option value="">Todos los maestros</option>
-            {filterOptions.teachers.map((name) => (
-              <option key={name} value={name}>{name}</option>
-            ))}
-          </select>
-
-          <select value={statusFilterValue} onChange={(event) => setStatusFilterValue(event.target.value)}>
-            <option value="">Todos los estados</option>
-            {certificateStatsStatusOptions.map((status) => (
-              <option key={status} value={status}>{status}</option>
-            ))}
-          </select>
-        </div>
-      </div>
-
-      {!hasData ? (
-        <div className="printshop-small-empty certificate-stats-empty">
-          <strong>Sin datos</strong>
-          <span>No hay certificados en este período.</span>
-        </div>
-      ) : (
-        <>
-          <div className="printshop-metrics-grid certificate-stats-metrics-grid">
-            {statMetrics.map((metric) => (
-              <MetricCard key={metric.label} metric={metric} />
-            ))}
-          </div>
-
-          <div className="certificate-stats-rankings">
-            <div className="certificate-stats-ranking-card">
-              <h3>Certificados más solicitados</h3>
-              {renderRankingRows(stats.topCertificates, topCertificatesMax, "blue")}
-            </div>
-
-            <div className="certificate-stats-ranking-card">
-              <h3>Solicitudes por nivel</h3>
-              {renderRankingRows(stats.byLevel, byLevelMax, "teal")}
-            </div>
-
-            <div className="certificate-stats-ranking-card">
-              <h3>Quiénes más solicitan</h3>
-              {renderRankingRows(stats.topRequesters, topRequestersMax, "orange")}
-            </div>
-
-            <div className="certificate-stats-ranking-card">
-              <h3>Maestros con más solicitudes</h3>
-              {renderRankingRows(stats.topTeachers, topTeachersMax, "green")}
-            </div>
-          </div>
-        </>
-      )}
-    </Panel>
+    <PrintshopHome
+      Icon={PrintshopIcon}
+      tabs={tabs}
+      activeSection="dashboard"
+      onNavigate={onNavigate}
+      onNewRequest={canCreateRequest ? () => navigate("requests", { create: true }) : null}
+      onSearch={search}
+      metrics={metrics}
+      work={work}
+      alerts={alerts}
+      activity={activity}
+      analytics={{
+        canViewCertificates,
+        data: analyticsData,
+        loading: {
+          certificates: loading.requests || loading.certificates,
+          books: loading.inventory || loading.inventoryMovements || loading.products || loading.batches,
+          production: loading.batches,
+          supplies: loading.supplies || loading.supplyMovements,
+        },
+        error: {
+          certificates: errors.requests || errors.certificates,
+          books: errors.inventory || errors.products || errors.batches,
+          production: errors.batches,
+          supplies: errors.supplies,
+        },
+        onRetry,
+      }}
+    />
   );
 }
 
+
 function ProductionBatchesView({
+  initialDetail,
+  initialStatusFilter,
   inventoryProducts,
   inventoryItems,
   productionBatches,
@@ -13707,7 +13379,7 @@ function ProductionBatchesView({
     || (canManageOperations && !selectedIsResponsible);
   const selectedInventoryLocked = selectedBatch?.inventoryApplied === true
     || normalizeProductionBatchStatus(selectedBatch?.status) === BATCH_STATUS.INVENTORIED;
-  const [batchFocusMode, setBatchFocusMode] = useState("edit");
+  const [batchFocusMode, setBatchFocusMode] = useState(initialDetail ? "detail" : "edit");
   const isBatchDetailMode = batchFocusMode === "detail";
   const canSaveBatch =
     (!selectedBatchId && canCreateBatch) ||
@@ -13738,12 +13410,12 @@ function ProductionBatchesView({
     .map((product) => product.category)
     .filter(Boolean))].sort((first, second) => first.localeCompare(second, "es"));
 
-  const [batchFocusOpen, setBatchFocusOpen] = useState(false);
+  const [batchFocusOpen, setBatchFocusOpen] = useState(Boolean(initialDetail));
   const [takeoverRole, setTakeoverRole] = useState("");
   const [takeoverReason, setTakeoverReason] = useState("");
   const [takeoverError, setTakeoverError] = useState("");
   const [batchSearchTerm, setBatchSearchTerm] = useState("");
-  const [batchStatusFilter, setBatchStatusFilter] = useState("Todos");
+  const [batchStatusFilter, setBatchStatusFilter] = useState(initialStatusFilter || "Todos");
   const [onlyMyBatches, setOnlyMyBatches] = useState(false);
   const [onlyBatchNews, setOnlyBatchNews] = useState(false);
 
@@ -14773,6 +14445,8 @@ function ProductionBatchesView({
 
 
 function FinishedInventoryView({
+  shortcut,
+  onClearShortcut,
   productsWithoutInventory,
   inventoryProducts,
   inventoryItems,
@@ -14799,6 +14473,9 @@ function FinishedInventoryView({
   onResetInventoryForm,
   onSoftDeleteInventoryItem,
 }) {
+  const visibleItems = inventoryItems.filter((item) =>
+    shortcut === "attention" ? needsInventoryAttention(item) : !shortcut || item.id === shortcut
+  );
   const [inventoryCreateFocus, setInventoryCreateFocus] = useState(false);
   const [inventoryMovementFocus, setInventoryMovementFocus] = useState(false);
   const [activeStatusFilter, setActiveStatusFilter] = useState("all");
@@ -14915,17 +14592,22 @@ function FinishedInventoryView({
 
       <div className={`printshop-inventory-layout ${inventoryCreateFocus ? "printshop-focused-layout focus-create" : inventoryMovementFocus ? "printshop-focused-layout focus-movement" : ""}`}>
         <div className="printshop-inventory-main">
-          <Panel title="Existencias actuales" icon="▣" actionLabel={`${inventoryItems.length} productos`}>
+          <Panel title="Existencias actuales" icon="▣" actionLabel={`${visibleItems.length} productos`}>
+            {shortcut && (
+              <button type="button" className="visual-outline-button" onClick={onClearShortcut}>
+                Ver todas las existencias
+              </button>
+            )}
             {loadingInventory ? (
               <div className="printshop-empty-catalog">
                 <div><PrintshopIcon name="inventory" /></div>
                 <h3>Cargando inventario...</h3>
                 <p>Estamos consultando las existencias registradas.</p>
               </div>
-            ) : inventoryItems.length === 0 ? (
+            ) : visibleItems.length === 0 ? (
               <div className="printshop-empty-catalog">
                 <div><PrintshopIcon name="inventory" /></div>
-                <h3>Aún no hay inventario terminado</h3>
+                <h3>{shortcut ? "Sin productos para este filtro" : "Aún no hay inventario terminado"}</h3>
                 <p>
                   Crea inventario desde productos del catálogo, empezando por los libros.
                 </p>
@@ -14945,7 +14627,7 @@ function FinishedInventoryView({
                     </tr>
                   </thead>
                   <tbody>
-                    {inventoryItems.map((item) => {
+                    {visibleItems.map((item) => {
                       const status = getInventoryStatus(item);
 
                       return (
@@ -17171,6 +16853,8 @@ function SupplyInventoryView({
 
 
 function PrintRequestsView({
+  initialDetail,
+  initialCreate,
   printRequests,
   filteredRequests,
   products,
@@ -17273,13 +16957,13 @@ function PrintRequestsView({
   const isEditingExistingRequest = Boolean(selectedRequestId);
   const sourceFieldsLocked = isEditingExistingRequest && !canEditAdministrativeFields;
 
-  const [requestFocusOpen, setRequestFocusOpen] = useState(false);
+  const [requestFocusOpen, setRequestFocusOpen] = useState(Boolean(initialDetail));
   const [requestEditOpen, setRequestEditOpen] = useState(false);
   const [requestPageSize, setRequestPageSize] = useState(5);
   const [requestPage, setRequestPage] = useState(1);
   const [onlyAssignedToMe, setOnlyAssignedToMe] = useState(false);
   const [onlyWithNews, setOnlyWithNews] = useState(false);
-  const [requestModeOpen, setRequestModeOpen] = useState(false);
+  const [requestModeOpen, setRequestModeOpen] = useState(Boolean(initialCreate && isAdmin && internalCertificateRequest));
   const [internalDraft, setInternalDraft] = useState(null);
   const [loadingInternalDraft, setLoadingInternalDraft] = useState("");
   const [internalRequestMessage, setInternalRequestMessage] = useState("");
@@ -17536,8 +17220,9 @@ function PrintRequestsView({
                 />
               </label>
 
-              <select value={requestStatusFilter} onChange={(event) => onRequestStatusFilterChange(event.target.value)}>
+              <select value={requestStatusFilter} onChange={(event) => onRequestStatusFilterChange(event.target.value)} aria-label="Estado">
                 <option>Todos</option>
+                    <option>Pendientes</option>
                 {printRequestStatuses.map((status) => (
                   <option key={status}>{status}</option>
                 ))}
@@ -18402,6 +18087,7 @@ function RequestPreviewPanel({ request, onOpen }) {
 }
 
 function CertificatesWorkspaceView({
+  initialHistoryCertificate,
   certificateRequests,
   filteredCertificateRequests,
   selectedRequest,
@@ -18502,8 +18188,12 @@ function CertificatesWorkspaceView({
   const [standalonePreview, setStandalonePreview] = useState(null);
   const [standaloneMessage, setStandaloneMessage] = useState("");
   const [standaloneWorking, setStandaloneWorking] = useState(false);
-  const [certificateHistoryOpen, setCertificateHistoryOpen] = useState(false);
-  const [expandedCertificateLoteKey, setExpandedCertificateLoteKey] = useState("");
+  const [certificateHistoryOpen, setCertificateHistoryOpen] = useState(Boolean(initialHistoryCertificate));
+  const [expandedCertificateLoteKey, setExpandedCertificateLoteKey] = useState(() =>
+    initialHistoryCertificate
+      ? initialHistoryCertificate.requestId || `individual-${initialHistoryCertificate.id}`
+      : ""
+  );
   const [repairingCertificateHistory, setRepairingCertificateHistory] = useState(false);
   const [certificateRepairMessage, setCertificateRepairMessage] = useState("");
   const [historyScheduleFilter, setHistoryScheduleFilter] = useState("Todos");
@@ -26852,32 +26542,6 @@ function CatalogMetric({ tone, icon, label, value }) {
       <strong className="printshop-info-card-value">{value}</strong>
       <span className="printshop-info-card-label">{label}</span>
     </article>
-  );
-}
-
-function MetricCard({ metric }) {
-  return (
-    <article className={`printshop-metric-card ${metric.tone}`}>
-      <div className="printshop-metric-icon">{renderPrintshopIcon(metric.icon)}</div>
-      <div>
-        <span>{metric.label}</span>
-        <strong>{metric.value}</strong>
-        <p>{metric.helper}</p>
-      </div>
-    </article>
-  );
-}
-
-function ActionCard({ icon, title, description, onClick }) {
-  return (
-    <button type="button" className="printshop-action-card" onClick={onClick}>
-      <span>{renderPrintshopIcon(icon)}</span>
-      <div>
-        <strong>{title}</strong>
-        <p>{description}</p>
-      </div>
-      <b>›</b>
-    </button>
   );
 }
 
