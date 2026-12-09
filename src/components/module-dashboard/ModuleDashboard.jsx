@@ -111,44 +111,11 @@ function ContextSearch({ Icon, label, placeholder, onSearch }) {
   );
 }
 
-function QuickActionMenu({ Icon, label, icon, options }) {
-  const menu = useRef(null);
-
-  return (
-    <details ref={menu} className="md-overflow md-action-menu"
-      onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
-      }}
-      onKeyDown={(event) => {
-        if (event.key !== "Escape" || !event.currentTarget.open) return;
-        event.currentTarget.open = false;
-        event.currentTarget.querySelector("summary").focus();
-      }}
-    >
-      <summary className="md-button">
-        <Icon name={icon} />{label}<span className="md-action-chevron"><DashboardArrow direction="chevron" /></span>
-      </summary>
-      <div className="md-popover" role="group" aria-label={label}>
-        {options.map((option) => (
-          <button type="button" key={option.label} onClick={() => {
-            menu.current.open = false;
-            option.onClick();
-          }}>
-            <Icon name={option.icon} />{option.label}
-          </button>
-        ))}
-      </div>
-    </details>
-  );
-}
-
 export function QuickActions({ Icon, actions }) {
   if (actions.length === 0) return null;
   return (
     <div className="md-actions">
-      {actions.map(({ label, icon, onClick, primary, options }) => options ? (
-        <QuickActionMenu key={label} Icon={Icon} label={label} icon={icon} options={options} />
-      ) : (
+      {actions.map(({ label, icon, onClick, primary }) => (
         <button className={`md-button${primary ? " md-primary" : ""}`} key={label} type="button" onClick={onClick}>
           <Icon name={icon} />{label}
         </button>

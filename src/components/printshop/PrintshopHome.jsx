@@ -111,14 +111,10 @@ export default function PrintshopHome({
     ...(onNewRequest ? [{ icon: "plus", label: "Nueva solicitud", primary: true, onClick: onNewRequest }] : []),
     { icon: "play", label: "Ver producción", onClick: () => onNavigate("batches") },
     { icon: "inventory", label: "Inventario", onClick: () => onNavigate("inventory") },
-    ...(onOpenCertificateTool ? [{
-      icon: "certificates",
-      label: "Certificados",
-      options: [
-        { icon: "certificates", label: "Generar certificado individual", onClick: () => onOpenCertificateTool("individual") },
-        { icon: "history", label: "Historial de certificados", onClick: () => onOpenCertificateTool("history") },
-      ],
-    }] : []),
+    ...(onOpenCertificateTool ? [
+      { icon: "certificates", label: "Generar certificado individual", onClick: () => onOpenCertificateTool("individual") },
+      { icon: "history", label: "Historial de certificados", onClick: () => onOpenCertificateTool("history") },
+    ] : []),
   ];
   const categories = analyticsCategories.filter((category) => category.key !== "certificates" || analytics.canViewCertificates);
 

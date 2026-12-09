@@ -6,8 +6,8 @@ El detalle mantiene activa la pestaña **Solicitudes**. Presenta Resumen, Alumno
 
 - El detalle se puede compartir mediante `/?page=print-shop&printTab=requests&printRequest=<id>`. Los enlaces de notificación con `requestId` conservan su destino.
 - Los enlaces anteriores a `printTab=certificates` muestran el detalle cuando incluyen una solicitud y abren el historial general cuando llegan sin ID.
-- Inicio ofrece un menú **Certificados** con la emisión individual y el historial. Ambos están disponibles desde el detalle cuando el perfil tiene acceso. La emisión individual empieza sin vincular la solicitud. El modo **Desde solicitud** abre el detalle correspondiente.
-- El historial contextual filtra inicialmente por solicitud. **Ver historial general** amplía esa consulta. Se conservan la apertura del PDF original, la reimpresión, entrega, cancelación, baja y reparación sujetas a los permisos vigentes.
+- El encabezado de Inicio muestra **Generar certificado individual** e **Historial de certificados** para los perfiles autorizados. La emisión individual empieza sin vincular una solicitud. El modo **Desde solicitud** abre el detalle correspondiente.
+- Los enlaces directos al historial con una solicitud conservan el filtro inicial. **Ver historial general** amplía esa consulta. Se conservan la apertura del PDF original, la reimpresión, entrega, cancelación, baja y reparación sujetas a los permisos vigentes.
 - **Volver a solicitudes** recupera filtros, orden, página, selección y posición cuando se entró desde el listado. La preferencia tabla o tarjetas sigue siendo local por perfil. La URL directa consulta el registro autorizado cuando no está disponible en la lista del módulo.
 - La edición comparte el formulario de producción entre pestañas. Volver o cambiar de solicitud por los controles de Imprenta pide confirmación si hay cambios; el navegador advierte antes de recargar una solicitud con cambios pendientes.
 
@@ -17,18 +17,18 @@ El detalle amplía los [patrones de Inicio](../imprenta-inicio/README.md) y [ges
 
 ```jsx
 <section className="printshop-request-detail">
-  <RecordDetailHeader Icon={ModuleIcon} folio={folio} status={status} onBack={goToList} />
+  <RecordDetailHeader folio={folio} status={status} onBack={goToList} />
   <RecordDetailMetrics Icon={ModuleIcon} requested={requested} delivered={delivered} pending={pending} progress={progress} />
 </section>
 ```
 
 En escritorio el área principal y la columna documental ocupan aproximadamente 63 % y 37 %. Las secciones y formularios pasan a menos columnas cuando disminuye el ancho útil. Las tablas desplazan dentro de su región. Mantén el detalle dentro de `.module-dashboard` para heredar los tokens de claro y oscuro. La vista previa conserva el tamaño proporcional y los colores del documento.
 
-Las acciones rápidas llaman a los mismos manejadores que los controles de destinatarios. Se mantienen sus validaciones, confirmaciones y estados de progreso. La generación masiva se prepara cuando se usa; la vista previa del resumen carga únicamente el documento seleccionado. El avance sigue representando el estado operativo y la entrega se muestra como cantidad aparte. La actividad proviene de la bitácora del registro seleccionado.
+Debajo de la vista previa, **Acciones rápidas** reúne la lista de entrega, la generación de folios, la impresión, el PDF de impresión y el ZIP. **Eliminar selección** queda junto a la lista de destinatarios y conserva sus validaciones y confirmaciones. La generación masiva se prepara cuando se usa; la vista previa del resumen carga únicamente el documento seleccionado. El avance sigue representando el estado operativo y la entrega se muestra como cantidad aparte. La actividad proviene de la bitácora del registro seleccionado.
 
 ## Capturas de verificación
 
-Las capturas se tomaron en Chrome con datos de prueba en Firebase Emulator Suite.
+Estas capturas documentan el rediseño inicial. Se tomaron en Chrome con datos de prueba en Firebase Emulator Suite.
 
 | Sección | Tema claro | Tema oscuro |
 | --- | --- | --- |

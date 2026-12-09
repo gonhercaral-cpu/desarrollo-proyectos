@@ -2,13 +2,10 @@ import "./RecordDetail.css";
 import { CompactKpiCard, DashboardArrow, StatusBadge } from "./ModuleDashboard";
 
 export function RecordDetailHeader({
-  Icon,
   folio,
   status,
   statusTone = "neutral",
   onBack = null,
-  onIndividual = null,
-  onHistory = null,
   title = "Detalle de solicitud",
   parentLabel = "Solicitudes",
   description = "Consulta el estado, alumnos, certificados y datos de producción de esta solicitud.",
@@ -34,26 +31,12 @@ export function RecordDetailHeader({
           {description && <p>{description}</p>}
         </div>
 
-        {(onIndividual || onHistory || onBack) && (
+        {onBack && (
           <div className="rd-header-actions">
-            {onIndividual && (
-              <button className="md-button md-primary" type="button" onClick={onIndividual}>
-                <Icon name="requests" />
-                Generar certificado individual
-              </button>
-            )}
-            {onHistory && (
-              <button className="md-button" type="button" onClick={onHistory}>
-                <Icon name="today" />
-                Historial
-              </button>
-            )}
-            {onBack && (
-              <button className="md-button" type="button" onClick={onBack}>
-                <span className="rd-back-arrow"><DashboardArrow /></span>
-                Volver a solicitudes
-              </button>
-            )}
+            <button className="md-button" type="button" onClick={onBack}>
+              <span className="rd-back-arrow"><DashboardArrow /></span>
+              Volver a solicitudes
+            </button>
           </div>
         )}
       </div>

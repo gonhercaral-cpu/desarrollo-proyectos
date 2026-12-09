@@ -475,7 +475,7 @@
 
 .module-dashboard .rd-action-buttons {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
   min-width: 0;
 }
@@ -602,7 +602,7 @@
   background: var(--md-surface-muted);
 }
 
-.module-dashboard :is(.rd-certificate-config, .rd-bulk-toolbar) > summary {
+.module-dashboard .rd-certificate-config > summary {
   color: var(--md-text);
   font-weight: 700;
   cursor: pointer;
@@ -661,14 +661,33 @@
   background: var(--md-orange-soft);
 }
 
-.module-dashboard .rd-students .request-bulk-certificate-actions {
+.module-dashboard .rd-recipient-toolbar {
+  display: flex;
+  flex-wrap: wrap;
   gap: 6px;
-  margin-block: 8px;
-  padding: 7px 9px;
-  border-color: var(--md-border);
-  border-radius: var(--md-radius-control);
-  background: var(--md-surface-muted);
-  box-shadow: none;
+}
+
+.module-dashboard .rd-recipient-toolbar .rd-quick-jump {
+  display: none;
+}
+
+.module-dashboard .rd-zip-grouping {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-block-start: 8px;
+  color: var(--md-muted);
+  font-size: var(--md-font-xs);
+}
+
+.module-dashboard .rd-zip-grouping select {
+  max-width: 100%;
+  border: 1px solid var(--md-border);
+  border-radius: var(--md-radius-sm);
+  padding: 4px 6px;
+  background: var(--md-surface-raised);
+  color: var(--md-text);
 }
 
 .module-dashboard .rd-students .request-bulk-certificate-buttons {
@@ -727,12 +746,11 @@
   }
 
   .module-dashboard .rd-side {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    align-items: start;
+    grid-template-columns: minmax(0, 1fr);
   }
 
-  .module-dashboard .rd-side .rd-activity {
-    grid-column: 1 / -1;
+  .module-dashboard .rd-recipient-toolbar .rd-quick-jump {
+    display: inline-flex;
   }
 }
 
