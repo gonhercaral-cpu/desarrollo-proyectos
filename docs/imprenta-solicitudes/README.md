@@ -40,3 +40,7 @@ Esta vista amplía el [sistema visual de Inicio](../imprenta-inicio/README.md). 
 ## Capturas de verificación
 
 Chrome con Firebase emulado y datos ficticios. [Escritorio claro](./capturas/light-1920.webp) · [Escritorio oscuro](./capturas/dark-1440.webp) · [Móvil](./capturas/light-390.webp).
+
+## Detalle y herramientas de certificados
+
+Las solicitudes abren su detalle dentro de la pestaña Solicitudes. La emisión individual y el historial también están disponibles desde Inicio. Consulta el [patrón de detalle y la compatibilidad de rutas](../imprenta-detalle/README.md).
