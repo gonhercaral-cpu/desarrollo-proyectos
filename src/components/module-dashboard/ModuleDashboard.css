@@ -1499,3 +1499,35 @@ html[data-theme="dark"] #root .main-content .module-dashboard .md-popover .md-bu
   .md-trend .md-chart-legend { max-width: none; padding: 0 0 5px; }
   .md-trend .md-chart-heading { margin-bottom: 5px; }
 }
+
+
+.md-action-menu summary::-webkit-details-marker {
+  display: none;
+}
+
+.md-action-chevron {
+  display: inline-flex;
+  transform: rotate(90deg);
+  --md-icon-size: 12px;
+}
+
+@container module-dashboard (width >= 1040px) {
+  .module-dashboard .md-header-compact {
+    grid-template-columns: minmax(0, 1.42fr) minmax(0, 1fr);
+  }
+}
+
+@container module-dashboard (width < 1040px) {
+  .module-dashboard .md-header-compact .md-search {
+    grid-column: 1 / -1;
+  }
+}
+
+@container module-dashboard (width < 690px) {
+  .md-action-menu > summary {
+    justify-content: flex-start;
+  }
+  .md-action-menu .md-popover {
+    inset-inline: auto 0;
+  }
+}
