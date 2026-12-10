@@ -6,7 +6,7 @@ El detalle mantiene activa la pestaña **Solicitudes**. Presenta Resumen, Alumno
 
 - El detalle se puede compartir mediante `/?page=print-shop&printTab=requests&printRequest=<id>`. Los enlaces de notificación con `requestId` conservan su destino.
 - Los enlaces anteriores a `printTab=certificates` muestran el detalle cuando incluyen una solicitud y abren el historial general cuando llegan sin ID.
-- La barra de acciones de Inicio muestra **Generar certificado individual** e **Historial de certificados** para los perfiles autorizados. La emisión individual empieza sin vincular una solicitud. El modo **Desde solicitud** abre el detalle correspondiente.
+- El encabezado de Inicio muestra **Generar certificado individual** e **Historial de certificados** para los perfiles autorizados. La emisión individual empieza sin vincular una solicitud. El modo **Desde solicitud** abre el detalle correspondiente.
 - Los enlaces directos al historial con una solicitud conservan el filtro inicial. **Ver historial general** amplía esa consulta. Se conservan la apertura del PDF original, la reimpresión, entrega, cancelación, baja y reparación sujetas a los permisos vigentes.
 - **Volver a solicitudes** recupera filtros, orden, página, selección y posición cuando se entró desde el listado. La preferencia tabla o tarjetas sigue siendo local por perfil. La URL directa consulta el registro autorizado cuando no está disponible en la lista del módulo.
 - La edición comparte el formulario de producción entre pestañas. Volver o cambiar de solicitud por los controles de Imprenta pide confirmación si hay cambios; el navegador advierte antes de recargar una solicitud con cambios pendientes.

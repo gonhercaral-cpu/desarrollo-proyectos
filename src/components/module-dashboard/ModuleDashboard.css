@@ -102,23 +102,13 @@ html[data-theme="dark"] .module-dashboard {
   --md-shadow-raised: 0 10px 24px rgb(0 0 0 / 36%);
 }
 
-.printshop-page:has(> .printshop-home) {
-  padding: 0 !important;
+.printshop-page:has(> .module-dashboard) {
   gap: 0 !important;
+}
+
+.printshop-page > .module-dashboard {
   grid-template-columns: minmax(0, 1fr);
-}
-
-.module-dashboard.printshop-home {
-  grid-template-columns: minmax(0, 1fr);
-}
-
-.printshop-home .md-home-actions .md-actions {
-  flex-wrap: wrap;
-  padding-inline-start: 0;
-}
-
-.printshop-home .md-home-actions .md-actions::before {
-  content: none;
+  padding-inline: 0;
 }
 
 .main-content:has(.printshop-home) {
@@ -1524,5 +1514,94 @@ html[data-theme="dark"] #root .main-content .module-dashboard .md-popover .md-bu
 @container module-dashboard (width < 1040px) {
   .module-dashboard .md-header-compact .md-search {
     grid-column: 1 / -1;
+  }
+}
+
+/* Fit five direct actions in the same header as the identity and search. */
+.printshop-home .md-header {
+  grid-template-columns: minmax(200px, 1.15fr) minmax(165px, .8fr) minmax(355px, .92fr);
+  gap: clamp(10px, 1.3cqi, 18px);
+  padding-block: 10px;
+}
+
+.printshop-home .md-header .md-actions {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 4px;
+  min-width: 0;
+  padding-inline-start: 0;
+}
+
+.printshop-home .md-header .md-actions::before {
+  content: none;
+}
+
+.printshop-home .md-header .md-actions .md-button {
+  grid-column: span 2;
+  min-height: 28px;
+  min-width: 0;
+  padding: 2px 5px;
+  gap: 5px;
+  border-radius: var(--md-radius-sm);
+  font-size: var(--md-font-xs);
+  line-height: 1.15;
+  white-space: normal;
+  text-align: center;
+  --md-icon-size: 13px;
+}
+
+.printshop-home .md-header .md-actions .md-button:nth-child(n + 4) {
+  grid-column: span 3;
+}
+
+@container module-dashboard (width < 1040px) {
+  .printshop-home .md-header {
+    grid-template-columns: minmax(0, 1fr) minmax(340px, 1.12fr);
+    min-height: 128px;
+    gap: 6px 12px;
+    padding-block: 4px;
+  }
+
+  .printshop-home .md-header .md-actions .md-button {
+    min-height: 26px;
+    font-size: .65rem;
+  }
+}
+
+@container module-dashboard (width < 660px) {
+  .printshop-home .md-header {
+    grid-template-columns: minmax(0, 1fr);
+    min-height: 166px;
+    gap: 3px;
+    padding-block: 4px;
+  }
+
+  .printshop-home .md-identity {
+    gap: 4px 8px;
+  }
+
+  .printshop-home .md-logo {
+    flex-basis: 32px;
+    height: 32px;
+    border-radius: var(--md-radius-control);
+    --md-icon-size: 20px;
+  }
+
+  .printshop-home .md-search {
+    --md-control-height: 31px;
+  }
+
+  .printshop-home .md-header .md-actions .md-button {
+    min-height: 25px;
+    padding-block: 0;
+    font-size: .65rem;
+    line-height: 1.05;
+    --md-icon-size: 11px;
+  }
+}
+
+@container module-dashboard (width < 300px) {
+  .printshop-home .md-header {
+    min-height: 180px;
   }
 }
