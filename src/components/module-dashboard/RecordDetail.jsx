@@ -1,3 +1,4 @@
+import { useEffect, useId, useRef } from "react";
 import "./RecordDetail.css";
 import { CompactKpiCard, DashboardArrow, StatusBadge } from "./ModuleDashboard";
 
@@ -92,5 +93,54 @@ export function RecordDetailCrossLink({ Icon, icon, title, description, onClick 
       </span>
       <DashboardArrow direction="chevron" />
     </button>
+  );
+}
+
+export function RecordDetailActions({ label, children }) {
+  const id = useId();
+  const trigger = useRef(null);
+  const popover = useRef(null);
+  const positionListeners = useRef(null);
+
+  useEffect(() => () => positionListeners.current?.abort(), []);
+
+  function positionActions(event) {
+    positionListeners.current?.abort();
+    if (event.newState !== "open" || !trigger.current) return;
+    const { top, bottom, right } = trigger.current.getBoundingClientRect();
+    const spaceBelow = document.documentElement.clientHeight - bottom;
+    const openUp = spaceBelow < 200 && top > spaceBelow;
+    const menu = event.currentTarget;
+    menu.style.setProperty("--rd-actions-top", openUp ? "auto" : `${bottom + 4}px`);
+    menu.style.setProperty("--rd-actions-bottom", openUp ? `${document.documentElement.clientHeight - top + 4}px` : "auto");
+    menu.style.setProperty("--rd-actions-right", `${Math.max(8, document.documentElement.clientWidth - right)}px`);
+    menu.style.setProperty("--rd-actions-height", `${Math.max(44, (openUp ? top : spaceBelow) - 12)}px`);
+
+    const listeners = new AbortController();
+    positionListeners.current = listeners;
+    window.addEventListener("scroll", (scrollEvent) => {
+      if (!(scrollEvent.target instanceof Node) || !menu.contains(scrollEvent.target)) closeActions();
+    }, { capture: true, signal: listeners.signal });
+    window.addEventListener("resize", closeActions, { signal: listeners.signal });
+  }
+
+  function closeActions() {
+    popover.current?.hidePopover();
+  }
+
+  return (
+    <>
+      <button ref={trigger} type="button" className="md-button rd-actions-trigger"
+        popoverTarget={id} aria-label={label} title="Más acciones">
+        <span aria-hidden="true">•••</span>
+      </button>
+      <div ref={popover} id={id} popover="auto" className="rd-actions-popover"
+        role="group" aria-label={label} onBeforeToggle={positionActions}
+        onClick={(event) => {
+          if (event.target instanceof Element && event.target.closest("[data-close-actions]")) closeActions();
+        }}>
+        {children}
+      </div>
+    </>
   );
 }

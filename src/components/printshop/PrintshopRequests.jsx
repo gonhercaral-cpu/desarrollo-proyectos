@@ -220,8 +220,7 @@ function RequestDetail({ selected, onOpen, onCopy }) {
 export function PrintshopRequestsShell({ Icon, tabs, onNavigate, onCreate = null, onExport = null, onSearch, activeSection = "requests", compact = false, children }) {
   const actions = compact ? [] : [
     ...(onCreate ? [{ icon: "plus", label: "Nueva solicitud", primary: true, onClick: onCreate }] : []),
-    { icon: "dashboard", label: "Ver tablero", onClick: () => onNavigate("dashboard") },
-    ...(onExport ? [{ icon: "export", label: "Exportar", onClick: onExport }] : []),
+    ...(onExport ? [{ icon: "export", label: "Generar reporte", onClick: onExport }] : []),
   ];
   return (
     <IconContext value={(name) => <Icon name={name} />}>
