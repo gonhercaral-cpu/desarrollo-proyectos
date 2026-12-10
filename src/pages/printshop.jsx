@@ -59,7 +59,7 @@ import PrintshopRequests, { PrintshopRequestsShell } from "../components/printsh
 import { filterRequestManagement, getRequestCommitment, REQUEST_MANAGEMENT_DEFAULTS, sortManagedRequests } from "../services/printRequestManagement";
 import { usePrintRequestActivity } from "../services/printRequestActivity";
 import { ActivityTimeline, DashboardError, EmptyState, LoadingSkeleton, PanelHeader, SegmentedTabs, StatusBadge as DashboardStatusBadge } from "../components/module-dashboard/ModuleDashboard";
-import { RecordDetailCrossLink, RecordDetailHeader, RecordDetailMetrics, RecordDetailTile } from "../components/module-dashboard/RecordDetail";
+import { RecordDetailActions, RecordDetailCrossLink, RecordDetailHeader, RecordDetailMetrics, RecordDetailTile } from "../components/module-dashboard/RecordDetail";
 import { readPrintshopLocation, writePrintshopLocation } from "../utils/printshopRequestNavigation";
 import {
   findCertificateRequest,
@@ -20421,7 +20421,7 @@ function RequestDetailCard({
 
                   <div className="rd-recipient-toolbar">
                     {canSelectRecipients && students.length > 0 && (
-                      <button type="button" className="danger-table-button"
+                      <button type="button" className="md-button rd-danger-button"
                         disabled={recipientActionsBusy || !selectedRecipients.length}
                         onClick={() => deleteSelectedRecipients(selectedRecipients)}>
                         Eliminar selección{selectedRecipients.length ? ` (${selectedRecipients.length})` : ""}
@@ -20571,59 +20571,45 @@ function RequestDetailCard({
                               </td>
                               <td data-label="Acciones">
                                 <div className="request-recipient-actions">
-                                  {canSelectRecipients && typeof onUpdateStudentName === "function" &&
-                                    normalizeCertificateStatus(student.status) !== "Cancelado" && (
-                                    <button
-                                      type="button"
-                                      className="visual-outline-button"
-                                      disabled={recipientActionsBusy}
-                                      aria-label={`Editar nombre de ${student.name}`}
-                                      onClick={() => startStudentNameEdit(student)}
-                                    >
-                                      Editar
-                                    </button>
-                                  )}
-
-                                  {(canGenerateFolios || (canManageStudents && typeof onDeleteStudent === "function")) && (
-                                    <details className="request-recipient-more">
-                                      <summary
-                                        aria-label={`Más acciones para ${student.name}`}
-                                        title="Más acciones"
-                                      >
-                                        •••
-                                      </summary>
-                                      <div className="request-recipient-menu">
-                                        {printOptions.certificate && printOptions.canPrepare && canGenerateFolios && getGeneratedCertificateRecordForStudent(student)?.id && (
-                                          <IssuedDocumentAction certificateId={getGeneratedCertificateRecordForStudent(student).id} />
-                                        )}
-                                        {!student.certificateFolio && canGenerateFolios && (
-                                          <button
-                                            type="button"
-                                            className="visual-outline-button"
-                                            disabled={recipientActionsBusy || !studentListComplete}
-                                            onClick={() => onGenerateStudentFolio(student.id)}
-                                          >
-                                            {generatingStudentId === student.id ? "Generando..." : "Generar folio"}
-                                          </button>
-                                        )}
-                                        {canGenerateSelected && (
-                                          <button type="button" className="visual-outline-button" disabled={recipientActionsBusy}
-                                            onClick={() => generateSelectedRecipients([student])}>
-                                            {student.pdfStoragePath || student.pdfUrl ? "Regenerar PDF" : "Generar PDF"}
-                                          </button>
-                                        )}
-                                        {canSelectRecipients && typeof onDeleteStudent === "function" && (
-                                          <button
-                                            type="button"
-                                            className="danger-table-button"
-                                            disabled={recipientActionsBusy}
-                                            onClick={() => deleteSelectedRecipients([student])}
-                                          >
-                                            {student.certificateFolio ? "Dar de baja certificado" : "Quitar de la solicitud"}
-                                          </button>
-                                        )}
-                                      </div>
-                                    </details>
+                                  {(canGenerateFolios || canSelectRecipients) && (
+                                    <RecordDetailActions label={`Más acciones para ${student.name}`}>
+                                      {canSelectRecipients && typeof onUpdateStudentName === "function" &&
+                                        normalizeCertificateStatus(student.status) !== "Cancelado" && (
+                                        <button type="button" className="md-button" disabled={recipientActionsBusy}
+                                          data-close-actions onClick={() => startStudentNameEdit(student)}>
+                                          Editar
+                                        </button>
+                                      )}
+                                      {printOptions.certificate && printOptions.canPrepare && canGenerateFolios && getGeneratedCertificateRecordForStudent(student)?.id && (
+                                        <IssuedDocumentAction certificateId={getGeneratedCertificateRecordForStudent(student).id} />
+                                      )}
+                                      {!student.certificateFolio && canGenerateFolios && (
+                                        <button
+                                          type="button"
+                                          className="md-button"
+                                          disabled={recipientActionsBusy || !studentListComplete}
+                                          data-close-actions onClick={() => onGenerateStudentFolio(student.id)}
+                                        >
+                                          {generatingStudentId === student.id ? "Generando..." : "Generar folio"}
+                                        </button>
+                                      )}
+                                      {canGenerateSelected && (
+                                        <button type="button" className="md-button" disabled={recipientActionsBusy}
+                                          data-close-actions onClick={() => generateSelectedRecipients([student])}>
+                                          {student.pdfStoragePath || student.pdfUrl ? "Regenerar PDF" : "Generar PDF"}
+                                        </button>
+                                      )}
+                                      {canSelectRecipients && typeof onDeleteStudent === "function" && (
+                                        <button
+                                          type="button"
+                                          className="md-button rd-danger-button"
+                                          disabled={recipientActionsBusy}
+                                          data-close-actions onClick={() => deleteSelectedRecipients([student])}
+                                        >
+                                          {student.certificateFolio ? "Eliminar certificado" : "Quitar de la solicitud"}
+                                        </button>
+                                      )}
+                                    </RecordDetailActions>
                                   )}
                                 </div>
                               </td>

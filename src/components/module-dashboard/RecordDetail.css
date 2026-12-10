@@ -1,3 +1,8 @@
+/* A horizontal clip keeps the detail on screen without trapping sticky positioning. */
+:is(.app-shell, .main-content):has(.printshop-request-detail.detail-view-students) {
+  overflow-x: clip;
+}
+
 /* Detail screens inherit the ModuleDashboard palette, density and controls. */
 .module-dashboard .printshop-request-detail {
   display: grid;
@@ -719,8 +724,62 @@
   box-shadow: inset 3px 0 var(--md-accent-fill);
 }
 
-.module-dashboard .rd-students .request-recipient-more > summary {
-  font-size: var(--md-font-xs);
+.module-dashboard .rd-danger-button {
+  border-color: color-mix(in srgb, var(--md-red) 32%, var(--md-border));
+  background: var(--md-red-soft);
+  color: var(--md-red);
+}
+
+.module-dashboard .rd-danger-button:not(:disabled):hover {
+  border-color: var(--md-red);
+  background: var(--md-red-soft);
+}
+
+.module-dashboard .rd-students .rd-actions-trigger {
+  min-width: 33px;
+  min-height: 29px;
+  letter-spacing: 1px;
+}
+
+.module-dashboard .rd-actions-popover {
+  position: fixed;
+  inset: var(--rd-actions-top, auto) var(--rd-actions-right, 8px) var(--rd-actions-bottom, auto) auto;
+  width: max-content;
+  max-width: calc(100vw - 16px);
+  max-height: var(--rd-actions-height, 70dvh);
+  margin: 0;
+  padding: 5px;
+  overflow: auto;
+  border: 1px solid var(--md-border-strong);
+  border-radius: var(--md-radius-control);
+  background: var(--md-surface-raised);
+  color: var(--md-text);
+  box-shadow: var(--md-shadow-raised);
+}
+
+.module-dashboard .rd-actions-popover:popover-open {
+  display: grid;
+  gap: 3px;
+}
+
+.module-dashboard .rd-actions-popover :is(.md-button, .visual-outline-button) {
+  justify-content: flex-start;
+  min-height: 29px;
+  border-color: transparent;
+  box-shadow: none;
+  text-align: start;
+  white-space: normal;
+}
+
+@container module-dashboard (width >= 880px) {
+  .module-dashboard .detail-view-students .rd-side {
+    --rd-preview-offset: 65px;
+    position: sticky;
+    top: var(--rd-preview-offset);
+    max-height: calc(100dvh - var(--rd-preview-offset) - 12px);
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
 }
 
 .module-dashboard .rd-recipient-group {
@@ -827,4 +886,14 @@ html[data-theme="dark"] #root .main-content .module-dashboard :is(.rd-students, 
 
 html[data-theme="dark"] #root .main-content .module-dashboard .rd-students .request-recipient-table .certificate-student-selected > td {
   background: var(--md-blue-soft) !important;
+}
+
+html[data-theme="dark"] #root .main-content .module-dashboard .md-button.rd-danger-button {
+  border-color: color-mix(in srgb, var(--md-red) 32%, var(--md-border)) !important;
+  background: var(--md-red-soft) !important;
+  color: var(--md-red) !important;
+}
+
+html[data-theme="dark"] #root .main-content .module-dashboard .md-button.rd-danger-button:not(:disabled):hover {
+  border-color: var(--md-red) !important;
 }

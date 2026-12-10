@@ -5304,39 +5304,11 @@ body:has(.request-students-preview-layout),
   gap: 4px;
 }
 
-.request-recipient-actions button,
-.request-recipient-more > summary,
 .request-student-name-editor button {
   min-height: 26px;
   padding: 3px 6px !important;
   font-size: 11px !important;
   line-height: 1.2;
-}
-
-.request-recipient-more > summary {
-  display: grid;
-  min-width: 28px;
-  place-items: center;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--surface);
-  color: var(--text);
-  cursor: pointer;
-  list-style: none;
-}
-
-.request-recipient-more > summary::-webkit-details-marker {
-  display: none;
-}
-
-.request-recipient-actions:has(.request-recipient-more[open]) {
-  flex-wrap: wrap;
-}
-
-.request-recipient-menu {
-  display: grid;
-  gap: 4px;
-  margin-top: 4px;
 }
 
 .request-recipient-edit-message {

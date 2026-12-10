@@ -105,6 +105,20 @@ html[data-theme="dark"] .module-dashboard {
 .printshop-page:has(> .printshop-home) {
   padding: 0 !important;
   gap: 0 !important;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.module-dashboard.printshop-home {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.printshop-home .md-home-actions .md-actions {
+  flex-wrap: wrap;
+  padding-inline-start: 0;
+}
+
+.printshop-home .md-home-actions .md-actions::before {
+  content: none;
 }
 
 .main-content:has(.printshop-home) {
