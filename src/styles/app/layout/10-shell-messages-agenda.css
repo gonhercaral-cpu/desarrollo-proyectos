@@ -7515,8 +7515,8 @@
   width: 100%;
   max-width: 100%;
   min-width: 0;
-  padding: 0 24px 34px !important;
-  gap: 18px !important;
+  padding: 0 clamp(14px, 1.4vw, 24px) 34px;
+  gap: 16px !important;
 }
 
 .printshop-page *,
@@ -7926,11 +7926,6 @@
 }
 
 @media (max-width: 1450px) {
-  .printshop-page {
-    padding-left: 20px !important;
-    padding-right: 20px !important;
-  }
-
   .printshop-dashboard-compact-layout {
     grid-template-columns: 1fr !important;
   }
@@ -7951,11 +7946,6 @@
 }
 
 @media (max-width: 900px) {
-  .printshop-page {
-    padding-left: 14px !important;
-    padding-right: 14px !important;
-  }
-
   .printshop-topbar {
     padding: 24px 20px !important;
     border-radius: 22px !important;
@@ -7995,18 +7985,8 @@
 
 /* =========================================================
    IMPRENTA - AJUSTE DE ESPACIADO Y ENCABEZADOS
-   - Más aire hacia el borde derecho
    - Franjas de encabezado más delgadas y uniformes
 ========================================================= */
-
-.printshop-page {
-  box-sizing: border-box;
-  width: 100%;
-  max-width: 100%;
-  min-width: 0;
-  padding: 0 34px 34px 20px !important;
-  gap: 16px !important;
-}
 
 .printshop-page > * {
   max-width: 100%;
@@ -8111,10 +8091,6 @@
 }
 
 @media (max-width: 1200px) {
-  .printshop-page {
-    padding: 0 26px 30px 18px !important;
-  }
-
   .printshop-topbar {
     grid-template-columns: 1fr !important;
     min-height: auto !important;
@@ -8122,10 +8098,6 @@
 }
 
 @media (max-width: 768px) {
-  .printshop-page {
-    padding: 0 14px 24px !important;
-  }
-
   .printshop-topbar {
     padding: 18px 18px !important;
     border-radius: 18px !important;

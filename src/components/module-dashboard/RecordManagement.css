@@ -1,9 +1,4 @@
 /* Solicitudes uses the surfaces, focus treatment and semantic tones of ModuleDashboard. */
-.printshop-page:has(> .printshop-requests-home) {
-  padding: 0 !important;
-  gap: 0 !important;
-}
-
 .main-content:has(.printshop-requests-home) {
   padding-top: 0;
   background: var(--bg);
@@ -42,10 +37,6 @@
   --rm-urgent-row: color-mix(in srgb, var(--md-red-soft) 30%, var(--md-surface));
   --rm-high-row: color-mix(in srgb, var(--md-orange-soft) 32%, var(--md-surface));
   --rm-compact-height: 32px;
-}
-
-.module-dashboard.printshop-requests-home {
-  padding-inline: clamp(12px, 1.4vw, 24px);
 }
 
 .module-dashboard :is(.rm-summary, .rm-list, .rm-details, .rm-activity) {

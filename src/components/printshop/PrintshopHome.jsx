@@ -11,7 +11,6 @@ import {
   LoadingSkeleton,
   ModuleHeader,
   ModuleNavigation,
-  QuickActions,
   SegmentedTabs,
 } from "../module-dashboard/ModuleDashboard";
 import { AnalyticsDashboard } from "../module-dashboard/AnalyticsDashboard";
@@ -128,12 +127,9 @@ export default function PrintshopHome({
           icon="printshop"
           description="Control de solicitudes, producción, inventario terminado e insumos para el trabajo diario de imprenta."
           search={{ label: "Buscar en Imprenta", placeholder: "Buscar folio, producto, insumo o certificado…", onSearch }}
-          actions={[]}
+          actions={actions}
         />
         <ModuleNavigation Icon={HomeIcon} label="Navegación de Imprenta" items={tabs} activeKey={activeSection} onSelect={onNavigate} />
-        <div className="md-home-actions" role="group" aria-label="Acciones de Imprenta">
-          <QuickActions Icon={HomeIcon} actions={actions} />
-        </div>
         <KpiStrip Icon={HomeIcon} label="Indicadores operativos" metrics={metrics} />
         <div className="md-board">
           <OperationalPanel Icon={HomeIcon} groups={work} variant="work" summaryId={categories.length ? summaryId : undefined} />
