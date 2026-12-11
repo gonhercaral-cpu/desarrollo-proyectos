@@ -1,0 +1,187 @@
+.module-dashboard .finished-inventory {
+  display: grid;
+  gap: var(--md-gap);
+  min-width: 0;
+}
+
+.finished-inventory .md-kpis {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  margin: 0;
+}
+
+.finished-inventory .md-kpis .md-metric {
+  padding-inline: 9px;
+  gap: 7px;
+}
+
+.finished-inventory .md-kpis .md-icon {
+  width: 34px;
+  height: 34px;
+  --md-icon-size: 18px;
+}
+
+.finished-inventory-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 7fr) minmax(0, 3fr);
+  gap: var(--md-gap);
+}
+
+.finished-inventory-workspace .md-panel-content {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  padding-block-start: 10px;
+}
+
+.finished-inventory-toolbar,
+.finished-inventory-actions,
+.finished-inventory-verification {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.finished-inventory-toolbar .rm-filter {
+  flex: 1 1 150px;
+}
+
+.finished-inventory table.rm-table {
+  min-width: 610px;
+  table-layout: auto;
+}
+
+.finished-inventory .rm-table tbody tr {
+  cursor: default;
+}
+
+.finished-inventory .rm-table th {
+  white-space: nowrap;
+}
+
+.finished-inventory .rm-table .finished-inventory-actions {
+  flex-wrap: nowrap;
+}
+
+.finished-inventory .rm-table .md-button,
+.finished-inventory-verification .md-button {
+  min-height: 28px;
+  padding-inline: 8px;
+  font-size: var(--md-font-xs);
+}
+
+.finished-inventory-movements {
+  display: grid;
+  max-height: 540px;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.finished-inventory-movement {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--md-border);
+  overflow-wrap: anywhere;
+}
+
+.finished-inventory-movement:first-child {
+  padding-block-start: 2px;
+}
+
+.finished-inventory-movement:last-child {
+  border: 0;
+}
+
+.finished-inventory-movement .md-icon {
+  width: 29px;
+  height: 29px;
+}
+
+.finished-inventory-movement small,
+.finished-inventory-help {
+  color: var(--md-muted);
+}
+
+.finished-inventory-verification {
+  margin-block-start: 6px;
+}
+
+.finished-inventory-focused {
+  width: min(100%, 760px);
+}
+
+.finished-inventory-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  padding-block-start: 12px;
+}
+
+.finished-inventory-form label {
+  display: grid;
+  gap: 5px;
+  font-weight: 650;
+}
+
+.finished-inventory-form .full {
+  grid-column: 1 / -1;
+}
+
+.finished-inventory :is(.finished-inventory-form, .active-verification-form) :is(select, input:not([type="radio"]), textarea) {
+  min-width: 0;
+  width: 100%;
+  min-height: var(--md-control-height);
+  padding: 7px 10px;
+  border: 1px solid var(--md-border-strong);
+  border-radius: var(--md-radius-control);
+  background: var(--md-surface-raised);
+  color: var(--md-text);
+}
+
+.finished-inventory .finished-inventory-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--md-radius-control);
+  background: var(--md-blue-soft);
+}
+
+.finished-inventory .finished-inventory-form .finished-inventory-actions {
+  justify-content: flex-end;
+}
+
+.finished-inventory .printshop-compact-modal {
+  background: var(--md-surface);
+  color: var(--md-text);
+}
+
+@container module-dashboard (width < 1040px) {
+  .finished-inventory .md-kpis {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@container module-dashboard (width < 930px) {
+  .finished-inventory-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container module-dashboard (width < 560px) {
+  .finished-inventory .md-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container module-dashboard (width < 400px) {
+  .finished-inventory-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
