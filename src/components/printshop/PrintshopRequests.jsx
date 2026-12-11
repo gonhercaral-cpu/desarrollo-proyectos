@@ -37,7 +37,7 @@ const REQUEST_ICONS = {
 };
 const IconContext = createContext(null);
 
-function RequestsIcon({ name }) {
+export function RequestsIcon({ name }) {
   const renderModuleIcon = useContext(IconContext);
   if (!Object.hasOwn(REQUEST_ICONS, name)) return renderModuleIcon(name);
   return (
@@ -217,7 +217,7 @@ function RequestDetail({ selected, onOpen, onCopy }) {
   );
 }
 
-export function PrintshopRequestsShell({ Icon, tabs, onNavigate, onCreate = null, onExport = null, onSearch, activeSection = "requests", compact = false, children }) {
+export function PrintshopRequestsShell({ Icon, tabs, onNavigate, onCreate = null, onExport = null, onSearch, activeSection = "requests", compact = false, searchPlaceholder = "Buscar folio, producto, solicitante o certificado…", children }) {
   const actions = compact ? [] : [
     ...(onCreate ? [{ icon: "plus", label: "Nueva solicitud", primary: true, onClick: onCreate }] : []),
     ...(onExport ? [{ icon: "export", label: "Generar reporte", onClick: onExport }] : []),
@@ -231,7 +231,7 @@ export function PrintshopRequestsShell({ Icon, tabs, onNavigate, onCreate = null
           description="Control de solicitudes, producción, inventario terminado e insumos para el trabajo diario de imprenta."
           icon="printshop"
           actions={actions}
-          search={{ label: "Buscar en Imprenta", placeholder: "Buscar folio, producto, solicitante o certificado…", onSearch }}
+          search={{ label: "Buscar en Imprenta", placeholder: searchPlaceholder, onSearch }}
         />
         <ModuleNavigation Icon={RequestsIcon} label="Navegación de Imprenta" items={tabs} activeKey={activeSection} onSelect={onNavigate} />
         {children}

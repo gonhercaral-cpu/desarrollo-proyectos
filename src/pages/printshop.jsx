@@ -55,7 +55,9 @@ import InternalCertificateRequest from "../components/printshop/InternalCertific
 import { InternalRequestModeDialog } from "../components/printshop/InternalRequestModeDialog";
 import { confirmLegacyCertificatePrint, useIssuedPrintOptions } from "../services/printDocuments";
 import PrintshopHome from "../components/printshop/PrintshopHome";
-import PrintshopRequests, { PrintshopRequestsShell } from "../components/printshop/PrintshopRequests";
+import PrintshopRequests, { PrintshopRequestsShell, RequestsIcon } from "../components/printshop/PrintshopRequests";
+import PrintshopCredentials from "../components/printshop/PrintshopCredentials";
+import { filterCredentialManagement } from "../services/printCredentialManagement";
 import { filterRequestManagement, getRequestCommitment, REQUEST_MANAGEMENT_DEFAULTS, sortManagedRequests } from "../services/printRequestManagement";
 import { usePrintRequestActivity } from "../services/printRequestActivity";
 import { ActivityTimeline, DashboardError, EmptyState, LoadingSkeleton, PanelHeader, SegmentedTabs, StatusBadge as DashboardStatusBadge } from "../components/module-dashboard/ModuleDashboard";
@@ -4372,6 +4374,9 @@ export default function PrintShop({ operationalNotifications = [] }) {
   const [generatedCredentials, setGeneratedCredentials] = useState([]);
   const [loadingGeneratedCredentials, setLoadingGeneratedCredentials] = useState(true);
   const [generatedCredentialsError, setGeneratedCredentialsError] = useState("");
+  const [credentialRecordsRetry, setCredentialRecordsRetry] = useState(0);
+  const [credentialGeneratorRequested, setCredentialGeneratorRequested] = useState(false);
+  const [credentialSearchSelection, setCredentialSearchSelection] = useState(null);
   const [savingCredential, setSavingCredential] = useState(false);
   const [credentialMessage, setCredentialMessage] = useState("");
 
@@ -4861,7 +4866,12 @@ export default function PrintShop({ operationalNotifications = [] }) {
     return () => unsubscribe();
   }, []);
 
+  const needsCredentialTemplates = canManagePrintshopOperations && (
+    ["production", "templates"].includes(activeSection) ||
+    (activeSection === "credentials" && credentialGeneratorRequested)
+  );
   useEffect(() => {
+    if (!needsCredentialTemplates) return undefined;
     setLoadingCredentialTemplates(true);
     setCredentialTemplatesError("");
 
@@ -4893,9 +4903,11 @@ export default function PrintShop({ operationalNotifications = [] }) {
     );
 
     return () => unsubscribe();
-  }, []);
+  }, [needsCredentialTemplates]);
 
+  const needsGeneratedCredentials = activeSection === "credentials" && canManagePrintshopOperations;
   useEffect(() => {
+    if (!needsGeneratedCredentials) return undefined;
     setLoadingGeneratedCredentials(true);
     setGeneratedCredentialsError("");
 
@@ -4927,7 +4939,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
     );
 
     return () => unsubscribe();
-  }, []);
+  }, [needsGeneratedCredentials, credentialRecordsRetry]);
 
   const logView = ["dashboard", "logs"].includes(activeSection) ? activeSection : "";
   useEffect(() => {
@@ -11909,6 +11921,16 @@ export default function PrintShop({ operationalNotifications = [] }) {
       : tab.key === "batches" ? batchNotificationIds.size : undefined,
   }));
 
+  function searchCredentials(value) {
+    if (!canManagePrintshopOperations || loadingGeneratedCredentials || generatedCredentialsError) return [];
+    return filterCredentialManagement(generatedCredentials, { search: value }).slice(0, 6).map((record) => ({
+      id: record.id,
+      label: record.fullName || record.folio || "Credencial",
+      detail: [record.folio, record.department].filter(Boolean).join(" · "),
+      onClick: () => setCredentialSearchSelection((previous) => ({ id: record.id, token: (previous?.token || 0) + 1 })),
+    }));
+  }
+
   const certificateToolContent = certificateTool && canManagePrintshopOperations && (
     <CertificateToolsView
       key={`${certificateTool}:${detailRequestId}:${dashboardShortcut.certificate?.id || ""}`}
@@ -11955,7 +11977,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
 
   return (
     <div className="printshop-page">
-      {!["dashboard", "requests"].includes(activeSection) && <>
+      {!["dashboard", "requests", "credentials"].includes(activeSection) && <>
       <section className="printshop-topbar">
         <div className="printshop-topbar-main">
           <span className="printshop-topbar-module-icon">
@@ -11982,11 +12004,9 @@ export default function PrintShop({ operationalNotifications = [] }) {
                   ? supplySearch
                   : activeSection === "requests"
                     ? requestSearch
-                    : activeSection === "credentials"
-                        ? credentialForm.fullName
-                        : activeSection === "logs"
-                          ? printshopLogSearch
-                          : ""
+                    : activeSection === "logs"
+                      ? printshopLogSearch
+                      : ""
             }
             onChange={(event) => {
               if (activeSection === "requests") {
@@ -11994,8 +12014,6 @@ export default function PrintShop({ operationalNotifications = [] }) {
               } else if (activeSection === "supplies") {
                 setSupplySearch(event.target.value);
                 setSupplyPage(1);
-              } else if (activeSection === "credentials") {
-                setCredentialForm((current) => ({ ...current, fullName: event.target.value }));
               } else if (activeSection === "logs") {
                 setPrintshopLogSearch(event.target.value);
               } else {
@@ -12008,11 +12026,9 @@ export default function PrintShop({ operationalNotifications = [] }) {
                   ? "requests"
                   : activeSection === "supplies"
                     ? "supplies"
-                    : activeSection === "credentials"
-                        ? "credentials"
-                        : activeSection === "logs"
-                          ? "logs"
-                          : "catalog"
+                    : activeSection === "logs"
+                      ? "logs"
+                      : "catalog"
               )
             }
           />
@@ -12371,60 +12387,75 @@ export default function PrintShop({ operationalNotifications = [] }) {
           })}
         />
       ) : activeSection === "credentials" ? (
-        <CredentialsView
-          variant="generator"
-          templates={activeCredentialTemplates}
-          activeTemplates={activeCredentialTemplates}
-          loadingTemplates={loadingCredentialTemplates}
-          templatesError={credentialTemplatesError}
-          templateForm={credentialTemplateForm}
-          selectedTemplate={selectedCredentialTemplate}
-          selectedTemplateId={selectedCredentialTemplateId}
-          frontFile={credentialFrontFile}
-          backFile={credentialBackFile}
-          savingTemplate={savingCredentialTemplate}
-          templateMessage={credentialTemplateMessage}
-          credentialForm={credentialForm}
-          generatedCredentials={generatedCredentials}
-          loadingGeneratedCredentials={loadingGeneratedCredentials}
-          generatedCredentialsError={generatedCredentialsError}
-          savingCredential={savingCredential}
-          credentialMessage={credentialMessage}
-          activeUsers={activeUsers}
-          usersError={usersError}
-          isAdmin={isAdmin}
-          onTemplateInputChange={handleCredentialTemplateInputChange}
-          onTemplatePositionChange={handleCredentialTemplatePositionChange}
-          onTemplateEditorLayerMove={handleCredentialEditorLayerMove}
-          onTemplateCustomTextChange={handleCredentialCustomTextChange}
-          onAddTemplateCustomText={addCredentialCustomText}
-          onRemoveTemplateCustomText={removeCredentialCustomText}
-          onTemplateCustomTextSegmentChange={handleCredentialCustomTextSegmentChange}
-          onAddTemplateCustomTextSegment={addCredentialCustomTextSegment}
-          onRemoveTemplateCustomTextSegment={removeCredentialCustomTextSegment}
-          onAddTemplateCustomImage={addCredentialCustomImage}
-          onTemplateCustomImageChange={handleCredentialCustomImageChange}
-          onRemoveTemplateCustomImage={removeCredentialCustomImage}
-          onResetTemplatePositions={resetCredentialTemplatePositions}
-          onFrontFileChange={setCredentialFrontFile}
-          onBackFileChange={setCredentialBackFile}
-          onSaveTemplate={saveCredentialTemplate}
-          onSelectTemplate={selectCredentialTemplate}
-          onResetTemplateForm={resetCredentialTemplateForm}
-          onToggleTemplateStatus={toggleCredentialTemplateStatus}
-          onCredentialInputChange={handleCredentialInputChange}
-          onGenerateCredential={generateCredentialRecord}
-          onSoftDeleteTemplate={(template) => softDeletePrintshopRecord("credentialTemplates", template, {
-            module: "credentials",
-            sectionLabel: "Plantillas de credenciales",
-            label: template.name,
-          })}
-          onSoftDeleteCredential={(credential) => softDeletePrintshopRecord("generatedCredentials", credential, {
-            module: "credentials",
-            sectionLabel: "Credenciales generadas",
-            label: credential.folio || credential.fullName,
-          })}
-        />
+        <PrintshopRequestsShell
+          Icon={PrintshopIcon}
+          tabs={moduleTabs}
+          activeSection="credentials"
+          onNavigate={navigateFromDashboard}
+          searchPlaceholder="Buscar nombre, ID, área o folio…"
+          onSearch={searchCredentials}
+          compact
+        >
+          <CredentialsView
+            canManageCredentials={canManagePrintshopOperations}
+            onLoadGenerator={() => setCredentialGeneratorRequested(true)}
+            onResetGenerator={() => { setCredentialForm(credentialFormInitialState); setCredentialMessage(""); }}
+            onRetryCredentials={() => setCredentialRecordsRetry((attempt) => attempt + 1)}
+            searchSelection={credentialSearchSelection}
+            variant="generator"
+            templates={activeCredentialTemplates}
+            activeTemplates={activeCredentialTemplates}
+            loadingTemplates={loadingCredentialTemplates}
+            templatesError={credentialTemplatesError}
+            templateForm={credentialTemplateForm}
+            selectedTemplate={selectedCredentialTemplate}
+            selectedTemplateId={selectedCredentialTemplateId}
+            frontFile={credentialFrontFile}
+            backFile={credentialBackFile}
+            savingTemplate={savingCredentialTemplate}
+            templateMessage={credentialTemplateMessage}
+            credentialForm={credentialForm}
+            generatedCredentials={generatedCredentials}
+            loadingGeneratedCredentials={loadingGeneratedCredentials}
+            generatedCredentialsError={generatedCredentialsError}
+            savingCredential={savingCredential}
+            credentialMessage={credentialMessage}
+            activeUsers={activeUsers}
+            usersError={usersError}
+            isAdmin={isAdmin}
+            onTemplateInputChange={handleCredentialTemplateInputChange}
+            onTemplatePositionChange={handleCredentialTemplatePositionChange}
+            onTemplateEditorLayerMove={handleCredentialEditorLayerMove}
+            onTemplateCustomTextChange={handleCredentialCustomTextChange}
+            onAddTemplateCustomText={addCredentialCustomText}
+            onRemoveTemplateCustomText={removeCredentialCustomText}
+            onTemplateCustomTextSegmentChange={handleCredentialCustomTextSegmentChange}
+            onAddTemplateCustomTextSegment={addCredentialCustomTextSegment}
+            onRemoveTemplateCustomTextSegment={removeCredentialCustomTextSegment}
+            onAddTemplateCustomImage={addCredentialCustomImage}
+            onTemplateCustomImageChange={handleCredentialCustomImageChange}
+            onRemoveTemplateCustomImage={removeCredentialCustomImage}
+            onResetTemplatePositions={resetCredentialTemplatePositions}
+            onFrontFileChange={setCredentialFrontFile}
+            onBackFileChange={setCredentialBackFile}
+            onSaveTemplate={saveCredentialTemplate}
+            onSelectTemplate={selectCredentialTemplate}
+            onResetTemplateForm={resetCredentialTemplateForm}
+            onToggleTemplateStatus={toggleCredentialTemplateStatus}
+            onCredentialInputChange={handleCredentialInputChange}
+            onGenerateCredential={generateCredentialRecord}
+            onSoftDeleteTemplate={(template) => softDeletePrintshopRecord("credentialTemplates", template, {
+              module: "credentials",
+              sectionLabel: "Plantillas de credenciales",
+              label: template.name,
+            })}
+            onSoftDeleteCredential={(credential) => softDeletePrintshopRecord("generatedCredentials", credential, {
+              module: "credentials",
+              sectionLabel: "Credenciales generadas",
+              label: credential.folio || credential.fullName,
+            })}
+          />
+        </PrintshopRequestsShell>
       ) : activeSection === "logs" ? (
         <PrintshopLogsView
           logs={printshopLogs}
@@ -23513,6 +23544,11 @@ function CertificateBodySegments({ segments }) {
 
 function CredentialsView({
   variant = "full",
+  canManageCredentials = false,
+  onLoadGenerator = null,
+  onResetGenerator = null,
+  onRetryCredentials = null,
+  searchSelection = null,
   templates,
   activeTemplates,
   loadingTemplates,
@@ -23678,6 +23714,7 @@ function CredentialsView({
   }
 
   function openGeneratorFocus() {
+    onLoadGenerator?.();
     setTemplateFocusOpen(false);
     setGeneratorFocusOpen(true);
     window.setTimeout(() => {
@@ -23795,51 +23832,52 @@ function CredentialsView({
     event.target.value = "";
   }
 
-  const visibleGeneratedCredentials = generatedCredentials.filter(isVisiblePrintshopRecord);
-  const latestCredentials = visibleGeneratedCredentials.slice(0, 6);
+  function openNewCredential() {
+    credentialPdf.current = null;
+    setNewCredentialId("");
+    setGeneratedCredential(null);
+    onResetGenerator?.();
+    openGeneratorFocus();
+  }
 
-  return (
+  const showGenerator = canManageCredentials && generatorFocusOpen;
+  const generatorView = (!generatorOnly || showGenerator) && (
     <section className="certificate-templates-section credentials-section printshop-tab-redesign templates-redesign-page">
-      <div className="printshop-section-heading">
-        <div>
-          <p className="section-kicker printshop-kicker">{templatesOnly ? "Plantillas" : "Credenciales"}</p>
-          <h2>{templatesOnly ? "Plantillas de credenciales" : "Generador de credenciales"}</h2>
-          <p>
-            {templatesOnly
-              ? "Administra plantillas frente/reverso para que el generador de credenciales las pueda reutilizar."
-              : "Genera credenciales con datos de colaboradores, vista previa y QR publico de validacion."}
-          </p>
-        </div>
+      {!generatorOnly && (
+        <div className="printshop-section-heading">
+          <div>
+            <p className="section-kicker printshop-kicker">{templatesOnly ? "Plantillas" : "Credenciales"}</p>
+            <h2>{templatesOnly ? "Plantillas de credenciales" : "Generador de credenciales"}</h2>
+            <p>
+              {templatesOnly
+                ? "Administra plantillas frente/reverso para que el generador de credenciales las pueda reutilizar."
+                : "Genera credenciales con datos de colaboradores, vista previa y QR publico de validacion."}
+            </p>
+          </div>
 
-        <div className="credential-heading-actions">
-          {!templatesOnly && (
-            <button type="button" className="visual-primary-button credential-generate-top-button" onClick={scrollToGenerator}>
-              Generar credencial
-            </button>
-          )}
-          {!generatorOnly && isAdmin && (
-            <button type="button" className="visual-outline-button" onClick={() => openTemplateFocus()}>
-              + Nueva plantilla
-            </button>
-          )}
+          <div className="credential-heading-actions">
+            {!templatesOnly && (
+              <button type="button" className="visual-primary-button credential-generate-top-button" onClick={scrollToGenerator}>
+                Generar credencial
+              </button>
+            )}
+            {!generatorOnly && isAdmin && (
+              <button type="button" className="visual-outline-button" onClick={() => openTemplateFocus()}>
+                + Nueva plantilla
+              </button>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
-      <div className="catalog-metrics-grid template-metrics-grid">
-        <CatalogMetric tone="blue" icon="credentials" label="Plantillas" value={templates.length} />
-        <CatalogMetric tone="green" icon="active" label="Activas" value={activeTemplates.length} />
-        {templatesOnly ? (
-          <>
-            <CatalogMetric tone="teal" icon="target" label="Verticales" value={templates.filter((template) => normalizeCredentialOrientation(template.orientation) === "vertical").length} />
-            <CatalogMetric tone="orange" icon="templates" label="Horizontales" value={templates.filter((template) => normalizeCredentialOrientation(template.orientation) === "horizontal").length} />
-          </>
-        ) : (
-          <>
-            <CatalogMetric tone="teal" icon="certificates" label="Generadas" value={visibleGeneratedCredentials.length} />
-            <CatalogMetric tone="orange" icon="qr" label="Con QR" value={visibleGeneratedCredentials.filter((item) => item.validationCode).length} />
-          </>
-        )}
-      </div>
+      {!generatorOnly && (
+        <div className="catalog-metrics-grid template-metrics-grid">
+          <CatalogMetric tone="blue" icon="credentials" label="Plantillas" value={templates.length} />
+          <CatalogMetric tone="green" icon="active" label="Activas" value={activeTemplates.length} />
+          <CatalogMetric tone="teal" icon="target" label="Verticales" value={templates.filter((template) => normalizeCredentialOrientation(template.orientation) === "vertical").length} />
+          <CatalogMetric tone="orange" icon="templates" label="Horizontales" value={templates.filter((template) => normalizeCredentialOrientation(template.orientation) === "horizontal").length} />
+        </div>
+      )}
 
       <div className={`printshop-batches-layout template-admin-layout credentials-layout ${templateFocusOpen ? "printshop-focused-layout" : ""} ${generatorFocusOpen ? "credential-generator-focused printshop-focused-layout" : ""}`}>
         <div className="printshop-batches-main">
@@ -24094,64 +24132,6 @@ function CredentialsView({
           </Panel>
           )}
 
-          {!templatesOnly && (
-          <Panel title="Credenciales generadas" icon="history" actionLabel={`${visibleGeneratedCredentials.length} registros`}>
-            {loadingGeneratedCredentials ? (
-              <div className="empty-state small"><p>Cargando credenciales...</p></div>
-            ) : generatedCredentialsError ? (
-              <div className="message-box">{generatedCredentialsError}</div>
-            ) : latestCredentials.length === 0 ? (
-              <div className="empty-state small"><p>Aun no hay credenciales generadas.</p></div>
-            ) : (
-              <div className="generated-credentials-list">
-                {latestCredentials.map((credential) => (
-                  <article key={credential.id} className="generated-credential-card">
-                    <div className="generated-credential-card-main">
-                      <div className="generated-credential-avatar">
-                        <PrintshopIcon name="credentials" />
-                      </div>
-                      <div className="generated-credential-content">
-                        <div className="generated-credential-title-row">
-                          <div>
-                            <strong>{credential.fullName || "Sin nombre"}</strong>
-                            <span>{credential.folio || "Sin folio"}</span>
-                          </div>
-                          <StatusBadge tone={getGeneratedCertificateStatusTone(credential.status)}>{credential.status}</StatusBadge>
-                        </div>
-                        <div className="generated-credential-meta">
-                          <div>
-                            <small>Departamento</small>
-                            <b>{credential.department || "Sin departamento"}</b>
-                          </div>
-                          <div>
-                            <small>Puesto</small>
-                            <b>{credential.position || "Sin puesto"}</b>
-                          </div>
-                          <div>
-                            <small>No. empleado</small>
-                            <b>{credential.employeeId || "Sin numero"}</b>
-                          </div>
-                          <div>
-                            <small>Validacion</small>
-                            <b>{credential.validationCode ? "QR activo" : "Pendiente"}</b>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                    <div className="generated-credential-actions">
-                      <button type="button" className="visual-outline-button" onClick={() => loadCredentialForReprint(credential)}>
-                        Reimprimir
-                      </button>
-                      <button type="button" className="danger-table-button" onClick={() => onSoftDeleteCredential(credential)}>
-                        Eliminar
-                      </button>
-                    </div>
-                  </article>
-                ))}
-              </div>
-            )}
-          </Panel>
-          )}
         </div>
 
         <aside className="printshop-batches-side">
@@ -24351,6 +24331,28 @@ function CredentialsView({
         </aside>
       </div>
     </section>
+  );
+
+  if (!generatorOnly) return generatorView;
+  return (
+    <>
+      <div hidden={showGenerator}>
+        <PrintshopCredentials
+          Icon={RequestsIcon}
+          records={generatedCredentials}
+          loading={loadingGeneratedCredentials}
+          error={generatedCredentialsError}
+          accessDenied={!canManageCredentials}
+          searchSelection={searchSelection}
+          onRetry={onRetryCredentials}
+          onCreate={canManageCredentials ? openNewCredential : null}
+          onReprint={canManageCredentials ? loadCredentialForReprint : null}
+          onDelete={canManageCredentials && isAdmin ? onSoftDeleteCredential : null}
+          renderPreview={(record) => !showGenerator && <CredentialRecordPreview key={record.templateId} credential={record} />}
+        />
+      </div>
+      {generatorView}
+    </>
   );
 }
 
@@ -24600,6 +24602,52 @@ function CredentialTemplateEditorPreview({
         />
       ))}
     </div>
+  );
+}
+
+function CredentialRecordPreview({ credential }) {
+  const { templateId } = credential;
+  const tabsId = useId();
+  const [selection, setSelection] = useState(null);
+  const [result, setResult] = useState(null);
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    if (!templateId || templateId.includes("/")) return undefined;
+    return onSnapshot(doc(db, "credentialTemplates", templateId), (snapshot) => {
+      const data = snapshot.data();
+      setResult({ template: data && data.deleted !== true ? normalizeCredentialTemplate(data) : null });
+    }, () => setResult({ error: true }));
+  }, [templateId, attempt]);
+
+  if (!templateId || templateId.includes("/") || (result && !result.error && !result.template)) {
+    return <EmptyState>La plantilla de esta credencial no está disponible.</EmptyState>;
+  }
+  if (!result) return <LoadingSkeleton>Cargando vista previa…</LoadingSkeleton>;
+  if (result.error) {
+    return <DashboardError message="No se pudo cargar la vista previa." onRetry={() => {
+      setResult(null);
+      setAttempt((value) => value + 1);
+    }} />;
+  }
+
+  const { template } = result;
+  const hasBack = Boolean(template.backImageUrl || template.backImageDataUrl ||
+    template.customImages.some((image) => image.side === "back") ||
+    template.customTexts.some((item) => item.side === "back") ||
+    Object.values(template.positions.back).some((item) => item.active));
+  const activeSide = hasBack && selection?.id === credential.id ? selection.side : "front";
+
+  return (
+    <>
+      {hasBack && <SegmentedTabs Icon={RequestsIcon} id={tabsId} label="Caras de la credencial"
+        items={[{ key: "front", label: "Anverso" }, { key: "back", label: "Reverso" }]}
+        activeKey={activeSide} onSelect={(side) => setSelection({ id: credential.id, side })} />}
+      <div id={hasBack ? `${tabsId}-panel` : undefined} role={hasBack ? "tabpanel" : undefined}
+        aria-labelledby={hasBack ? `${tabsId}-tab-${activeSide}` : undefined}>
+        <CredentialStaticStage side={activeSide} template={template} credential={credential} orientation={template.orientation} />
+      </div>
+    </>
   );
 }
 

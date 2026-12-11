@@ -406,7 +406,7 @@
   text-align: start;
 }
 
-.printshop-requests-home .rm-table {
+.printshop-requests-home .rm-list .rm-table {
   min-width: 820px;
 }
 
@@ -428,15 +428,15 @@
   text-align: start;
 }
 
-.printshop-requests-home .rm-table th:nth-child(1) { width: 12%; }
-.printshop-requests-home .rm-table th:nth-child(2) { width: 20%; }
-.printshop-requests-home .rm-table th:nth-child(3) { width: 9%; }
-.printshop-requests-home .rm-table th:nth-child(4) { width: 12%; }
-.printshop-requests-home .rm-table th:nth-child(5) { width: 12%; }
-.printshop-requests-home .rm-table th:nth-child(6) { width: 7%; }
-.printshop-requests-home .rm-table th:nth-child(7),
-.printshop-requests-home .rm-table th:nth-child(8) { width: 9%; }
-.printshop-requests-home .rm-table th:nth-child(9) { width: 10%; text-align: center; }
+.printshop-requests-home .rm-list .rm-table th:nth-child(1) { width: 12%; }
+.printshop-requests-home .rm-list .rm-table th:nth-child(2) { width: 20%; }
+.printshop-requests-home .rm-list .rm-table th:nth-child(3) { width: 9%; }
+.printshop-requests-home .rm-list .rm-table th:nth-child(4) { width: 12%; }
+.printshop-requests-home .rm-list .rm-table th:nth-child(5) { width: 12%; }
+.printshop-requests-home .rm-list .rm-table th:nth-child(6) { width: 7%; }
+.printshop-requests-home .rm-list .rm-table th:nth-child(7),
+.printshop-requests-home .rm-list .rm-table th:nth-child(8) { width: 9%; }
+.printshop-requests-home .rm-list .rm-table th:nth-child(9) { width: 10%; text-align: center; }
 
 .module-dashboard .rm-table th button,
 .module-dashboard :is(.rm-folio, .rm-record-select) {
