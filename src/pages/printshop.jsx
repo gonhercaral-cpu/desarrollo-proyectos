@@ -60,7 +60,9 @@ import PrintshopCredentials from "../components/printshop/PrintshopCredentials";
 import { filterCredentialManagement } from "../services/printCredentialManagement";
 import { filterRequestManagement, getRequestCommitment, REQUEST_MANAGEMENT_DEFAULTS, sortManagedRequests } from "../services/printRequestManagement";
 import { usePrintRequestActivity } from "../services/printRequestActivity";
-import { ActivityTimeline, DashboardError, EmptyState, LoadingSkeleton, PanelHeader, SegmentedTabs, StatusBadge as DashboardStatusBadge } from "../components/module-dashboard/ModuleDashboard";
+import { ActivityTimeline, DashboardError, DashboardPanel, EmptyState, KpiStrip, LoadingSkeleton, PanelHeader, SegmentedTabs, StatusBadge as DashboardStatusBadge } from "../components/module-dashboard/ModuleDashboard";
+import { ManagementFilter, ManagementTable } from "../components/module-dashboard/RecordManagement";
+import "../components/printshop/FinishedInventory.css";
 import { RecordDetailActions, RecordDetailCrossLink, RecordDetailHeader, RecordDetailMetrics, RecordDetailTile } from "../components/module-dashboard/RecordDetail";
 import { readPrintshopLocation, writePrintshopLocation } from "../utils/printshopRequestNavigation";
 import {
@@ -4241,6 +4243,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
   const [inventoryItems, setInventoryItems] = useState([]);
   const [inventoryMovements, setInventoryMovements] = useState([]);
   const [loadingInventoryMovements, setLoadingInventoryMovements] = useState(true);
+  const [inventoryMovementsError, setInventoryMovementsError] = useState("");
   const [loadingInventory, setLoadingInventory] = useState(true);
   const [inventoryError, setInventoryError] = useState("");
   const [inventoryForm, setInventoryForm] = useState(inventoryFormInitialState);
@@ -4580,7 +4583,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
       (error) => {
         setLoadingInventoryMovements(false);
         console.error("No se pudo cargar el historial de inventario:", error);
-        setInventoryError(
+        setInventoryMovementsError(
           "No se pudo cargar el historial de movimientos. Revisa las reglas de Firestore."
         );
       }
@@ -11920,6 +11923,12 @@ export default function PrintShop({ operationalNotifications = [] }) {
       : tab.key === "batches" ? batchNotificationIds.size : undefined,
   }));
 
+  function retryDashboardData() {
+    setLoadingInventoryMovements(true);
+    setInventoryMovementsError("");
+    setDashboardRetry((attempt) => attempt + 1);
+  }
+
   const certificateToolContent = certificateTool && canManagePrintshopOperations && (
     <CertificateToolsView
       key={`${certificateTool}:${detailRequestId}:${dashboardShortcut.certificate?.id || ""}`}
@@ -11966,7 +11975,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
 
   return (
     <div className="printshop-page">
-      {!["dashboard", "requests", "credentials"].includes(activeSection) && <>
+      {!["dashboard", "requests", "credentials", "inventory"].includes(activeSection) && <>
       <section className="printshop-topbar">
         <div className="printshop-topbar-main">
           <span className="printshop-topbar-module-icon">
@@ -12103,10 +12112,10 @@ export default function PrintShop({ operationalNotifications = [] }) {
           }}
           errors={{
             products: productsError, requests: requestsError, certificates: generatedCertificatesError,
-            inventory: inventoryError, batches: batchesError, supplies: suppliesError, logs: printshopLogsError,
+            inventory: inventoryError, inventoryMovements: inventoryMovementsError, batches: batchesError, supplies: suppliesError, logs: printshopLogsError,
           }}
           onNavigate={navigateFromDashboard}
-          onRetry={() => setDashboardRetry((attempt) => attempt + 1)}
+          onRetry={retryDashboardData}
         />
       ) : activeSection === "catalog" ? (
         <ProductCatalogView
@@ -12150,14 +12159,19 @@ export default function PrintShop({ operationalNotifications = [] }) {
         />
       ) : activeSection === "inventory" ? (
         <FinishedInventoryView
+          tabs={moduleTabs}
+          onNavigate={navigateFromDashboard}
+          onRetry={retryDashboardData}
+          loadingInventoryMovements={loadingInventoryMovements}
+          inventoryMovementsError={inventoryMovementsError}
           shortcut={dashboardShortcut.inventory}
           onClearShortcut={() => setDashboardShortcut({})}
           productsWithoutInventory={productsWithoutInventory}
           inventoryProducts={inventoryProducts}
           inventoryItems={visibleInventoryItems}
           inventoryMovements={visibleInventoryMovements}
-          loadingInventory={loadingInventory}
-          inventoryError={inventoryError}
+          loadingInventory={loadingInventory || loadingProducts}
+          inventoryError={inventoryError || productsError}
           inventoryStats={inventoryStats}
           inventoryForm={inventoryForm}
           movementForm={movementForm}
@@ -13313,7 +13327,7 @@ function PrintshopDashboard({
         },
         error: {
           certificates: errors.requests || errors.certificates,
-          books: errors.inventory || errors.products || errors.batches,
+          books: errors.inventory || errors.inventoryMovements || errors.products || errors.batches,
           production: errors.batches,
           supplies: errors.supplies,
         },
@@ -14484,6 +14498,11 @@ function ProductionBatchesView({
 
 
 function FinishedInventoryView({
+  tabs,
+  onNavigate,
+  onRetry,
+  loadingInventoryMovements,
+  inventoryMovementsError,
   shortcut,
   onClearShortcut,
   productsWithoutInventory,
@@ -14512,8 +14531,14 @@ function FinishedInventoryView({
   onResetInventoryForm,
   onSoftDeleteInventoryItem,
 }) {
+  const [search, setSearch] = useState("");
+  const queryText = normalizeSupplySearchText(search);
+  const matchesProduct = (item, value) => normalizeSupplySearchText(
+    [item.productName, item.level, item.unit].filter(Boolean).join(" ")
+  ).includes(value);
   const visibleItems = inventoryItems.filter((item) =>
-    shortcut === "attention" ? needsInventoryAttention(item) : !shortcut || item.id === shortcut
+    (shortcut === "attention" ? needsInventoryAttention(item) : !shortcut || item.id === shortcut) &&
+    matchesProduct(item, queryText)
   );
   const [inventoryCreateFocus, setInventoryCreateFocus] = useState(false);
   const [inventoryMovementFocus, setInventoryMovementFocus] = useState(false);
@@ -14594,213 +14619,144 @@ function FinishedInventoryView({
     }
   }
 
+  function searchInventory(value) {
+    const normalized = normalizeSupplySearchText(value);
+    if (!normalized) return [];
+    return inventoryItems.filter((item) => matchesProduct(item, normalized)).slice(0, 6).map((item) => ({
+      id: item.id,
+      label: item.productName,
+      detail: `Stock: ${Number(item.currentStock || 0)} · ${item.level || "No aplica"}`,
+      onClick: () => { closeInventoryFocus(); onClearShortcut(); setSearch(item.productName); },
+    }));
+  }
+
+  const focused = inventoryCreateFocus || inventoryMovementFocus;
+  const headerActions = focused
+    ? [{ icon: "chevronLeft", label: "Regresar al inventario", onClick: closeInventoryFocus }]
+    : isAdmin
+      ? [{ icon: "plus", label: "Crear inventario", primary: true, onClick: openInventoryCreateFocus }]
+      : [];
+  const stockReady = !loadingInventory && !inventoryError;
+  const movementsReady = stockReady && !loadingInventoryMovements && !inventoryMovementsError;
+  const metrics = [
+    { icon: "inventory", tone: "blue", label: "Productos", value: stockReady ? inventoryStats.total : null },
+    { icon: "warning", tone: "orange", label: "Stock bajo", value: stockReady ? inventoryStats.lowStock : null },
+    { icon: "critical", tone: "red", label: "Críticos", value: stockReady ? inventoryStats.critical : null },
+    { icon: "ready", tone: "green", label: "Unidades disponibles", value: stockReady ? inventoryStats.totalStock : null },
+    { icon: "movements", tone: "purple", label: "Movimientos", value: movementsReady ? inventoryMovements.length : null },
+    { icon: "history", tone: "orange", label: "Pendientes en Active", value: movementsReady ? activeStatusCounts.pending + activeStatusCounts.not_uploaded : null },
+  ];
+  const stockColumns = [
+    { key: "product", label: "Producto", render: (item) => <div><strong>{item.productName}</strong><small className="rm-record-meta">{item.level || "No aplica"} · {item.unit || "Pieza"}</small></div> },
+    { key: "stock", label: "Stock actual", render: (item) => <strong>{Number(item.currentStock || 0)}</strong> },
+    { key: "min", label: "Mínimo", render: (item) => Number(item.minStock || 0) },
+    { key: "ideal", label: "Ideal", render: (item) => Number(item.idealStock || 0) },
+    { key: "status", label: "Estado", render: (item) => {
+      const { tone, label } = getInventoryStatus(item);
+      return <DashboardStatusBadge tone={tone}>{label}</DashboardStatusBadge>;
+    } },
+    { key: "updated", label: "Actualización", render: (item) => formatDate(item.updatedAt) },
+    ...(isAdmin || canRegisterInventoryOutput ? [{
+      key: "actions", label: "Acciones", render: (item) => (
+        <div className="finished-inventory-actions">
+          {isAdmin && <button type="button" className="md-button" onClick={() => openInventoryMovementFocus(item, "Entrada")}>Entrada</button>}
+          {canRegisterInventoryOutput && <button type="button" className="md-button" onClick={() => openInventoryMovementFocus(item, "Salida")}>Salida</button>}
+          {isAdmin && (
+            <button type="button" className="rm-icon-button" data-tone="red" aria-label={`Eliminar ${item.productName}`}
+              title="Eliminar" onClick={() => onSoftDeleteInventoryItem(item)}>
+              <RequestsIcon name="trash" />
+            </button>
+          )}
+        </div>
+      ),
+    }] : []),
+  ];
+
   return (
-    <section className="printshop-inventory-page printshop-tab-redesign inventory-redesign-page">
-      <div className="printshop-catalog-hero inventory-hero">
-        <div>
-          <p className="section-kicker printshop-kicker">Inventario terminado</p>
-          <h2>Inventario de productos terminados</h2>
-          <p>
-            Controla libros ya producidos, existencias actuales, mínimos, ideales,
-            entradas, salidas e historial de movimientos para saber cuándo reponer.
-          </p>
-        </div>
+    <PrintshopRequestsShell Icon={PrintshopIcon} tabs={tabs} activeSection="inventory" onNavigate={onNavigate}
+      headerActions={headerActions} onSearch={searchInventory} searchPlaceholder="Buscar producto del inventario…">
+      <section className="finished-inventory" aria-label="Inventario terminado">
+        {!focused && (
+          <>
+            <KpiStrip Icon={RequestsIcon} metrics={metrics} label="Indicadores de inventario terminado" />
+            <div className="finished-inventory-workspace">
+              <DashboardPanel Icon={RequestsIcon} title="Existencias actuales" icon="inventory" description={null}
+                action={!loadingInventory && !inventoryError && <span className="md-badge" data-tone="blue">{visibleItems.length} {visibleItems.length === 1 ? "producto" : "productos"}</span>}>
+                <div className="finished-inventory-toolbar">
+                  <ManagementFilter Icon={RequestsIcon} field={{
+                    key: "search", label: "Buscar existencias", placeholder: "Buscar por producto, nivel o unidad…", value: search, onChange: setSearch,
+                  }} />
+                  {(shortcut || search) && (
+                    <button type="button" className="md-button" onClick={() => { setSearch(""); onClearShortcut(); }}>
+                      Ver todas las existencias
+                    </button>
+                  )}
+                </div>
+                {loadingInventory ? <LoadingSkeleton>Cargando inventario…</LoadingSkeleton>
+                  : inventoryError ? <DashboardError message={inventoryError} onRetry={onRetry} />
+                  : visibleItems.length === 0 ? (
+                    <EmptyState>{shortcut || search ? "Sin productos para este filtro." : "Aún no hay inventario terminado."}</EmptyState>
+                  ) : (
+                    <ManagementTable label="Existencias actuales" columns={stockColumns} rows={visibleItems} />
+                  )}
+              </DashboardPanel>
 
-        <div className="inventory-hero-card">
-          <strong>{inventoryStats.totalStock}</strong>
-          <span>Unidades disponibles</span>
-        </div>
-
-        {isAdmin && (
-          <button type="button" className="visual-primary-button" onClick={openInventoryCreateFocus}>
-            + Crear inventario
-          </button>
-        )}
-      </div>
-
-      <div className="printshop-catalog-metrics">
-        <CatalogMetric tone="blue" icon="▣" label="Productos" value={inventoryStats.total} />
-        <CatalogMetric tone="orange" icon="!" label="Stock bajo" value={inventoryStats.lowStock} />
-        <CatalogMetric tone="red" icon="×" label="Críticos" value={inventoryStats.critical} />
-        <CatalogMetric tone="green" icon="✓" label="Unidades" value={inventoryStats.totalStock} />
-        <CatalogMetric tone="purple" icon="↕" label="Movimientos" value={inventoryMovements.length} />
-        <CatalogMetric tone="orange" icon="!" label="Pendientes en Active" value={activeStatusCounts.pending + activeStatusCounts.not_uploaded} />
-      </div>
-
-      {inventoryError && <div className="form-error">{inventoryError}</div>}
-
-      <div className={`printshop-inventory-layout ${inventoryCreateFocus ? "printshop-focused-layout focus-create" : inventoryMovementFocus ? "printshop-focused-layout focus-movement" : ""}`}>
-        <div className="printshop-inventory-main">
-          <Panel title="Existencias actuales" icon="▣" actionLabel={`${visibleItems.length} productos`}>
-            {shortcut && (
-              <button type="button" className="visual-outline-button" onClick={onClearShortcut}>
-                Ver todas las existencias
-              </button>
-            )}
-            {loadingInventory ? (
-              <div className="printshop-empty-catalog">
-                <div><PrintshopIcon name="inventory" /></div>
-                <h3>Cargando inventario...</h3>
-                <p>Estamos consultando las existencias registradas.</p>
-              </div>
-            ) : visibleItems.length === 0 ? (
-              <div className="printshop-empty-catalog">
-                <div><PrintshopIcon name="inventory" /></div>
-                <h3>{shortcut ? "Sin productos para este filtro" : "Aún no hay inventario terminado"}</h3>
-                <p>
-                  Crea inventario desde productos del catálogo, empezando por los libros.
-                </p>
-              </div>
-            ) : (
-              <div className="printshop-table-wrap">
-                <table className="printshop-table printshop-inventory-table">
-                  <thead>
-                    <tr>
-                      <th>Producto</th>
-                      <th>Stock actual</th>
-                      <th>Mínimo</th>
-                      <th>Ideal</th>
-                      <th>Estado</th>
-                      <th>Actualización</th>
-                      <th>Acciones</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {visibleItems.map((item) => {
-                      const status = getInventoryStatus(item);
-
-                      return (
-                        <tr key={item.id}>
-                          <td>
-                            <strong>{item.productName}</strong>
-                            <span>{item.level || "No aplica"} - {item.unit || "Pieza"}</span>
-                          </td>
-                          <td>
-                            <strong>{Number(item.currentStock || 0)}</strong>
-                          </td>
-                          <td>{Number(item.minStock || 0)}</td>
-                          <td>{Number(item.idealStock || 0)}</td>
-                          <td>
-                            <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
-                          </td>
-                          <td>
-                            <span>{formatDate(item.updatedAt)}</span>
-                          </td>
-                          <td>
-                            <div className="printshop-product-actions">
-                              {isAdmin && (
-                                <button type="button" onClick={() => openInventoryMovementFocus(item, "Entrada")}>
-                                  Entrada
-                                </button>
-                              )}
-                              {canRegisterInventoryOutput && (
-                                <button type="button" onClick={() => openInventoryMovementFocus(item, "Salida")}>
-                                  Salida
-                                </button>
-                              )}
-                              {isAdmin && (
-                                <button
-                                  type="button"
-                                  className="danger-table-button"
-                                  onClick={() => onSoftDeleteInventoryItem(item)}
-                                >
-                                  Eliminar
-                                </button>
+              <DashboardPanel Icon={RequestsIcon} title="Historial de movimientos" icon="movements" description={null}>
+                <div className="finished-inventory-toolbar">
+                  <ManagementFilter Icon={RequestsIcon} field={{
+                    key: "active", label: "Filtrar registro en Active", value: activeStatusFilter, onChange: setActiveStatusFilter,
+                    options: [
+                      { value: "all", label: "Todos los movimientos" },
+                      { value: "pending", label: `Pendientes de verificar (${activeStatusCounts.pending})` },
+                      { value: "not_uploaded", label: `Aún no registrados (${activeStatusCounts.not_uploaded})` },
+                      { value: "uploaded", label: `Registrados (${activeStatusCounts.uploaded})` },
+                    ],
+                  }} />
+                </div>
+                {loadingInventory || loadingInventoryMovements ? <LoadingSkeleton>Cargando movimientos…</LoadingSkeleton>
+                  : inventoryMovementsError || inventoryError ? <DashboardError message={inventoryMovementsError || inventoryError} onRetry={onRetry} />
+                  : latestMovements.length === 0 ? <EmptyState>{activeStatusFilter === "all" ? "Sin movimientos registrados." : "Sin movimientos para este filtro."}</EmptyState>
+                  : (
+                    <ul className="finished-inventory-movements" tabIndex={0} aria-label="Últimos movimientos">
+                      {latestMovements.map((movement) => {
+                        const externalStatus = externalInventoryStatuses[normalizeExternalInventoryStatus(movement.externalInventoryStatus)];
+                        const isOutput = movement.type === "Salida";
+                        return (
+                          <li key={movement.id} className="finished-inventory-movement">
+                            <span className="md-icon" data-tone={isOutput ? "orange" : "green"}>
+                              <RequestsIcon name={isOutput ? "export" : "plus"} />
+                            </span>
+                            <div>
+                              <strong>{movement.productName}</strong>
+                              <p>{movement.type} de {Number(movement.quantity || 0)} · {movement.reason || "Ajuste"}</p>
+                              <small>Stock {Number(movement.previousStock || 0)} → {Number(movement.newStock || 0)} · {formatDate(movement.createdAt)}</small>
+                              {isOutput && (
+                                <div className="finished-inventory-verification">
+                                  <DashboardStatusBadge tone={externalStatus.tone}>{externalStatus.label}</DashboardStatusBadge>
+                                  {movement.externalInventoryVerifiedAt && (
+                                    <small>Verificó {movement.externalInventoryVerifiedByName || "Usuario"} · {formatDate(movement.externalInventoryVerifiedAt)}</small>
+                                  )}
+                                  {canRegisterInventoryOutput && (
+                                    <button type="button" className="md-button" onClick={() => openActiveVerification(movement)}>Verificar en Active</button>
+                                  )}
+                                </div>
                               )}
                             </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </Panel>
-
-          <Panel title="Historial de movimientos" icon="↕" actionLabel="Últimos registros">
-            <div className="active-verification-toolbar">
-              <strong>Registro en Active</strong>
-              <select
-                value={activeStatusFilter}
-                onChange={(event) => setActiveStatusFilter(event.target.value)}
-                aria-label="Filtrar registro en Active"
-              >
-                <option value="all">Todos los movimientos</option>
-                <option value="pending">Pendientes de verificar ({activeStatusCounts.pending})</option>
-                <option value="not_uploaded">Aún no registrados ({activeStatusCounts.not_uploaded})</option>
-                <option value="uploaded">Registrados ({activeStatusCounts.uploaded})</option>
-              </select>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+              </DashboardPanel>
             </div>
-            {latestMovements.length === 0 ? (
-              <div className="printshop-small-empty">
-                <strong>Sin movimientos registrados</strong>
-                <span>Las entradas y salidas aparecerán en este historial.</span>
-              </div>
-            ) : (
-              <div className="inventory-movement-list">
-                {latestMovements.map((movement) => {
-                  const externalStatus = normalizeExternalInventoryStatus(movement.externalInventoryStatus);
-                  const externalStatusConfig = externalInventoryStatuses[externalStatus];
-                  return (
-                  <article className="inventory-movement-item" key={movement.id}>
-                    <div className={`inventory-movement-icon ${movement.type === "Entrada" ? "green" : "orange"}`}>
-                      {movement.type === "Entrada" ? "+" : "−"}
-                    </div>
-                    <div>
-                      <strong>{movement.productName}</strong>
-                      <p>
-                        {movement.type} de {Number(movement.quantity || 0)} - {movement.reason || "Ajuste"}
-                      </p>
-                      <span>
-                        Stock {Number(movement.previousStock || 0)} → {Number(movement.newStock || 0)}
-                      </span>
-                    </div>
-                    <div className="inventory-movement-meta">
-                      <small>{formatDate(movement.createdAt)}</small>
-                      {movement.type === "Salida" && (
-                        <>
-                          <StatusBadge tone={externalStatusConfig.tone}>
-                            {externalStatusConfig.label}
-                          </StatusBadge>
-                          {movement.externalInventoryVerifiedAt && (
-                            <small>
-                              Verificó {movement.externalInventoryVerifiedByName || "Usuario"} · {formatDate(movement.externalInventoryVerifiedAt)}
-                            </small>
-                          )}
-                          {canRegisterInventoryOutput && (
-                            <button
-                              type="button"
-                              className="visual-outline-button active-verification-button"
-                              onClick={() => openActiveVerification(movement)}
-                            >
-                              Verificar en Active
-                            </button>
-                          )}
-                        </>
-                      )}
-                    </div>
-                  </article>
-                  );
-                })}
-              </div>
-            )}
-          </Panel>
-        </div>
+          </>
+        )}
 
-        <aside className="printshop-inventory-side">
-          {(inventoryCreateFocus || inventoryMovementFocus) && (
-            <div className="printshop-focused-header">
-              <button type="button" className="visual-outline-button" onClick={closeInventoryFocus}>
-                ← Regresar al inventario
-              </button>
-              <span>{inventoryMovementFocus ? "Vista enfocada de movimiento" : "Vista enfocada de alta"}</span>
-            </div>
-          )}
-
+        {focused && (
+          <div className="finished-inventory-focused">
           {inventoryCreateFocus && (
-          <Panel title="Crear inventario" icon="＋" actionLabel="Desde catálogo">
-            <form className="printshop-product-form" onSubmit={onCreateInventoryItem}>
+          <DashboardPanel Icon={RequestsIcon} title="Crear inventario" icon="plus" description="Desde el catálogo">
+            <form className="finished-inventory-form" onSubmit={onCreateInventoryItem}>
               <label className="full">
                 <span>Producto del catálogo</span>
                 <select
@@ -14818,7 +14774,7 @@ function FinishedInventoryView({
                 </select>
               </label>
 
-              <div className="inventory-form-note full">
+              <div className="finished-inventory-note full">
                 <strong>{inventoryProducts.length}</strong>
                 <span>productos terminados disponibles en catálogo</span>
               </div>
@@ -14868,17 +14824,17 @@ function FinishedInventoryView({
 
               {inventoryMessage && <div className="message-box full">{inventoryMessage}</div>}
 
-              <div className="printshop-form-actions full">
+              <div className="finished-inventory-actions full">
                 <button
                   type="button"
-                  className="visual-outline-button"
+                  className="md-button"
                   onClick={onResetInventoryForm}
                 >
                   Limpiar
                 </button>
                 <button
                   type="submit"
-                  className="visual-primary-button"
+                  className="md-button md-primary"
                   disabled={savingInventory || !isAdmin || productsWithoutInventory.length === 0}
                 >
                   {savingInventory ? "Guardando..." : "Crear inventario"}
@@ -14886,18 +14842,18 @@ function FinishedInventoryView({
               </div>
 
               {productsWithoutInventory.length === 0 && (
-                <p className="inventory-side-help full">
+                <p className="finished-inventory-help full">
                   Todos los libros activos del catálogo ya tienen inventario, o aún no has creado productos tipo libro.
                 </p>
               )}
             </form>
-          </Panel>
+          </DashboardPanel>
           )}
 
           {inventoryMovementFocus && (
           <div id="printshop-movement-panel">
-            <Panel title="Registrar movimiento" icon="↕" actionLabel="Entrada / salida">
-              <form className="printshop-product-form" onSubmit={onRegisterMovement}>
+            <DashboardPanel Icon={RequestsIcon} title="Registrar movimiento" icon="movements" description={movementForm.type}>
+              <form className="finished-inventory-form" onSubmit={onRegisterMovement}>
               <label className="full">
                 <span>Producto</span>
                 <select
@@ -14965,10 +14921,10 @@ function FinishedInventoryView({
 
               {movementMessage && <div className="message-box full">{movementMessage}</div>}
 
-              <div className="printshop-form-actions full">
+              <div className="finished-inventory-actions full">
                 <button
                   type="submit"
-                  className="visual-primary-button"
+                  className="md-button md-primary"
                   disabled={savingMovement
                     || inventoryItems.length === 0
                     || (movementForm.type === "Entrada" ? !isAdmin : !canRegisterInventoryOutput)}
@@ -14977,11 +14933,11 @@ function FinishedInventoryView({
                 </button>
               </div>
               </form>
-            </Panel>
+            </DashboardPanel>
           </div>
           )}
-        </aside>
-      </div>
+        </div>
+      )}
 
       {verificationMovement && (
         <div className="printshop-modal-backdrop" role="presentation">
@@ -15038,10 +14994,10 @@ function FinishedInventoryView({
               </label>
               {verificationError && <div className="form-error">{verificationError}</div>}
               <div className="printshop-form-actions">
-                <button type="button" className="visual-outline-button" onClick={() => setVerificationMovement(null)}>
+                <button type="button" className="md-button" onClick={() => setVerificationMovement(null)}>
                   Cancelar
                 </button>
-                <button type="submit" className="visual-primary-button" disabled={savingVerification}>
+                <button type="submit" className="md-button md-primary" disabled={savingVerification}>
                   {savingVerification ? "Guardando..." : "Guardar verificación"}
                 </button>
               </div>
@@ -15049,7 +15005,8 @@ function FinishedInventoryView({
           </div>
         </div>
       )}
-    </section>
+      </section>
+    </PrintshopRequestsShell>
   );
 }
 

@@ -153,7 +153,7 @@ export function ManagementFilter({ Icon, field }) {
   );
 }
 
-export function ManagementTable({ label, columns, rows, selectedId, sort, onSort, onSelect }) {
+export function ManagementTable({ label, columns, rows, selectedId, sort, onSort, onSelect = null }) {
   return (
     <div className="rm-table-scroll" tabIndex={0} role="region" aria-label={label}>
       <table className="rm-table">
@@ -175,7 +175,7 @@ export function ManagementTable({ label, columns, rows, selectedId, sort, onSort
         </thead>
         <tbody>
           {rows.map((row) => (
-            <tr key={row.id} data-selected={selectedId === row.id} data-priority={row.priority} onClick={() => onSelect(row.id)}>
+            <tr key={row.id} data-selected={selectedId === row.id} data-priority={row.priority} onClick={onSelect ? () => onSelect(row.id) : undefined}>
               {columns.map((column) => <td key={column.key} data-column={column.key}>{column.render(row)}</td>)}
             </tr>
           ))}
