@@ -217,11 +217,11 @@ function RequestDetail({ selected, onOpen, onCopy }) {
   );
 }
 
-export function PrintshopRequestsShell({ Icon, tabs, onNavigate, onCreate = null, onExport = null, onSearch, activeSection = "requests", compact = false, searchPlaceholder = "Buscar folio, producto, solicitante o certificado…", children }) {
-  const actions = compact ? [] : [
+export function PrintshopRequestsShell({ Icon, tabs, onNavigate, onCreate = null, onExport = null, headerActions = null, onSearch, activeSection = "requests", compact = false, searchPlaceholder = "Buscar folio, producto, solicitante o certificado…", children }) {
+  const actions = headerActions ?? (compact ? [] : [
     ...(onCreate ? [{ icon: "plus", label: "Nueva solicitud", primary: true, onClick: onCreate }] : []),
     ...(onExport ? [{ icon: "export", label: "Generar reporte", onClick: onExport }] : []),
-  ];
+  ]);
   return (
     <IconContext value={(name) => <Icon name={name} />}>
       <div className="module-dashboard printshop-requests-home">
