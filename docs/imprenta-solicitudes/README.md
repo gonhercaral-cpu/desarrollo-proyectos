@@ -51,7 +51,7 @@ Credenciales comparte el contenedor, el encabezado compacto y la navegación de 
 La gestión usa `PanelHeader`, `KpiStrip`, `DashboardPanel`, `ManagementFilter`,
 `ManagementTable`, `RecordPagination`, `CollapsibleRecordPanel` y `RecordDetailFields`.
 La sección emplea una cuadrícula 71/29 que pasa a una columna bajo 920 px de ancho útil.
-La ilustración del estado vacío usa los tokens del tema y el mismo botón de alta que el encabezado.
+El encabezado de Imprenta reúne las acciones de historial y alta. La ilustración del estado vacío usa los tokens del tema y el mismo acceso de alta.
 El historial muestra fecha y autor en la misma colección de emisiones.
 
 La consulta de credenciales se abre al entrar en la pestaña. El listado filtra y pagina sus

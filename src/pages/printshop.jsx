@@ -4376,7 +4376,6 @@ export default function PrintShop({ operationalNotifications = [] }) {
   const [generatedCredentialsError, setGeneratedCredentialsError] = useState("");
   const [credentialRecordsRetry, setCredentialRecordsRetry] = useState(0);
   const [credentialGeneratorRequested, setCredentialGeneratorRequested] = useState(false);
-  const [credentialSearchSelection, setCredentialSearchSelection] = useState(null);
   const [savingCredential, setSavingCredential] = useState(false);
   const [credentialMessage, setCredentialMessage] = useState("");
 
@@ -11921,16 +11920,6 @@ export default function PrintShop({ operationalNotifications = [] }) {
       : tab.key === "batches" ? batchNotificationIds.size : undefined,
   }));
 
-  function searchCredentials(value) {
-    if (!canManagePrintshopOperations || loadingGeneratedCredentials || generatedCredentialsError) return [];
-    return filterCredentialManagement(generatedCredentials, { search: value }).slice(0, 6).map((record) => ({
-      id: record.id,
-      label: record.fullName || record.folio || "Credencial",
-      detail: [record.folio, record.department].filter(Boolean).join(" · "),
-      onClick: () => setCredentialSearchSelection((previous) => ({ id: record.id, token: (previous?.token || 0) + 1 })),
-    }));
-  }
-
   const certificateToolContent = certificateTool && canManagePrintshopOperations && (
     <CertificateToolsView
       key={`${certificateTool}:${detailRequestId}:${dashboardShortcut.certificate?.id || ""}`}
@@ -12387,75 +12376,66 @@ export default function PrintShop({ operationalNotifications = [] }) {
           })}
         />
       ) : activeSection === "credentials" ? (
-        <PrintshopRequestsShell
-          Icon={PrintshopIcon}
-          tabs={moduleTabs}
-          activeSection="credentials"
+        <CredentialsView
+          canManageCredentials={canManagePrintshopOperations}
+          onLoadGenerator={() => setCredentialGeneratorRequested(true)}
+          onResetGenerator={() => { setCredentialForm(credentialFormInitialState); setCredentialMessage(""); }}
+          onRetryCredentials={() => setCredentialRecordsRetry((attempt) => attempt + 1)}
+          moduleTabs={moduleTabs}
           onNavigate={navigateFromDashboard}
-          searchPlaceholder="Buscar nombre, ID, área o folio…"
-          onSearch={searchCredentials}
-          compact
-        >
-          <CredentialsView
-            canManageCredentials={canManagePrintshopOperations}
-            onLoadGenerator={() => setCredentialGeneratorRequested(true)}
-            onResetGenerator={() => { setCredentialForm(credentialFormInitialState); setCredentialMessage(""); }}
-            onRetryCredentials={() => setCredentialRecordsRetry((attempt) => attempt + 1)}
-            searchSelection={credentialSearchSelection}
-            variant="generator"
-            templates={activeCredentialTemplates}
-            activeTemplates={activeCredentialTemplates}
-            loadingTemplates={loadingCredentialTemplates}
-            templatesError={credentialTemplatesError}
-            templateForm={credentialTemplateForm}
-            selectedTemplate={selectedCredentialTemplate}
-            selectedTemplateId={selectedCredentialTemplateId}
-            frontFile={credentialFrontFile}
-            backFile={credentialBackFile}
-            savingTemplate={savingCredentialTemplate}
-            templateMessage={credentialTemplateMessage}
-            credentialForm={credentialForm}
-            generatedCredentials={generatedCredentials}
-            loadingGeneratedCredentials={loadingGeneratedCredentials}
-            generatedCredentialsError={generatedCredentialsError}
-            savingCredential={savingCredential}
-            credentialMessage={credentialMessage}
-            activeUsers={activeUsers}
-            usersError={usersError}
-            isAdmin={isAdmin}
-            onTemplateInputChange={handleCredentialTemplateInputChange}
-            onTemplatePositionChange={handleCredentialTemplatePositionChange}
-            onTemplateEditorLayerMove={handleCredentialEditorLayerMove}
-            onTemplateCustomTextChange={handleCredentialCustomTextChange}
-            onAddTemplateCustomText={addCredentialCustomText}
-            onRemoveTemplateCustomText={removeCredentialCustomText}
-            onTemplateCustomTextSegmentChange={handleCredentialCustomTextSegmentChange}
-            onAddTemplateCustomTextSegment={addCredentialCustomTextSegment}
-            onRemoveTemplateCustomTextSegment={removeCredentialCustomTextSegment}
-            onAddTemplateCustomImage={addCredentialCustomImage}
-            onTemplateCustomImageChange={handleCredentialCustomImageChange}
-            onRemoveTemplateCustomImage={removeCredentialCustomImage}
-            onResetTemplatePositions={resetCredentialTemplatePositions}
-            onFrontFileChange={setCredentialFrontFile}
-            onBackFileChange={setCredentialBackFile}
-            onSaveTemplate={saveCredentialTemplate}
-            onSelectTemplate={selectCredentialTemplate}
-            onResetTemplateForm={resetCredentialTemplateForm}
-            onToggleTemplateStatus={toggleCredentialTemplateStatus}
-            onCredentialInputChange={handleCredentialInputChange}
-            onGenerateCredential={generateCredentialRecord}
-            onSoftDeleteTemplate={(template) => softDeletePrintshopRecord("credentialTemplates", template, {
-              module: "credentials",
-              sectionLabel: "Plantillas de credenciales",
-              label: template.name,
-            })}
-            onSoftDeleteCredential={(credential) => softDeletePrintshopRecord("generatedCredentials", credential, {
-              module: "credentials",
-              sectionLabel: "Credenciales generadas",
-              label: credential.folio || credential.fullName,
-            })}
-          />
-        </PrintshopRequestsShell>
+          variant="generator"
+          templates={activeCredentialTemplates}
+          activeTemplates={activeCredentialTemplates}
+          loadingTemplates={loadingCredentialTemplates}
+          templatesError={credentialTemplatesError}
+          templateForm={credentialTemplateForm}
+          selectedTemplate={selectedCredentialTemplate}
+          selectedTemplateId={selectedCredentialTemplateId}
+          frontFile={credentialFrontFile}
+          backFile={credentialBackFile}
+          savingTemplate={savingCredentialTemplate}
+          templateMessage={credentialTemplateMessage}
+          credentialForm={credentialForm}
+          generatedCredentials={generatedCredentials}
+          loadingGeneratedCredentials={loadingGeneratedCredentials}
+          generatedCredentialsError={generatedCredentialsError}
+          savingCredential={savingCredential}
+          credentialMessage={credentialMessage}
+          activeUsers={activeUsers}
+          usersError={usersError}
+          isAdmin={isAdmin}
+          onTemplateInputChange={handleCredentialTemplateInputChange}
+          onTemplatePositionChange={handleCredentialTemplatePositionChange}
+          onTemplateEditorLayerMove={handleCredentialEditorLayerMove}
+          onTemplateCustomTextChange={handleCredentialCustomTextChange}
+          onAddTemplateCustomText={addCredentialCustomText}
+          onRemoveTemplateCustomText={removeCredentialCustomText}
+          onTemplateCustomTextSegmentChange={handleCredentialCustomTextSegmentChange}
+          onAddTemplateCustomTextSegment={addCredentialCustomTextSegment}
+          onRemoveTemplateCustomTextSegment={removeCredentialCustomTextSegment}
+          onAddTemplateCustomImage={addCredentialCustomImage}
+          onTemplateCustomImageChange={handleCredentialCustomImageChange}
+          onRemoveTemplateCustomImage={removeCredentialCustomImage}
+          onResetTemplatePositions={resetCredentialTemplatePositions}
+          onFrontFileChange={setCredentialFrontFile}
+          onBackFileChange={setCredentialBackFile}
+          onSaveTemplate={saveCredentialTemplate}
+          onSelectTemplate={selectCredentialTemplate}
+          onResetTemplateForm={resetCredentialTemplateForm}
+          onToggleTemplateStatus={toggleCredentialTemplateStatus}
+          onCredentialInputChange={handleCredentialInputChange}
+          onGenerateCredential={generateCredentialRecord}
+          onSoftDeleteTemplate={(template) => softDeletePrintshopRecord("credentialTemplates", template, {
+            module: "credentials",
+            sectionLabel: "Plantillas de credenciales",
+            label: template.name,
+          })}
+          onSoftDeleteCredential={(credential) => softDeletePrintshopRecord("generatedCredentials", credential, {
+            module: "credentials",
+            sectionLabel: "Credenciales generadas",
+            label: credential.folio || credential.fullName,
+          })}
+        />
       ) : activeSection === "logs" ? (
         <PrintshopLogsView
           logs={printshopLogs}
@@ -23548,7 +23528,8 @@ function CredentialsView({
   onLoadGenerator = null,
   onResetGenerator = null,
   onRetryCredentials = null,
-  searchSelection = null,
+  moduleTabs = [],
+  onNavigate = null,
   templates,
   activeTemplates,
   loadingTemplates,
@@ -23598,6 +23579,8 @@ function CredentialsView({
   const [selectedEditorElement, setSelectedEditorElement] = useState("fullName");
   const [templateFocusOpen, setTemplateFocusOpen] = useState(false);
   const [generatorFocusOpen, setGeneratorFocusOpen] = useState(false);
+  const [history, setHistory] = useState(false);
+  const [searchSelection, setSearchSelection] = useState(null);
   const [generatedCredential, setGeneratedCredential] = useState(null);
   const credentialPdf = useRef(null);
   const [newCredentialId, setNewCredentialId] = useState("");
@@ -24333,12 +24316,41 @@ function CredentialsView({
     </section>
   );
 
+  function searchCredentials(value) {
+    if (!canManageCredentials || loadingGeneratedCredentials || generatedCredentialsError) return [];
+    return filterCredentialManagement(generatedCredentials, { search: value }).slice(0, 6).map((record) => ({
+      id: record.id,
+      label: record.fullName || record.folio || "Credencial",
+      detail: [record.folio, record.department].filter(Boolean).join(" · "),
+      onClick: () => setSearchSelection((previous) => ({ id: record.id, token: (previous?.token || 0) + 1 })),
+    }));
+  }
+
   if (!generatorOnly) return generatorView;
+  const actions = canManageCredentials && !showGenerator ? [
+    {
+      icon: history ? "chevronLeft" : "history",
+      label: history ? "Volver a credenciales" : "Historial de credenciales",
+      onClick: () => { setHistory(!history); setSearchSelection(null); },
+    },
+    { icon: "plus", label: "Nueva credencial", primary: true, onClick: openNewCredential },
+  ] : [];
+
   return (
-    <>
+    <PrintshopRequestsShell
+      Icon={PrintshopIcon}
+      tabs={moduleTabs}
+      activeSection="credentials"
+      onNavigate={onNavigate}
+      searchPlaceholder="Buscar nombre, ID, área o folio…"
+      onSearch={searchCredentials}
+      headerActions={actions}
+    >
       <div hidden={showGenerator}>
         <PrintshopCredentials
+          key={history ? "history" : "records"}
           Icon={RequestsIcon}
+          history={history}
           records={generatedCredentials}
           loading={loadingGeneratedCredentials}
           error={generatedCredentialsError}
@@ -24352,7 +24364,7 @@ function CredentialsView({
         />
       </div>
       {generatorView}
-    </>
+    </PrintshopRequestsShell>
   );
 }
 

@@ -1,12 +1,11 @@
 import "./PrintshopCredentials.css";
-import { useId, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   DashboardError,
   DashboardPanel,
   EmptyState,
   KpiStrip,
   LoadingSkeleton,
-  PanelHeader,
   QuickActions,
   StatusBadge,
 } from "../module-dashboard/ModuleDashboard";
@@ -196,6 +195,7 @@ export default function PrintshopCredentials({
   loading,
   error,
   accessDenied = false,
+  history = false,
   onRetry = null,
   onCreate = null,
   onReprint = null,
@@ -203,8 +203,6 @@ export default function PrintshopCredentials({
   renderPreview = null,
   searchSelection = null,
 }) {
-  const pageHeaderId = useId();
-  const [history, setHistory] = useState(false);
   const [draft, setDraft] = useState(DEFAULT_FILTERS);
   const [filters, setFilters] = useState(DEFAULT_FILTERS);
   const [selection, setSelection] = useState({ id: "", searchToken: null });
@@ -235,12 +233,6 @@ export default function PrintshopCredentials({
     setPage(1);
   }
 
-  function toggleHistory() {
-    setHistory(!history);
-    setSelection({ ...selection, id: "" });
-    setActiveFilters(DEFAULT_FILTERS);
-  }
-
   const changeDraft = (key) => (value) => setDraft((current) => ({ ...current, [key]: value }));
   const select = (id) => setSelection((current) => ({ ...current, id }));
   const reset = () => setActiveFilters(DEFAULT_FILTERS);
@@ -255,14 +247,6 @@ export default function PrintshopCredentials({
     { key: "template", label: "Todas las plantillas", value: draft.template, options: selectOptions(options.templates) },
   ];
   const title = history ? "Historial de credenciales" : "Credenciales registradas";
-  const actions = [
-    ...(!accessDenied ? [{
-      icon: history ? "chevronLeft" : "history",
-      label: history ? "Volver a credenciales" : "Historial de credenciales",
-      onClick: toggleHistory,
-    }] : []),
-    ...(onCreate && !accessDenied ? [{ icon: "plus", label: "Nueva credencial", onClick: onCreate, primary: true }] : []),
-  ];
   const metrics = METRICS.map(({ key, ...metric }) => ({
     ...metric,
     value: loading || error || accessDenied ? null : counts[key],
@@ -273,12 +257,6 @@ export default function PrintshopCredentials({
 
   return (
     <div className="printshop-credentials">
-      <section className="md-panel credentials-management-heading" aria-labelledby={pageHeaderId}>
-        <PanelHeader Icon={Icon} id={pageHeaderId} icon="credentials" title="Gestión de credenciales"
-          description="Genera, administra y da seguimiento a credenciales del personal, colaboradores o visitantes.">
-          <QuickActions Icon={Icon} actions={actions} />
-        </PanelHeader>
-      </section>
       <div className="md-panel credentials-metrics">
         <KpiStrip Icon={Icon} metrics={metrics} label="Resumen de credenciales" />
       </div>
