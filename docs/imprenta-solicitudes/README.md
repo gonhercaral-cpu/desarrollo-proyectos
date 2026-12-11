@@ -44,3 +44,23 @@ Chrome con Firebase emulado y datos ficticios. [Escritorio claro](./capturas/lig
 ## Detalle y herramientas de certificados
 
 Las solicitudes abren su detalle dentro de la pestaña Solicitudes. La emisión individual y el historial también están disponibles desde Inicio. Consulta el [patrón de detalle y la compatibilidad de rutas](../imprenta-detalle/README.md).
+
+## Aplicación en Credenciales
+
+Credenciales comparte el contenedor, el encabezado compacto y la navegación de Solicitudes.
+La gestión usa `PanelHeader`, `KpiStrip`, `DashboardPanel`, `ManagementFilter`,
+`ManagementTable`, `RecordPagination`, `CollapsibleRecordPanel` y `RecordDetailFields`.
+La sección emplea una cuadrícula 71/29 que pasa a una columna bajo 920 px de ancho útil.
+La ilustración del estado vacío usa los tokens del tema y el mismo botón de alta que el encabezado.
+El historial muestra fecha y autor en la misma colección de emisiones.
+
+La consulta de credenciales se abre al entrar en la pestaña. El listado filtra y pagina sus
+metadatos en el cliente. El detalle consulta únicamente el documento de plantilla de la
+credencial seleccionada y reutiliza `CredentialStaticStage` para mostrar el anverso y el
+reverso disponibles. La vista previa usa la plantilla disponible y el QR registrado.
+La generación y la reimpresión abren el generador existente.
+
+La franja usa **Vencidas** porque el modelo almacena una fecha de vigencia y carece de un
+umbral de aviso previo. La fecha indicada se incluye en la vigencia, según la hora de Tijuana.
+Las canceladas visibles cuentan como **Inactivas**. Para filtrar se usa **Plantilla**, el
+campo almacenado en la emisión. La clasificación se aplica a la gestión interna de registros.
