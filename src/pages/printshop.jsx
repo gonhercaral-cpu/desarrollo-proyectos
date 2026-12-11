@@ -61,8 +61,9 @@ import { filterCredentialManagement } from "../services/printCredentialManagemen
 import { filterRequestManagement, getRequestCommitment, REQUEST_MANAGEMENT_DEFAULTS, sortManagedRequests } from "../services/printRequestManagement";
 import { usePrintRequestActivity } from "../services/printRequestActivity";
 import { ActivityTimeline, DashboardError, DashboardPanel, EmptyState, KpiStrip, LoadingSkeleton, PanelHeader, SegmentedTabs, StatusBadge as DashboardStatusBadge } from "../components/module-dashboard/ModuleDashboard";
-import { ManagementFilter, ManagementTable } from "../components/module-dashboard/RecordManagement";
+import { ManagementFilter, ManagementTable, QuickFilterChips } from "../components/module-dashboard/RecordManagement";
 import "../components/printshop/FinishedInventory.css";
+import "../components/printshop/ProductionBatches.css";
 import { RecordDetailActions, RecordDetailCrossLink, RecordDetailHeader, RecordDetailMetrics, RecordDetailTile } from "../components/module-dashboard/RecordDetail";
 import { readPrintshopLocation, writePrintshopLocation } from "../utils/printshopRequestNavigation";
 import {
@@ -11975,7 +11976,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
 
   return (
     <div className="printshop-page">
-      {!["dashboard", "requests", "credentials", "inventory"].includes(activeSection) && <>
+      {!["dashboard", "requests", "credentials", "inventory", "batches"].includes(activeSection) && <>
       <section className="printshop-topbar">
         <div className="printshop-topbar-main">
           <span className="printshop-topbar-module-icon">
@@ -12585,6 +12586,9 @@ export default function PrintShop({ operationalNotifications = [] }) {
         />
       ) : (
         <ProductionBatchesView
+          tabs={moduleTabs}
+          onNavigate={navigateFromDashboard}
+          onRetry={retryDashboardData}
           initialDetail={dashboardShortcut.batchDetail}
           initialStatusFilter={dashboardShortcut.batchStatus}
           inventoryProducts={inventoryProducts}
@@ -13339,6 +13343,9 @@ function PrintshopDashboard({
 
 
 function ProductionBatchesView({
+  tabs,
+  onNavigate,
+  onRetry,
   initialDetail,
   initialStatusFilter,
   inventoryProducts,
@@ -13464,6 +13471,10 @@ function ProductionBatchesView({
     .filter(Boolean))].sort((first, second) => first.localeCompare(second, "es"));
 
   const [batchFocusOpen, setBatchFocusOpen] = useState(Boolean(initialDetail));
+  const batchEditorRef = useRef(null);
+  useEffect(() => {
+    if (batchFocusOpen) batchEditorRef.current?.focus();
+  }, [batchFocusOpen]);
   const [takeoverRole, setTakeoverRole] = useState("");
   const [takeoverReason, setTakeoverReason] = useState("");
   const [takeoverError, setTakeoverError] = useState("");
@@ -13546,16 +13557,6 @@ function ProductionBatchesView({
     onSelectBatch(batch);
     setBatchFocusMode("detail");
     setBatchFocusOpen(true);
-
-    window.setTimeout(() => {
-      const detailsPanel =
-        document.getElementById("batch-supply-consumption-panel") ||
-        document.querySelector(".printshop-batches-side");
-
-      if (detailsPanel) {
-        detailsPanel.scrollIntoView({ behavior: "smooth", block: "start" });
-      }
-    }, 100);
   }
 
   function resetBatchFilters() {
@@ -13567,932 +13568,851 @@ function ProductionBatchesView({
     onBatchSummaryToChange("");
   }
 
+  function searchBatches(value) {
+    const queryText = normalizeComparable(value);
+    if (!queryText) return [];
+    return productionBatches.filter((batch) =>
+      [batch.folio, batch.productName, batch.responsibleName, batch.responsible].some((label) =>
+        normalizeComparable(label).includes(queryText))
+    ).slice(0, 6).map((batch) => ({
+      id: batch.id,
+      label: batch.productName || batch.folio,
+      detail: [batch.folio, batch.status].filter(Boolean).join(" · "),
+      onClick: () => openBatchDetails(batch),
+    }));
+  }
+
+  const headerActions = batchFocusOpen
+    ? [{ icon: "chevronLeft", label: "Regresar a lotes", onClick: closeBatchFocus }]
+    : canCreateBatch ? [{ icon: "plus", label: "Nuevo lote", primary: true, onClick: () => openBatchFocus() }] : [];
+  const showMetrics = !loadingBatches && !batchesError;
+  const metrics = [
+    { icon: "batches", tone: "teal", label: "Lotes activos", value: showMetrics ? batchStats.active : null },
+    { icon: "ready", tone: "green", label: "Lotes ingresados", value: showMetrics ? batchStats.completed : null },
+    { icon: "percentage", tone: "orange", label: "Tasa de rechazo", value: showMetrics ? `${batchProductionSummary.rejectionRate}%` : null },
+    { icon: "inventory", tone: "purple", label: "Unidades ingresadas", value: showMetrics ? batchProductionSummary.inventoryApplied : null },
+  ];
+  const statusOptions = ["Todos", "Activos", BATCH_STATUS.PENDING_ASSIGNMENT, "Aprobado", BATCH_STATUS.APPROVED_WITH_NOTES, "Ingresados", "Cancelados"];
+
   return (
-    <section className="printshop-batches-page">
-      <div className="printshop-catalog-hero batches-hero batches-clean-hero">
-        <div className="batches-clean-copy">
-          <h2>Lotes de producción</h2>
-          <p>
-            Registra producciones internas de libros, controla su avance y, al aprobarlos,
-            ingrésalos automáticamente al inventario terminado.
-          </p>
-        </div>
-
-        {canCreateBatch && (
-          <button type="button" className="visual-primary-button" onClick={() => openBatchFocus()}>
-            + Nuevo lote
-          </button>
-        )}
-      </div>
-
-      {isAdmin && replenishmentControls.length > 0 && (
-        <div className="message-box">
-          <strong>Reposición automática suprimida</strong>
-          {replenishmentControls.map((control) => (
-            <div key={control.id} className="printshop-form-actions">
-              <span>
-                {control.productName
-                  || inventoryProducts.find((product) => product.id === control.id)?.name
-                  || control.id}
-                {control.suppressionReason ? ` — ${control.suppressionReason}` : ""}
-              </span>
-              <button
-                type="button"
-                className="visual-outline-button"
-                onClick={() => onReactivateReplenishment(control.id)}
-                disabled={reactivatingProductId === control.id}
-              >
-                {reactivatingProductId === control.id ? "Reactivando..." : "Reactivar reposición"}
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {isAdmin && (
-        <details className="message-box">
-          <summary><strong>Capacidad automática de producción</strong></summary>
-          <div className="printshop-product-form">
-            <label>
-              <span>Unidades por jornada (predeterminado)</span>
-              <input
-                type="number"
-                min="0"
-                step="1"
-                value={productionSettings.defaultUnitsPerWorkday || 0}
-                onChange={(event) => onUpdateProductionSetting("defaultUnitsPerWorkday", event.target.value)}
-              />
-            </label>
-            <label>
-              <span>Minutos de revisión de calidad</span>
-              <input
-                type="number"
-                min="1"
-                step="1"
-                value={productionSettings.qualityReviewMinutes || 0}
-                onChange={(event) => onUpdateProductionSetting("qualityReviewMinutes", event.target.value)}
-              />
-            </label>
-            {productionCategories.map((category) => (
-              <label key={category}>
-                <span>{category}: unidades por jornada</span>
-                <input
-                  type="number"
-                  min="0"
-                  step="1"
-                  value={productionSettings.capacityByCategory?.[category] || 0}
-                  onChange={(event) => onUpdateProductionSetting("capacityByCategory", event.target.value, category)}
-                />
-              </label>
-            ))}
-            {inventoryProducts.map((product) => (
-              <label key={product.id}>
-                <span>{product.name}: capacidad específica</span>
-                <input
-                  type="number"
-                  min="0"
-                  step="1"
-                  value={productionSettings.capacityByProduct?.[product.id] || 0}
-                  onChange={(event) => onUpdateProductionSetting("capacityByProduct", event.target.value, product.id)}
-                />
-              </label>
-            ))}
-            <div className="printshop-form-actions full">
-              <button
-                type="button"
-                className="visual-primary-button"
-                onClick={onSaveProductionSettings}
-                disabled={savingProductionSettings}
-              >
-                {savingProductionSettings ? "Guardando..." : "Guardar capacidad"}
-              </button>
-            </div>
-          </div>
-        </details>
-      )}
-
-      <section className="batch-quick-summary" aria-label="Resumen rápido de lotes">
-        <h3>Resumen rápido</h3>
-        <div className="batch-quick-summary-items">
-          <div className="batch-quick-summary-item teal">
-            <span>↻</span>
-            <strong>{batchStats.active}</strong>
-            <small>activos</small>
-          </div>
-          <div className="batch-quick-summary-item green">
-            <span><PrintshopIcon name="ready" /></span>
-            <strong>{batchStats.completed}</strong>
-            <small>ingresados</small>
-          </div>
-          <div className="batch-quick-summary-item orange">
-            <span><PrintshopIcon name="percentage" /></span>
-            <strong>{batchProductionSummary.rejectionRate}%</strong>
-            <small>rechazo</small>
-          </div>
-          <div className="batch-quick-summary-item purple">
-            <span>↳</span>
-            <strong>{batchProductionSummary.inventoryApplied}</strong>
-            <small>inventario</small>
-          </div>
-        </div>
-      </section>
-
-      {batchesError && <div className="form-error">{batchesError}</div>}
-      {usersError && <div className="form-error">{usersError}</div>}
-
-      <div className={`printshop-batches-layout ${batchFocusOpen ? "printshop-focused-layout" : ""}`}>
-        <div className="printshop-batches-main">
-          <Panel title="Lotes registrados" icon="▧" actionLabel={`${visibleProductionBatches.length} lotes`}>
-            <div className="batch-list-toolbar">
-              <label className="batch-search-field">
-                <span>Buscar lote o producto</span>
-                <input
-                  type="search"
-                  value={batchSearchTerm}
-                  onChange={(event) => setBatchSearchTerm(event.target.value)}
-                  placeholder="Buscar lote o producto"
-                />
-              </label>
-
-              <label>
-                <span>Estado</span>
-                <select
-                  value={batchStatusFilter}
-                  onChange={(event) => setBatchStatusFilter(event.target.value)}
-                >
-                  <option value="Todos">Todos</option>
-                  <option value="Activos">Activos</option>
-                  <option value={BATCH_STATUS.PENDING_ASSIGNMENT}>Pendiente de asignación</option>
-                  <option value="Aprobado">Aprobado</option>
-                  <option value={BATCH_STATUS.APPROVED_WITH_NOTES}>Aprobado con observaciones</option>
-                  <option value="Ingresados">Ingresados</option>
-                  <option value="Cancelados">Cancelados</option>
-                </select>
-              </label>
-
-              <label>
-                <span>Desde</span>
-                <input
-                  type="date"
-                  value={batchSummaryFrom}
-                  onChange={(event) => onBatchSummaryFromChange(event.target.value)}
-                />
-              </label>
-
-              <label>
-                <span>Hasta</span>
-                <input
-                  type="date"
-                  value={batchSummaryTo}
-                  onChange={(event) => onBatchSummaryToChange(event.target.value)}
-                />
-              </label>
-
-              <button type="button" className="visual-outline-button" onClick={resetBatchFilters}>
-                Limpiar filtros
-              </button>
-            </div>
-            <div className="printshop-notification-filters" aria-label="Filtros operativos de lotes">
-              <button type="button" className={onlyMyBatches ? "active" : ""} onClick={() => setOnlyMyBatches((current) => !current)}>
-                Asignados a mí
-              </button>
-              <button type="button" className={onlyBatchNews ? "active" : ""} onClick={() => setOnlyBatchNews((current) => !current)}>
-                Con novedades {notificationEntityIds.size > 0 ? `(${notificationEntityIds.size})` : ""}
-              </button>
-            </div>
-
-            {loadingBatches ? (
-              <div className="printshop-empty-catalog">
-                <div><PrintshopIcon name="batches" /></div>
-                <h3>Cargando lotes...</h3>
-                <p>Estamos consultando las producciones registradas.</p>
+    <PrintshopRequestsShell Icon={PrintshopIcon} tabs={tabs} activeSection="batches" onNavigate={onNavigate}
+      headerActions={headerActions} onSearch={searchBatches} searchPlaceholder="Buscar folio, producto o responsable…">
+      <section className="batch-management" aria-label="Lotes de producción">
+        {usersError && <div className="form-error" role="alert">{usersError}</div>}
+        {!batchFocusOpen ? (
+          <>
+            <KpiStrip Icon={RequestsIcon} metrics={metrics} label="Indicadores de lotes de producción" />
+            {batchMessage && <div className="message-box" role="status">{batchMessage}</div>}
+            <DashboardPanel Icon={RequestsIcon} title="Lotes registrados" icon="batches" description={null}
+              action={showMetrics && <span className="md-badge" data-tone="blue">{visibleProductionBatches.length} {visibleProductionBatches.length === 1 ? "lote" : "lotes"}</span>}>
+              <div className="batch-management-toolbar">
+                <ManagementFilter Icon={RequestsIcon} field={{ key: "search", label: "Buscar lote o producto", value: batchSearchTerm, onChange: setBatchSearchTerm }} />
+                <ManagementFilter Icon={RequestsIcon} field={{ key: "status", label: "Todos los estados", value: batchStatusFilter,
+                  options: statusOptions.map((value) => ({ value, label: value })), onChange: setBatchStatusFilter }} />
+                <ManagementFilter Icon={RequestsIcon} field={{ key: "from", type: "date", label: "Desde", value: batchSummaryFrom, onChange: onBatchSummaryFromChange }} />
+                <ManagementFilter Icon={RequestsIcon} field={{ key: "to", type: "date", label: "Hasta", value: batchSummaryTo, onChange: onBatchSummaryToChange }} />
+                <button type="button" className="md-button" onClick={resetBatchFilters}><RequestsIcon name="refresh" />Limpiar filtros</button>
               </div>
-            ) : productionBatches.length === 0 ? (
-              <div className="printshop-empty-catalog">
-                <div><PrintshopIcon name="batches" /></div>
-                <h3>Aún no hay lotes de producción</h3>
-                <p>
-                  Crea el primer lote para producir libros y conectarlo con el inventario terminado.
-                </p>
-              </div>
-            ) : visibleProductionBatches.length === 0 ? (
-              <div className="printshop-empty-catalog">
-                <div>⌕</div>
-                <h3>No hay lotes con estos filtros</h3>
-                <p>Ajusta la búsqueda, estado o periodo para volver a ver producciones.</p>
-              </div>
-            ) : (
-              <div className="printshop-table-wrap">
-                <table className="printshop-table printshop-batches-table batch-list-table">
-                  <thead>
-                    <tr>
-                      <th>Folio</th>
-                      <th>Producto</th>
-                      <th>Fecha de creación</th>
-                      <th>Progreso</th>
-                      <th>Producción</th>
-                      <th>Estado</th>
-                      <th>Acciones</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {visibleProductionBatches.map((batch) => {
-                      const tone = getBatchStatusTone(batch.status);
-                      const inventoryReady =
-                        batch.inventoryApplied === true
-                        || normalizeProductionBatchStatus(batch.status) === BATCH_STATUS.INVENTORIED;
-                      const canSendToInventory =
-                        canManageOperations && canBatchEnterInventory(batch);
-                      const nextStage = getNextBatchStage(batch.status);
-                      const currentUserIsAuditor = matchesCurrentUser(
-                        batch.auditorUid,
-                        batch.auditorEmail,
-                        batch.auditorName
-                      );
-                      const canQuickAdvance = Boolean(
-                        nextStage
-                        && canManageOperations
-                        && (isAdmin || !currentUserIsAuditor)
-                        && !(nextStage === BATCH_STATUS.BINDING
-                          && Number(batch.producedQuantity || 0) <= 0)
-                      );
+              <QuickFilterChips Icon={RequestsIcon} filters={[
+                { key: "mine", icon: "users", label: "Asignados a mí", active: onlyMyBatches, onToggle: () => setOnlyMyBatches((current) => !current) },
+                { key: "news", icon: "alert", label: `Con novedades${notificationEntityIds.size ? ` (${notificationEntityIds.size})` : ""}`,
+                  active: onlyBatchNews, onToggle: () => setOnlyBatchNews((current) => !current) },
+              ]} />
 
-                      return (
-                        <tr
-                          key={batch.id}
-                          className={`${selectedBatchId === batch.id ? "selected-product-row" : ""} ${notificationEntityIds.has(batch.id) ? "printshop-row-has-notification" : ""}`.trim()}
-                        >
-                          <td className="batch-folio-cell">
-                            <strong>{batch.folio}</strong>
-                            {notificationEntityIds.has(batch.id) && (
-                              <span className="printshop-new-indicator">
-                                {qualityAuditNotificationIds.has(batch.id) ? "Novedad de auditoría" : "Novedad de producción"}
-                              </span>
-                            )}
-                          </td>
-                          <td className="batch-product-cell">
-                            <strong>{batch.productName}</strong>
-                            <span>{batch.level || "No aplica"} - {batch.unit || "Libro"}</span>
-                          </td>
-                          <td>{formatDate(batch.createdAt)}</td>
-                          <td className="batch-progress-cell">
-                            <span>{getBatchProgress(batch)}%</span>
-                            <ProgressBar value={getBatchProgress(batch)} tone={tone} />
-                          </td>
-                          <td className="batch-production-cell">
-                            <span>{Number(batch.plannedQuantity || 0)} planeado</span>
-                            <span className="approved">{Number(batch.approvedQuantity || 0)} aprobado</span>
-                            <span className="rejected">{Number(batch.rejectedQuantity || 0)} rechazo</span>
-                          </td>
-                          <td>
-                            <StatusBadge tone={inventoryReady ? "green" : tone}>
-                              {inventoryReady ? "Ingresado" : batch.status || "Planeado"}
-                            </StatusBadge>
-                          </td>
-                          <td>
-                            <div className="printshop-product-actions batch-actions">
-                              <button type="button" onClick={() => openBatchDetails(batch)}>
-                                Detalles
-                              </button>
-                              {nextStage && (
-                                <button
-                                  type="button"
-                                  className="batch-quick-advance"
-                                  onClick={() => onAdvanceProductionBatch(
-                                    batch,
-                                    nextStage,
-                                    batch.producedQuantity
+              {loadingBatches ? <LoadingSkeleton>Cargando lotes…</LoadingSkeleton>
+                : batchesError ? <DashboardError message={batchesError} onRetry={onRetry} />
+                : !productionBatches.length ? <EmptyState>Aún no hay lotes de producción.</EmptyState>
+                : !visibleProductionBatches.length ? <EmptyState>No hay lotes con estos filtros.</EmptyState>
+                : (
+                  <div className="rm-table-scroll" tabIndex={0} role="region" aria-label="Tabla de lotes">
+                    <table className="rm-table batch-management-table">
+                      <thead>
+                        <tr>
+                          <th>Folio</th>
+                          <th>Producto</th>
+                          <th>Fecha de creación</th>
+                          <th>Progreso</th>
+                          <th>Producción</th>
+                          <th>Estado</th>
+                          <th>Acciones</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {visibleProductionBatches.map((batch) => {
+                          const tone = getBatchStatusTone(batch.status);
+                          const inventoryReady =
+                            batch.inventoryApplied === true
+                            || normalizeProductionBatchStatus(batch.status) === BATCH_STATUS.INVENTORIED;
+                          const canSendToInventory =
+                            canManageOperations && canBatchEnterInventory(batch);
+                          const nextStage = getNextBatchStage(batch.status);
+                          const currentUserIsAuditor = matchesCurrentUser(
+                            batch.auditorUid,
+                            batch.auditorEmail,
+                            batch.auditorName
+                          );
+                          const canQuickAdvance = Boolean(
+                            nextStage
+                            && canManageOperations
+                            && (isAdmin || !currentUserIsAuditor)
+                            && !(nextStage === BATCH_STATUS.BINDING
+                              && Number(batch.producedQuantity || 0) <= 0)
+                          );
+
+                          return (
+                            <tr
+                              key={batch.id}
+                              data-selected={selectedBatchId === batch.id}
+                            >
+                              <td className="batch-folio-cell">
+                                <strong>{batch.folio}</strong>
+                                {notificationEntityIds.has(batch.id) && (
+                                  <span className="md-badge" data-tone="blue">
+                                    {qualityAuditNotificationIds.has(batch.id) ? "Novedad de auditoría" : "Novedad de producción"}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="batch-product-cell">
+                                <strong>{batch.productName}</strong>
+                                <span>{batch.level || "No aplica"} - {batch.unit || "Libro"}</span>
+                              </td>
+                              <td>{formatDate(batch.createdAt)}</td>
+                              <td className="batch-progress-cell">
+                                <span>{getBatchProgress(batch)}%</span>
+                                <ProgressBar value={getBatchProgress(batch)} tone={tone} />
+                              </td>
+                              <td className="batch-production-cell">
+                                <span>{Number(batch.plannedQuantity || 0)} planeado</span>
+                                <span className="approved">{Number(batch.approvedQuantity || 0)} aprobado</span>
+                                <span className="rejected">{Number(batch.rejectedQuantity || 0)} rechazo</span>
+                              </td>
+                              <td>
+                                <DashboardStatusBadge tone={inventoryReady ? "green" : tone}>
+                                  {inventoryReady ? "Ingresado" : batch.status || "Planeado"}
+                                </DashboardStatusBadge>
+                              </td>
+                              <td>
+                                <div className="batch-management-actions">
+                                  <button type="button" className="md-button" onClick={() => openBatchDetails(batch)}>
+                                    Detalles
+                                  </button>
+                                  {nextStage && (
+                                    <button
+                                      type="button"
+                                      className="md-button"
+                                      onClick={() => onAdvanceProductionBatch(
+                                        batch,
+                                        nextStage,
+                                        batch.producedQuantity
+                                      )}
+                                      disabled={!canQuickAdvance || savingBatch}
+                                      title={getBatchStageActionLabel(batch.status)}
+                                    >
+                                      Avanzar
+                                    </button>
                                   )}
-                                  disabled={!canQuickAdvance || savingBatch}
-                                  title={getBatchStageActionLabel(batch.status)}
-                                >
-                                  Avanzar
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => onPrepareBatchSupplyMovement(batch)}
-                                title="Preparar salida de insumo vinculada a este lote"
-                              >
-                                Insumos
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onSendBatchToInventory(batch)}
-                                disabled={!canSendToInventory || closingBatchId === batch.id}
-                                title={
-                                  canSendToInventory
-                                    ? "Ingresar cantidad producida al inventario"
-                                    : "Requiere calidad aprobada, avance al 100 %, producción mayor que cero y no haber sido ingresado"
-                                }
-                              >
-                                {closingBatchId === batch.id ? "Ingresando..." : "Ingresar"}
-                              </button>
-                              {isAdmin && (
-                                <button
-                                  type="button"
-                                  className="danger-table-button"
-                                  onClick={() => onSoftDeleteBatch(batch)}
-                                  disabled={deletingBatchId === batch.id}
-                                >
-                                  {deletingBatchId === batch.id ? "Eliminando..." : "Eliminar"}
-                                </button>
-                              )}
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-                <div className="batch-list-footer">
+                                  <button
+                                    type="button"
+                                    className="md-button"
+                                    onClick={() => onPrepareBatchSupplyMovement(batch)}
+                                    title="Preparar salida de insumo vinculada a este lote"
+                                  >
+                                    Insumos
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="md-button"
+                                    onClick={() => onSendBatchToInventory(batch)}
+                                    disabled={!canSendToInventory || closingBatchId === batch.id}
+                                    title={
+                                      canSendToInventory
+                                        ? "Ingresar cantidad producida al inventario"
+                                        : "Requiere calidad aprobada, avance al 100 %, producción mayor que cero y no haber sido ingresado"
+                                    }
+                                  >
+                                    {closingBatchId === batch.id ? "Ingresando..." : "Ingresar"}
+                                  </button>
+                                  {isAdmin && (
+                                    <button
+                                      type="button"
+                                      className="md-button batch-danger"
+                                      onClick={() => onSoftDeleteBatch(batch)}
+                                      disabled={deletingBatchId === batch.id}
+                                    >
+                                      {deletingBatchId === batch.id ? "Eliminando..." : "Eliminar"}
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                    <div className="batch-list-footer">
+                      <span>
+                        Mostrando {visibleProductionBatches.length} de {productionBatches.length} lotes
+                      </span>
+                    </div>
+                  </div>
+                )}
+            </DashboardPanel>
+            <div className="batch-management-secondary">
+              <DashboardPanel Icon={RequestsIcon} title="Inventario terminado" icon="inventory" description={null} action={<span className="md-badge" data-tone="blue">{inventoryItems.length} productos</span>}>
+                <div className="batch-inventory-link">
+                  <div>
+                    <p>
+                      Cuando un lote tenga cantidad aprobada, presiona “Ingresar”. El sistema sumará
+                      esa cantidad al inventario terminado y creará un movimiento automático de entrada.
+                    </p>
+                  </div>
+                  <button type="button" className="md-button" onClick={onOpenInventory}>
+                    Ver inventario terminado
+                  </button>
+                </div>
+              </DashboardPanel>
+
+          {isAdmin && replenishmentControls.length > 0 && (
+            <DashboardPanel Icon={RequestsIcon} title="Reposición automática suprimida" icon="warning" description={null}>
+              {replenishmentControls.map((control) => (
+                <div key={control.id} className="printshop-form-actions">
                   <span>
-                    Mostrando {visibleProductionBatches.length} de {productionBatches.length} lotes
+                    {control.productName
+                      || inventoryProducts.find((product) => product.id === control.id)?.name
+                      || control.id}
+                    {control.suppressionReason ? ` — ${control.suppressionReason}` : ""}
                   </span>
-                </div>
-              </div>
-            )}
-          </Panel>
-
-          <Panel title="Relación con inventario terminado" icon="▣" actionLabel={`${inventoryItems.length} inventarios`}>
-            <div className="batch-inventory-helper">
-              <div>
-                <strong>Cómo funciona</strong>
-                <p>
-                  Cuando un lote tenga cantidad aprobada, presiona “Ingresar”. El sistema sumará
-                  esa cantidad al inventario terminado y creará un movimiento automático de entrada.
-                </p>
-              </div>
-              <button type="button" className="visual-outline-button" onClick={onOpenInventory}>
-                Ver inventario terminado
-              </button>
-            </div>
-          </Panel>
-
-          <div id="batch-supply-consumption-panel">
-            <Panel
-              title="Consumo de insumos del lote"
-              icon="▥"
-              actionLabel={selectedBatch ? selectedBatch.folio : "Selecciona lote"}
-            >
-            {!selectedBatch ? (
-              <div className="empty-state small">
-                <div><PrintshopIcon name="supplies" /></div>
-                <p>Selecciona un lote para ver los insumos vinculados a su producción.</p>
-              </div>
-            ) : selectedBatchConsumption.rows.length === 0 ? (
-              <div className="batch-supply-empty">
-                <div>
-                  <strong>Sin consumos vinculados</strong>
-                  <p>
-                    Registra salidas o mermas de insumos relacionadas con el lote {selectedBatch.folio}
-                    para calcular rendimiento y aprovechamiento.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  className="visual-primary-button"
-                  onClick={() => onPrepareBatchSupplyMovement(selectedBatch)}
-                >
-                  Registrar salida de insumo
-                </button>
-              </div>
-            ) : (
-              <div className="batch-supply-consumption">
-                <div className="batch-supply-summary">
-                  <CatalogMetric
-                    tone="blue"
-                    icon="≈"
-                    label="Capacidad estimada"
-                    value={selectedBatchConsumption.estimatedCapacity || "Sin rendimiento"}
-                  />
-                  <CatalogMetric
-                    tone="green"
-                    icon="✓"
-                    label="Producción real"
-                    value={selectedBatchConsumption.actualProduction}
-                  />
-                  <CatalogMetric
-                    tone={selectedBatchConsumption.difference < 0 ? "red" : "teal"}
-                    icon="∆"
-                    label="Diferencia"
-                    value={selectedBatchConsumption.estimatedCapacity ? selectedBatchConsumption.difference : "Sin rendimiento"}
-                  />
-                  <CatalogMetric
-                    tone={selectedBatchConsumption.wastePercent > 0 ? "orange" : "green"}
-                    icon="%"
-                    label="Merma estimada"
-                    value={selectedBatchConsumption.estimatedCapacity ? `${selectedBatchConsumption.wastePercent}%` : "Sin rendimiento"}
-                  />
-                </div>
-
-                <div className="printshop-table-wrap">
-                  <table className="printshop-table batch-supply-table">
-                    <thead>
-                      <tr>
-                        <th>Insumo</th>
-                        <th>Usado neto</th>
-                        <th>Salida / merma / dev.</th>
-                        <th>Rendimiento</th>
-                        <th>Esperado</th>
-                        <th>Real</th>
-                        <th>Diferencia</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {selectedBatchConsumption.rows.map((row) => (
-                        <tr key={row.supplyId || row.supplyName}>
-                          <td>
-                            <strong>{row.supplyName}</strong>
-                            <small>{row.category || "Sin categoría"}</small>
-                          </td>
-                          <td>
-                            {row.netQuantity} {row.stockUnit}
-                            <small>{row.movementCount} movimiento(s)</small>
-                          </td>
-                          <td>
-                            <span>Salida: {row.salida}</span>
-                            <small>Merma: {row.merma} - Dev.: {row.devolucion}</small>
-                          </td>
-                          <td>
-                            {row.hasProductRecipe ? (
-                              <>
-                                {row.recipeQuantityPerUnit} {row.recipeUnit}
-                                <small>por {selectedBatch?.unit || "unidad"}</small>
-                                <small>
-                                  Usado: {Math.round(Number(row.usedRecipeQuantity || 0) * 100) / 100} {row.recipeUnit}
-                                </small>
-                              </>
-                            ) : row.expectedYield > 0 ? (
-                              <>
-                                {row.expectedYield} {row.expectedYieldUnit}
-                                <small>por {row.stockUnit.toLowerCase()}</small>
-                              </>
-                            ) : (
-                              <span className="printshop-muted-text">Sin receta</span>
-                            )}
-                          </td>
-                          <td>{row.expectedProduction || "Sin rendimiento"}</td>
-                          <td>{row.actualProduction}</td>
-                          <td>
-                            {row.expectedProduction ? (
-                              <StatusBadge tone={row.difference < 0 ? "red" : "green"}>
-                                {row.difference}
-                              </StatusBadge>
-                            ) : (
-                              <span className="printshop-muted-text">Sin rendimiento</span>
-                            )}
-                            {row.wastePercent > 0 && <small>{row.wastePercent}% estimado</small>}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-
-                <div className="batch-supply-actions">
                   <button
                     type="button"
-                    className="visual-primary-button"
-                    onClick={() => onPrepareBatchSupplyMovement(selectedBatch)}
+                    className="md-button"
+                    onClick={() => onReactivateReplenishment(control.id)}
+                    disabled={reactivatingProductId === control.id}
                   >
-                    Registrar otra salida
+                    {reactivatingProductId === control.id ? "Reactivando..." : "Reactivar reposición"}
+                  </button>
+                </div>
+              ))}
+            </DashboardPanel>
+          )}
+
+          {isAdmin && (
+            <details className="md-panel batch-capacity">
+              <summary><strong>Capacidad automática de producción</strong></summary>
+              <div className="batch-management-form">
+                <label>
+                  <span>Unidades por jornada (predeterminado)</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={productionSettings.defaultUnitsPerWorkday || 0}
+                    onChange={(event) => onUpdateProductionSetting("defaultUnitsPerWorkday", event.target.value)}
+                  />
+                </label>
+                <label>
+                  <span>Minutos de revisión de calidad</span>
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={productionSettings.qualityReviewMinutes || 0}
+                    onChange={(event) => onUpdateProductionSetting("qualityReviewMinutes", event.target.value)}
+                  />
+                </label>
+                {productionCategories.map((category) => (
+                  <label key={category}>
+                    <span>{category}: unidades por jornada</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      value={productionSettings.capacityByCategory?.[category] || 0}
+                      onChange={(event) => onUpdateProductionSetting("capacityByCategory", event.target.value, category)}
+                    />
+                  </label>
+                ))}
+                {inventoryProducts.map((product) => (
+                  <label key={product.id}>
+                    <span>{product.name}: capacidad específica</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      value={productionSettings.capacityByProduct?.[product.id] || 0}
+                      onChange={(event) => onUpdateProductionSetting("capacityByProduct", event.target.value, product.id)}
+                    />
+                  </label>
+                ))}
+                <div className="printshop-form-actions full">
+                  <button
+                    type="button"
+                    className="md-button md-primary"
+                    onClick={onSaveProductionSettings}
+                    disabled={savingProductionSettings}
+                  >
+                    {savingProductionSettings ? "Guardando..." : "Guardar capacidad"}
                   </button>
                 </div>
               </div>
-            )}
-            </Panel>
-          </div>
-        </div>
-
-        <aside className="printshop-batches-side">
-          {batchFocusOpen && (
-            <div className="printshop-focused-header">
-              <button type="button" className="visual-outline-button" onClick={closeBatchFocus}>
-                ← Regresar a lotes
-              </button>
-              <span>{isBatchDetailMode ? "Vista enfocada de detalle" : selectedBatch ? "Vista enfocada de edicion" : "Vista enfocada de alta"}</span>
-            </div>
+            </details>
           )}
 
-          <Panel
-            title={isBatchDetailMode ? "Detalle de lote" : selectedBatch ? "Editar lote" : "Nuevo lote"}
-            icon={selectedBatch ? "✎" : "＋"}
-            actionLabel={selectedBatch ? "Editando" : "Alta"}
-          >
-            {selectedBatch && (
-              <>
-                <ol className="batch-stage-stepper" aria-label="Etapas del lote">
-                  {operationalBatchStages.map((stage, index) => (
-                    <li
-                      key={stage}
-                      className={index === currentStageIndex
-                        ? "current"
-                        : index < currentStageIndex
-                          ? "completed"
-                          : ""}
-                    >
-                      <span>{index + 1}</span>
-                      <small>{stage === BATCH_STATUS.INVENTORIED ? "Terminado" : stage}</small>
-                    </li>
-                  ))}
-                </ol>
-                <div className="batch-context-actions">
-                  {selectedNextStage && canEditProductionFields && (
-                    <button
-                      type="button"
-                      className="visual-primary-button"
-                      disabled={savingBatch
-                        || (selectedNextStage === BATCH_STATUS.BINDING
-                          && Number(batchForm.producedQuantity || 0) <= 0)}
-                      onClick={() => onAdvanceProductionBatch(
-                        selectedBatch,
-                        selectedNextStage,
-                        batchForm.producedQuantity
-                      )}
-                    >
-                      {getBatchStageActionLabel(selectedBatch.status)}
-                    </button>
-                  )}
-                  {normalizedSelectedStatus === BATCH_STATUS.QUALITY_REVIEW && canEditQualityFields && (
-                    <>
+            </div>
+          </>
+        ) : (
+          <div className="batch-management-detail" ref={batchEditorRef} tabIndex={-1}>
+            <DashboardPanel
+              Icon={RequestsIcon}
+              title={isBatchDetailMode ? "Detalle de lote" : selectedBatch ? "Editar lote" : "Nuevo lote"}
+              icon={selectedBatch ? "edit" : "plus"}
+              description={selectedBatch?.folio || null}
+            >
+              {selectedBatch && (
+                <>
+                  <ol className="batch-stage-stepper" aria-label="Etapas del lote">
+                    {operationalBatchStages.map((stage, index) => (
+                      <li
+                        key={stage}
+                        className={index === currentStageIndex
+                          ? "current"
+                          : index < currentStageIndex
+                            ? "completed"
+                            : ""}
+                      >
+                        <span>{index + 1}</span>
+                        <small>{stage === BATCH_STATUS.INVENTORIED ? "Terminado" : stage}</small>
+                      </li>
+                    ))}
+                  </ol>
+                  <div className="batch-context-actions">
+                    {selectedNextStage && canEditProductionFields && (
                       <button
                         type="button"
-                        className="visual-primary-button"
-                        disabled={savingBatch}
-                        onClick={() => onReviewProductionBatch(QUALITY_STATUS.APPROVED)}
+                        className="md-button md-primary"
+                        disabled={savingBatch
+                          || (selectedNextStage === BATCH_STATUS.BINDING
+                            && Number(batchForm.producedQuantity || 0) <= 0)}
+                        onClick={() => onAdvanceProductionBatch(
+                          selectedBatch,
+                          selectedNextStage,
+                          batchForm.producedQuantity
+                        )}
                       >
-                        Aprobar lote
+                        {getBatchStageActionLabel(selectedBatch.status)}
                       </button>
+                    )}
+                    {normalizedSelectedStatus === BATCH_STATUS.QUALITY_REVIEW && canEditQualityFields && (
+                      <>
+                        <button
+                          type="button"
+                          className="md-button md-primary"
+                          disabled={savingBatch}
+                          onClick={() => onReviewProductionBatch(QUALITY_STATUS.APPROVED)}
+                        >
+                          Aprobar lote
+                        </button>
+                        <button
+                          type="button"
+                          className="md-button batch-danger"
+                          disabled={savingBatch}
+                          onClick={() => onReviewProductionBatch(QUALITY_STATUS.REJECTED)}
+                        >
+                          Registrar incidencia / Rechazar
+                        </button>
+                      </>
+                    )}
+                    {canManageOperations
+                      && !selectedInventoryLocked
+                      && !selectedIsAuditor
+                      && !selectedIsResponsible && (
                       <button
                         type="button"
-                        className="danger-table-button"
-                        disabled={savingBatch}
-                        onClick={() => onReviewProductionBatch(QUALITY_STATUS.REJECTED)}
+                        className="md-button"
+                        onClick={() => {
+                          setTakeoverRole("responsible");
+                          setTakeoverReason("");
+                          setTakeoverError("");
+                        }}
                       >
-                        Registrar incidencia / Rechazar
+                        Tomar lote
                       </button>
-                    </>
-                  )}
-                  {canManageOperations
-                    && !selectedInventoryLocked
-                    && !selectedIsAuditor
-                    && !selectedIsResponsible && (
-                    <button
-                      type="button"
-                      className="visual-outline-button"
-                      onClick={() => {
-                        setTakeoverRole("responsible");
-                        setTakeoverReason("");
-                        setTakeoverError("");
-                      }}
-                    >
-                      Tomar lote
-                    </button>
-                  )}
-                  {canManageOperations
-                    && normalizedSelectedStatus === BATCH_STATUS.QUALITY_REVIEW
-                    && !selectedIsResponsible
-                    && !selectedIsAuditor && (
-                    <button
-                      type="button"
-                      className="visual-outline-button"
-                      onClick={() => {
-                        setTakeoverRole("auditor");
-                        setTakeoverReason("");
-                        setTakeoverError("");
-                      }}
-                    >
-                      Tomar auditoría
-                    </button>
-                  )}
-                </div>
-              </>
-            )}
-            <form className="printshop-product-form" onSubmit={onSaveProductionBatch}>
-              <label className="full">
-                <span>Producto</span>
-                <select
-                  name="productId"
-                  value={batchForm.productId}
-                  onChange={onBatchInputChange}
-                  disabled={!canEditAdministrativeFields || inventoryProducts.length === 0}
-                >
-                  <option value="">Seleccionar libro</option>
-                  {inventoryProducts.map((product) => (
-                    <option key={product.id} value={product.id}>
-                      {product.name} - {product.level || "No aplica"}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label>
-                <span>Cantidad planeada</span>
-                <input
-                  type="number"
-                  name="plannedQuantity"
-                  min="0"
-                  value={batchForm.plannedQuantity}
-                  onChange={onBatchNumberInputChange}
-                  disabled={!canEditAdministrativeFields}
-                />
-              </label>
-
-              <label>
-                <span>Cantidad producida</span>
-                <input
-                  type="number"
-                  name="producedQuantity"
-                  min="0"
-                  value={batchForm.producedQuantity}
-                  onChange={onBatchNumberInputChange}
-                  disabled={!canEditProductionFields}
-                />
-              </label>
-
-              <label>
-                <span>Aprobados</span>
-                <input
-                  type="number"
-                  name="approvedQuantity"
-                  min="0"
-                  value={batchForm.approvedQuantity}
-                  onChange={onBatchNumberInputChange}
-                  disabled={!canEditQualityFields}
-                />
-              </label>
-
-              <label>
-                <span>Rechazados</span>
-                <input
-                  type="number"
-                  name="rejectedQuantity"
-                  min="0"
-                  value={batchForm.rejectedQuantity}
-                  onChange={onBatchNumberInputChange}
-                  disabled={!canEditQualityFields}
-                />
-              </label>
-
-              <label className="full">
-                <span>Estado</span>
-                <select
-                  name="status"
-                  value={batchForm.status}
-                  onChange={onBatchInputChange}
-                  disabled={selectedInventoryLocked || !canEditAdministrativeFields}
-                >
-                  {availableStatusOptions.map((status) => (
-                    <option key={status}>{status}</option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="full">
-                <span>Responsable de producción</span>
-                <select
-                  name="responsibleUid"
-                  value={batchForm.responsibleUid}
-                  onChange={onBatchInputChange}
-                  disabled={!canEditAdministrativeFields || loadingUsers}
-                >
-                  <option value="">
-                    {loadingUsers ? "Cargando usuarios..." : "Seleccionar responsable"}
-                  </option>
-                  {activeUsers.map((person) => (
-                    <option key={person.uid || person.id} value={person.uid || person.id}>
-                      {person.name} - {person.email || "sin correo"}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="full">
-                <span>Auditor de calidad</span>
-                <select
-                  name="auditorUid"
-                  value={batchForm.auditorUid}
-                  onChange={onBatchInputChange}
-                  disabled={!canEditAdministrativeFields || loadingUsers}
-                >
-                  <option value="">
-                    {loadingUsers ? "Cargando usuarios..." : "Seleccionar auditor"}
-                  </option>
-                  {activeUsers.map((person) => (
-                    <option key={person.uid || person.id} value={person.uid || person.id}>
-                      {person.name} - {person.email || "sin correo"}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              {(selectedBatch?.automatic === true || selectedBatch?.origin === "automatic") && (
-                <div className="batch-role-summary full">
-                  <span>Origen automático · Reposición de inventario</span>
-                  <strong>
-                    Stock detectado {Number(selectedBatch.detectedStock || 0)} · proyectado {Number(selectedBatch.projectedStock || 0)} · ideal {Number(selectedBatch.idealStockUsed || 0)}
-                  </strong>
-                  {selectedBatch.assignmentReason && <small>{selectedBatch.assignmentReason}</small>}
-                </div>
-              )}
-
-              {selectedBatchId && (
-                <div className="batch-role-summary full">
-                  <span>Tu rol en este lote</span>
-                  <strong>
-                    {selectedRole === "admin"
-                      ? "Administrador"
-                      : selectedRole === "responsible"
-                        ? "Responsable de producción"
-                        : selectedRole === "auditor"
-                          ? "Auditor de calidad"
-                          : selectedRole === "production-operator"
-                            ? "Colaborador operativo · puede continuar"
-                            : selectedRole === "quality-operator"
-                              ? "Auditor autorizado · puede continuar"
-                              : "Solo lectura"}
-                  </strong>
-                </div>
-              )}
-
-              <label>
-                <span>Inicio</span>
-                <input
-                  type="date"
-                  name="startDate"
-                  value={batchForm.startDate}
-                  onChange={onBatchInputChange}
-                  disabled={!canEditAdministrativeFields}
-                />
-              </label>
-
-              <label>
-                <span>Entrega estimada</span>
-                <input
-                  type="date"
-                  name="dueDate"
-                  value={batchForm.dueDate}
-                  onChange={onBatchInputChange}
-                  disabled={!canEditAdministrativeFields}
-                />
-              </label>
-
-              <label className="full">
-                <span>Notas</span>
-                <textarea
-                  name="notes"
-                  value={batchForm.notes}
-                  onChange={onBatchInputChange}
-                  placeholder="Ej. Lote urgente para reponer stock bajo de Journey A1."
-                  disabled={!canEditAdministrativeFields}
-                />
-              </label>
-
-              <div className="batch-quality-box full">
-                <div className="batch-quality-header">
-                  <div>
-                    <strong>Revisión de calidad</strong>
-                    <p>Completa esta revisión antes de aprobar o ingresar el lote al inventario.</p>
+                    )}
+                    {canManageOperations
+                      && normalizedSelectedStatus === BATCH_STATUS.QUALITY_REVIEW
+                      && !selectedIsResponsible
+                      && !selectedIsAuditor && (
+                      <button
+                        type="button"
+                        className="md-button"
+                        onClick={() => {
+                          setTakeoverRole("auditor");
+                          setTakeoverReason("");
+                          setTakeoverError("");
+                        }}
+                      >
+                        Tomar auditoría
+                      </button>
+                    )}
                   </div>
-                  <StatusBadge tone={getQualityStatusTone(batchForm.qualityStatus)}>
-                    {batchForm.qualityStatus || "Pendiente"}
-                  </StatusBadge>
-                </div>
-
-                <div className="batch-quality-checklist">
-                  {normalizeBatchQualityChecklist(batchForm.qualityChecklist).map((item) => (
-                    <label key={item.id} className={item.checked ? "checked" : ""}>
-                      <input
-                        type="checkbox"
-                        checked={item.checked}
-                        onChange={() => onQualityChecklistToggle(item.id)}
-                        disabled={!canEditQualityFields}
-                      />
-                      <span>{item.label}</span>
-                    </label>
-                  ))}
-                </div>
-
-                <label className="batch-quality-field">
-                  <span>Resultado de calidad</span>
+                </>
+              )}
+              <form className="batch-management-form" onSubmit={onSaveProductionBatch}>
+                <label className="full">
+                  <span>Producto</span>
                   <select
-                    name="qualityStatus"
-                    value={batchForm.qualityStatus}
+                    name="productId"
+                    value={batchForm.productId}
                     onChange={onBatchInputChange}
-                    disabled={!canEditQualityFields}
+                    disabled={!canEditAdministrativeFields || inventoryProducts.length === 0}
                   >
-                    {qualityStatuses.map((status) => (
+                    <option value="">Seleccionar libro</option>
+                    {inventoryProducts.map((product) => (
+                      <option key={product.id} value={product.id}>
+                        {product.name} - {product.level || "No aplica"}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label>
+                  <span>Cantidad planeada</span>
+                  <input
+                    type="number"
+                    name="plannedQuantity"
+                    min="0"
+                    value={batchForm.plannedQuantity}
+                    onChange={onBatchNumberInputChange}
+                    disabled={!canEditAdministrativeFields}
+                  />
+                </label>
+
+                <label>
+                  <span>Cantidad producida</span>
+                  <input
+                    type="number"
+                    name="producedQuantity"
+                    min="0"
+                    value={batchForm.producedQuantity}
+                    onChange={onBatchNumberInputChange}
+                    disabled={!canEditProductionFields}
+                  />
+                </label>
+
+                <label>
+                  <span>Aprobados</span>
+                  <input
+                    type="number"
+                    name="approvedQuantity"
+                    min="0"
+                    value={batchForm.approvedQuantity}
+                    onChange={onBatchNumberInputChange}
+                    disabled={!canEditQualityFields}
+                  />
+                </label>
+
+                <label>
+                  <span>Rechazados</span>
+                  <input
+                    type="number"
+                    name="rejectedQuantity"
+                    min="0"
+                    value={batchForm.rejectedQuantity}
+                    onChange={onBatchNumberInputChange}
+                    disabled={!canEditQualityFields}
+                  />
+                </label>
+
+                <label className="full">
+                  <span>Estado</span>
+                  <select
+                    name="status"
+                    value={batchForm.status}
+                    onChange={onBatchInputChange}
+                    disabled={selectedInventoryLocked || !canEditAdministrativeFields}
+                  >
+                    {availableStatusOptions.map((status) => (
                       <option key={status}>{status}</option>
                     ))}
                   </select>
                 </label>
 
-                <label className="batch-quality-field">
-                  <span>Observaciones de calidad</span>
-                  <textarea
-                    name="qualityNotes"
-                    value={batchForm.qualityNotes}
+                <label className="full">
+                  <span>Responsable de producción</span>
+                  <select
+                    name="responsibleUid"
+                    value={batchForm.responsibleUid}
                     onChange={onBatchInputChange}
-                    placeholder="Ej. Se corrigieron dos portadas antes de aprobar el lote."
-                    disabled={!canEditQualityFields}
+                    disabled={!canEditAdministrativeFields || loadingUsers}
+                  >
+                    <option value="">
+                      {loadingUsers ? "Cargando usuarios..." : "Seleccionar responsable"}
+                    </option>
+                    {activeUsers.map((person) => (
+                      <option key={person.uid || person.id} value={person.uid || person.id}>
+                        {person.name} - {person.email || "sin correo"}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="full">
+                  <span>Auditor de calidad</span>
+                  <select
+                    name="auditorUid"
+                    value={batchForm.auditorUid}
+                    onChange={onBatchInputChange}
+                    disabled={!canEditAdministrativeFields || loadingUsers}
+                  >
+                    <option value="">
+                      {loadingUsers ? "Cargando usuarios..." : "Seleccionar auditor"}
+                    </option>
+                    {activeUsers.map((person) => (
+                      <option key={person.uid || person.id} value={person.uid || person.id}>
+                        {person.name} - {person.email || "sin correo"}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                {(selectedBatch?.automatic === true || selectedBatch?.origin === "automatic") && (
+                  <div className="batch-role-summary full">
+                    <span>Origen automático · Reposición de inventario</span>
+                    <strong>
+                      Stock detectado {Number(selectedBatch.detectedStock || 0)} · proyectado {Number(selectedBatch.projectedStock || 0)} · ideal {Number(selectedBatch.idealStockUsed || 0)}
+                    </strong>
+                    {selectedBatch.assignmentReason && <small>{selectedBatch.assignmentReason}</small>}
+                  </div>
+                )}
+
+                {selectedBatchId && (
+                  <div className="batch-role-summary full">
+                    <span>Tu rol en este lote</span>
+                    <strong>
+                      {selectedRole === "admin"
+                        ? "Administrador"
+                        : selectedRole === "responsible"
+                          ? "Responsable de producción"
+                          : selectedRole === "auditor"
+                            ? "Auditor de calidad"
+                            : selectedRole === "production-operator"
+                              ? "Colaborador operativo · puede continuar"
+                              : selectedRole === "quality-operator"
+                                ? "Auditor autorizado · puede continuar"
+                                : "Solo lectura"}
+                    </strong>
+                  </div>
+                )}
+
+                <label>
+                  <span>Inicio</span>
+                  <input
+                    type="date"
+                    name="startDate"
+                    value={batchForm.startDate}
+                    onChange={onBatchInputChange}
+                    disabled={!canEditAdministrativeFields}
                   />
                 </label>
-              </div>
 
-              {batchMessage && <div className="message-box full">{batchMessage}</div>}
+                <label>
+                  <span>Entrega estimada</span>
+                  <input
+                    type="date"
+                    name="dueDate"
+                    value={batchForm.dueDate}
+                    onChange={onBatchInputChange}
+                    disabled={!canEditAdministrativeFields}
+                  />
+                </label>
 
-              <div className="printshop-form-actions full">
-                {canCreateBatch && !isBatchDetailMode && selectedBatchId && (
-                  <button type="button" className="visual-outline-button" onClick={onResetBatchForm}>
-                    Nuevo lote
-                  </button>
-                )}
+                <label className="full">
+                  <span>Notas</span>
+                  <textarea
+                    name="notes"
+                    value={batchForm.notes}
+                    onChange={onBatchInputChange}
+                    placeholder="Ej. Lote urgente para reponer stock bajo de Journey A1."
+                    disabled={!canEditAdministrativeFields}
+                  />
+                </label>
 
-                <button
-                  type="submit"
-                  className="visual-primary-button"
-                  disabled={savingBatch || !canSaveBatch || inventoryProducts.length === 0}
-                >
-                  {savingBatch
-                    ? "Guardando..."
-                    : selectedBatchId
-                      ? "Guardar cambios"
-                      : "Crear lote"}
-                </button>
-              </div>
+                <div className="batch-quality-box full">
+                  <div className="batch-quality-header">
+                    <div>
+                      <strong>Revisión de calidad</strong>
+                      <p>Completa esta revisión antes de aprobar o ingresar el lote al inventario.</p>
+                    </div>
+                    <StatusBadge tone={getQualityStatusTone(batchForm.qualityStatus)}>
+                      {batchForm.qualityStatus || "Pendiente"}
+                    </StatusBadge>
+                  </div>
 
-              {inventoryProducts.length === 0 && (
-                <p className="inventory-side-help full">
-                  Primero crea productos de categoría Libro y tipo Producto terminado en el catálogo.
-                </p>
-              )}
-            </form>
-            {selectedBatch && (
-              <div className="batch-history-panel">
-                <h4>Historial del lote</h4>
-                {batchHistory.length === 0 ? (
-                  <p>Sin eventos nuevos. Lote anterior compatible con historial vacío.</p>
-                ) : (
-                  <ol>
-                    {batchHistory.map((event) => (
-                      <li key={event.id}>
-                        <strong>{formatBatchHistoryType(event.type)}</strong>
-                        <span>{event.previousStage && event.nextStage
-                          ? `${event.previousStage} → ${event.nextStage}`
-                          : event.previousName && event.newName
-                            ? `${event.previousName} → ${event.newName}`
-                            : event.qualityStatus || event.stage}</span>
-                        <small>
-                          {event.performedByName || "Sistema"} · {formatDate(event.performedAt)}
-                        </small>
-                        {event.reason && <small>Motivo: {event.reason}</small>}
-                      </li>
+                  <div className="batch-quality-checklist">
+                    {normalizeBatchQualityChecklist(batchForm.qualityChecklist).map((item) => (
+                      <label key={item.id} className={item.checked ? "checked" : ""}>
+                        <input
+                          type="checkbox"
+                          checked={item.checked}
+                          onChange={() => onQualityChecklistToggle(item.id)}
+                          disabled={!canEditQualityFields}
+                        />
+                        <span>{item.label}</span>
+                      </label>
                     ))}
-                  </ol>
+                  </div>
+
+                  <label className="batch-quality-field">
+                    <span>Resultado de calidad</span>
+                    <select
+                      name="qualityStatus"
+                      value={batchForm.qualityStatus}
+                      onChange={onBatchInputChange}
+                      disabled={!canEditQualityFields}
+                    >
+                      {qualityStatuses.map((status) => (
+                        <option key={status}>{status}</option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="batch-quality-field">
+                    <span>Observaciones de calidad</span>
+                    <textarea
+                      name="qualityNotes"
+                      value={batchForm.qualityNotes}
+                      onChange={onBatchInputChange}
+                      placeholder="Ej. Se corrigieron dos portadas antes de aprobar el lote."
+                      disabled={!canEditQualityFields}
+                    />
+                  </label>
+                </div>
+
+                {batchMessage && <div className="message-box full">{batchMessage}</div>}
+
+                <div className="printshop-form-actions full">
+                  {canCreateBatch && !isBatchDetailMode && selectedBatchId && (
+                    <button type="button" className="md-button" onClick={onResetBatchForm}>
+                      Nuevo lote
+                    </button>
+                  )}
+
+                  <button
+                    type="submit"
+                    className="md-button md-primary"
+                    disabled={savingBatch || !canSaveBatch || inventoryProducts.length === 0}
+                  >
+                    {savingBatch
+                      ? "Guardando..."
+                      : selectedBatchId
+                        ? "Guardar cambios"
+                        : "Crear lote"}
+                  </button>
+                </div>
+
+                {inventoryProducts.length === 0 && (
+                  <p className="inventory-side-help full">
+                    Primero crea productos de categoría Libro y tipo Producto terminado en el catálogo.
+                  </p>
                 )}
+              </form>
+              {selectedBatch && (
+                <div className="batch-history-panel">
+                  <h4>Historial del lote</h4>
+                  {batchHistory.length === 0 ? (
+                    <p>Sin eventos nuevos. Lote anterior compatible con historial vacío.</p>
+                  ) : (
+                    <ol>
+                      {batchHistory.map((event) => (
+                        <li key={event.id}>
+                          <strong>{formatBatchHistoryType(event.type)}</strong>
+                          <span>{event.previousStage && event.nextStage
+                            ? `${event.previousStage} → ${event.nextStage}`
+                            : event.previousName && event.newName
+                              ? `${event.previousName} → ${event.newName}`
+                              : event.qualityStatus || event.stage}</span>
+                          <small>
+                            {event.performedByName || "Sistema"} · {formatDate(event.performedAt)}
+                          </small>
+                          {event.reason && <small>Motivo: {event.reason}</small>}
+                        </li>
+                      ))}
+                    </ol>
+                  )}
+                </div>
+              )}
+            </DashboardPanel>
+            {selectedBatch && (
+              <div id="batch-supply-consumption-panel">
+                <DashboardPanel
+                  Icon={RequestsIcon}
+                  title="Consumo de insumos del lote"
+                  icon="supplies"
+                  description={selectedBatch.folio}
+                >
+                {selectedBatchConsumption.rows.length === 0 ? (
+                  <div className="batch-supply-empty">
+                    <div>
+                      <strong>Sin consumos vinculados</strong>
+                      <p>
+                        Registra salidas o mermas de insumos relacionadas con el lote {selectedBatch.folio}
+                        para calcular rendimiento y aprovechamiento.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="md-button md-primary"
+                      onClick={() => onPrepareBatchSupplyMovement(selectedBatch)}
+                    >
+                      Registrar salida de insumo
+                    </button>
+                  </div>
+                ) : (
+                  <div className="batch-supply-consumption">
+                    <div className="batch-supply-summary">
+                      <CatalogMetric
+                        tone="blue"
+                        icon="≈"
+                        label="Capacidad estimada"
+                        value={selectedBatchConsumption.estimatedCapacity || "Sin rendimiento"}
+                      />
+                      <CatalogMetric
+                        tone="green"
+                        icon="✓"
+                        label="Producción real"
+                        value={selectedBatchConsumption.actualProduction}
+                      />
+                      <CatalogMetric
+                        tone={selectedBatchConsumption.difference < 0 ? "red" : "teal"}
+                        icon="∆"
+                        label="Diferencia"
+                        value={selectedBatchConsumption.estimatedCapacity ? selectedBatchConsumption.difference : "Sin rendimiento"}
+                      />
+                      <CatalogMetric
+                        tone={selectedBatchConsumption.wastePercent > 0 ? "orange" : "green"}
+                        icon="%"
+                        label="Merma estimada"
+                        value={selectedBatchConsumption.estimatedCapacity ? `${selectedBatchConsumption.wastePercent}%` : "Sin rendimiento"}
+                      />
+                    </div>
+
+                    <div className="printshop-table-wrap">
+                      <table className="printshop-table batch-supply-table">
+                        <thead>
+                          <tr>
+                            <th>Insumo</th>
+                            <th>Usado neto</th>
+                            <th>Salida / merma / dev.</th>
+                            <th>Rendimiento</th>
+                            <th>Esperado</th>
+                            <th>Real</th>
+                            <th>Diferencia</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {selectedBatchConsumption.rows.map((row) => (
+                            <tr key={row.supplyId || row.supplyName}>
+                              <td>
+                                <strong>{row.supplyName}</strong>
+                                <small>{row.category || "Sin categoría"}</small>
+                              </td>
+                              <td>
+                                {row.netQuantity} {row.stockUnit}
+                                <small>{row.movementCount} movimiento(s)</small>
+                              </td>
+                              <td>
+                                <span>Salida: {row.salida}</span>
+                                <small>Merma: {row.merma} - Dev.: {row.devolucion}</small>
+                              </td>
+                              <td>
+                                {row.hasProductRecipe ? (
+                                  <>
+                                    {row.recipeQuantityPerUnit} {row.recipeUnit}
+                                    <small>por {selectedBatch?.unit || "unidad"}</small>
+                                    <small>
+                                      Usado: {Math.round(Number(row.usedRecipeQuantity || 0) * 100) / 100} {row.recipeUnit}
+                                    </small>
+                                  </>
+                                ) : row.expectedYield > 0 ? (
+                                  <>
+                                    {row.expectedYield} {row.expectedYieldUnit}
+                                    <small>por {row.stockUnit.toLowerCase()}</small>
+                                  </>
+                                ) : (
+                                  <span className="printshop-muted-text">Sin receta</span>
+                                )}
+                              </td>
+                              <td>{row.expectedProduction || "Sin rendimiento"}</td>
+                              <td>{row.actualProduction}</td>
+                              <td>
+                                {row.expectedProduction ? (
+                                  <StatusBadge tone={row.difference < 0 ? "red" : "green"}>
+                                    {row.difference}
+                                  </StatusBadge>
+                                ) : (
+                                  <span className="printshop-muted-text">Sin rendimiento</span>
+                                )}
+                                {row.wastePercent > 0 && <small>{row.wastePercent}% estimado</small>}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <div className="batch-supply-actions">
+                      <button
+                        type="button"
+                        className="md-button md-primary"
+                        onClick={() => onPrepareBatchSupplyMovement(selectedBatch)}
+                      >
+                        Registrar otra salida
+                      </button>
+                    </div>
+                  </div>
+                )}
+                </DashboardPanel>
               </div>
             )}
-          </Panel>
-        </aside>
-      </div>
-      {takeoverRole && selectedBatch && (
-        <div className="printshop-modal-backdrop" role="presentation">
-          <form className="printshop-compact-modal" role="dialog" aria-modal="true" onSubmit={confirmTakeover}>
-            <div className="printshop-modal-header">
-              <div>
-                <p className="section-kicker">Transferencia operativa</p>
-                <h3>{takeoverRole === "auditor" ? "Tomar auditoría" : "Tomar lote"}</h3>
+          </div>
+        )}
+        {takeoverRole && selectedBatch && (
+          <div className="printshop-modal-backdrop" role="presentation">
+            <form className="printshop-compact-modal" role="dialog" aria-modal="true" onSubmit={confirmTakeover}>
+              <div className="printshop-modal-header">
+                <div>
+                  <p className="section-kicker">Transferencia operativa</p>
+                  <h3>{takeoverRole === "auditor" ? "Tomar auditoría" : "Tomar lote"}</h3>
+                </div>
+                <button type="button" onClick={() => setTakeoverRole("")} aria-label="Cerrar">×</button>
               </div>
-              <button type="button" onClick={() => setTakeoverRole("")} aria-label="Cerrar">×</button>
-            </div>
-            <p>
-              Responsable actual: {takeoverRole === "auditor"
-                ? selectedBatch.auditorName || "Sin auditor"
-                : selectedBatch.responsibleName || selectedBatch.responsible || "Sin responsable"}.
-            </p>
-            <label>
-              <span>Motivo opcional</span>
-              <textarea
-                value={takeoverReason}
-                maxLength={500}
-                onChange={(event) => setTakeoverReason(event.target.value)}
-                placeholder="Ej. Cambio de turno."
-              />
-            </label>
-            {takeoverError && <div className="form-error">{takeoverError}</div>}
-            <div className="printshop-form-actions">
-              <button type="button" className="visual-outline-button" onClick={() => setTakeoverRole("")}>
-                Cancelar
-              </button>
-              <button type="submit" className="visual-primary-button" disabled={savingBatch}>
-                {savingBatch ? "Guardando..." : "Confirmar transferencia"}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-    </section>
+              <p>
+                Responsable actual: {takeoverRole === "auditor"
+                  ? selectedBatch.auditorName || "Sin auditor"
+                  : selectedBatch.responsibleName || selectedBatch.responsible || "Sin responsable"}.
+              </p>
+              <label>
+                <span>Motivo opcional</span>
+                <textarea
+                  value={takeoverReason}
+                  maxLength={500}
+                  onChange={(event) => setTakeoverReason(event.target.value)}
+                  placeholder="Ej. Cambio de turno."
+                />
+              </label>
+              {takeoverError && <div className="form-error">{takeoverError}</div>}
+              <div className="printshop-form-actions">
+                <button type="button" className="md-button" onClick={() => setTakeoverRole("")}>
+                  Cancelar
+                </button>
+                <button type="submit" className="md-button md-primary" disabled={savingBatch}>
+                  {savingBatch ? "Guardando..." : "Confirmar transferencia"}
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+      </section>
+    </PrintshopRequestsShell>
   );
 }
 

@@ -1,0 +1,150 @@
+.module-dashboard .batch-management,
+.batch-management-detail,
+.batch-management-secondary {
+  display: grid;
+  gap: var(--md-gap);
+  min-width: 0;
+}
+
+.batch-management .md-kpis {
+  margin: 0;
+}
+
+.batch-management .md-panel-content {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  padding-block-start: 10px;
+}
+
+.batch-management-toolbar,
+.batch-management-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.batch-management-toolbar {
+  align-items: end;
+}
+
+.batch-management-toolbar .rm-filter {
+  flex: 1 1 128px;
+}
+
+.batch-management-toolbar .rm-search {
+  flex: 1.5 1 195px;
+}
+
+.batch-management-toolbar .md-button {
+  min-height: 34px;
+}
+
+.batch-management table.rm-table {
+  table-layout: auto;
+  min-width: 725px;
+}
+
+.batch-management .rm-table th {
+  white-space: nowrap;
+}
+
+.batch-management .rm-table tbody tr {
+  cursor: default;
+}
+
+.batch-management .batch-folio-cell .md-badge {
+  margin-block-start: 4px;
+  font-size: var(--md-font-xs);
+  white-space: normal;
+  text-align: start;
+}
+
+.batch-management-actions {
+  min-width: 162px;
+}
+
+.batch-management-actions .md-button {
+  min-height: 28px;
+  padding-inline: 7px;
+  font-size: var(--md-font-xs);
+}
+
+.batch-management .md-button.batch-danger {
+  border-color: color-mix(in srgb, var(--md-red) 30%, var(--md-border));
+  color: var(--md-red);
+  background: var(--md-red-soft);
+}
+
+html[data-theme="dark"] #root .main-content .batch-management .md-button.batch-danger {
+  color: var(--md-red) !important;
+  background: var(--md-red-soft) !important;
+}
+
+.batch-management-secondary {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+}
+
+.batch-inventory-link {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+
+.batch-management .batch-capacity summary {
+  cursor: pointer;
+}
+
+.batch-management .batch-management-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.batch-capacity .batch-management-form {
+  padding-block-start: 12px;
+}
+
+.batch-management-form label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.batch-management-form .full {
+  grid-column: 1 / -1;
+}
+
+.batch-management :is(.batch-management-form, .printshop-compact-modal) :is(input:not([type="checkbox"]), select, textarea) {
+  width: 100%;
+  min-width: 0;
+  min-height: var(--md-control-height);
+  padding: 7px 10px;
+  border: 1px solid var(--md-border-strong);
+  border-radius: var(--md-radius-control);
+  background: var(--md-surface-raised);
+  color: var(--md-text);
+}
+
+.batch-management-detail {
+  scroll-margin-top: 74px;
+}
+
+.batch-management .printshop-compact-modal {
+  background: var(--md-surface);
+  color: var(--md-text);
+}
+
+@container module-dashboard (width < 760px) {
+  .batch-management-secondary,
+  .batch-management .batch-management-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .batch-management .batch-stage-stepper {
+    flex-wrap: wrap;
+  }
+}
