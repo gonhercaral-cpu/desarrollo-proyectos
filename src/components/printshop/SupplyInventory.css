@@ -1,0 +1,286 @@
+.module-dashboard .supply-management,
+.supply-management-list,
+.supply-management-workspace,
+.supply-management-stack {
+  display: grid;
+  gap: var(--md-gap);
+  min-width: 0;
+}
+
+.supply-management-list[hidden] {
+  display: none;
+}
+
+.supply-management .md-kpis {
+  margin: 0;
+}
+
+.supply-management .md-panel-content {
+  display: grid;
+  gap: 10px;
+  align-content: start;
+  min-width: 0;
+  padding-block-start: 10px;
+}
+
+.supply-management-workspace {
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  align-items: start;
+}
+
+.supply-management-toolbar,
+.supply-management-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 7px;
+  min-width: 0;
+}
+
+.supply-management-toolbar > label {
+  display: grid;
+  flex: 1 1 125px;
+  gap: 4px;
+  min-width: 0;
+}
+
+.supply-management-toolbar > .catalog-filter-search {
+  flex: 1.4 1 168px;
+}
+
+.supply-management-toolbar > .supply-attention-switch {
+  display: flex;
+  align-items: center;
+  flex: 0 1 auto;
+  min-height: var(--md-control-height);
+}
+
+.supply-management-toolbar summary {
+  cursor: pointer;
+}
+
+.supply-management-toolbar :is(label, summary),
+.supply-management-form label {
+  color: var(--md-muted);
+  font-weight: 600;
+  font-size: var(--md-font-sm);
+}
+
+.supply-management :is(.supply-management-toolbar, .supply-management-form, .supply-barcode-scanner, .supply-quick-scan-card)
+  :is(input:not([type="checkbox"]):not([type="file"]), select, textarea) {
+  width: 100%;
+  min-width: 0;
+  min-height: var(--md-control-height);
+  padding: 6px 9px;
+  border: 1px solid var(--md-border-strong);
+  border-radius: var(--md-radius-control);
+  background: var(--md-surface-raised);
+  color: var(--md-text);
+}
+
+.printshop-page .supply-management .supply-stock-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin: 0;
+}
+
+.printshop-page .supply-management .supply-stock-summary-card {
+  flex: 1 1 130px;
+  min-height: 46px;
+  padding: 6px 9px;
+  border-radius: var(--md-radius-control);
+  border-color: var(--md-border-strong);
+  background: var(--md-surface-raised);
+  box-shadow: none;
+}
+
+.printshop-page .supply-management .supply-stock-summary-card.active {
+  border-color: var(--md-accent);
+  box-shadow: inset 0 0 0 1px var(--md-accent);
+}
+
+.printshop-page .supply-management .supply-summary-icon {
+  flex-basis: 29px;
+  width: 29px;
+  height: 29px;
+  font-size: 16px !important;
+}
+
+.printshop-page .supply-management .supply-summary-copy :is(b, small) {
+  white-space: normal;
+  color: var(--md-muted);
+}
+
+.printshop-page .supply-management .supply-summary-copy strong {
+  font-size: 16px;
+}
+
+.supply-management table.rm-table {
+  table-layout: auto;
+  min-width: 735px;
+}
+
+.supply-management table.supply-management-history {
+  min-width: 620px;
+}
+
+.supply-management .rm-table :is(td, th) {
+  vertical-align: middle;
+  overflow-wrap: anywhere;
+}
+
+.supply-management .rm-table th {
+  white-space: nowrap;
+}
+
+.supply-management-table .supply-name-cell {
+  min-width: 159px;
+}
+
+.printshop-page .supply-management-table .supply-name-layout strong {
+  white-space: normal;
+}
+
+.supply-management-table .supply-level-cell {
+  min-width: 144px;
+}
+
+.supply-management-table .supply-update-cell {
+  min-width: 104px;
+}
+
+.supply-management-actions {
+  min-width: 160px;
+  max-width: 230px;
+}
+
+.supply-management-actions .md-button {
+  min-height: 28px;
+  padding-inline: 7px;
+  font-size: var(--md-font-xs);
+}
+
+.supply-management-actions .supply-danger {
+  border-color: color-mix(in srgb, var(--md-red) 30%, var(--md-border));
+  background: var(--md-red-soft);
+  color: var(--md-red);
+}
+
+html[data-theme="dark"] #root .main-content .supply-management-actions .supply-danger {
+  background: var(--md-red-soft) !important;
+  color: var(--md-red) !important;
+}
+
+.supply-management .supplies-alert-row {
+  width: 100%;
+}
+
+.supply-management .compact-scan-controls,
+.supply-management .supply-quick-scan-fields {
+  min-width: 0;
+}
+
+.supply-management .supply-quick-scan-card {
+  gap: 10px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.supply-management .supply-quick-scan-fields {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.supply-management .supply-quick-scan-modes button {
+  border-color: var(--md-border-strong);
+  background: var(--md-surface-raised);
+  color: var(--md-text);
+}
+
+.supply-management .supply-quick-scan-modes button.active {
+  border-color: var(--md-accent-fill);
+  background: var(--md-accent-fill);
+  color: var(--md-accent-on);
+}
+
+.supply-management .supply-quick-scan-fields label span,
+.supply-management .supply-quick-scan-actions span {
+  color: var(--md-muted);
+}
+
+.supply-management-focus,
+.supply-management .supply-barcode-scanner {
+  scroll-margin-top: 74px;
+  min-width: 0;
+}
+
+.supply-management-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.supply-management-form label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.supply-management-form .full {
+  grid-column: 1 / -1;
+}
+
+.supply-management-form .checkbox-inline {
+  display: flex;
+  align-items: center;
+}
+
+@container module-dashboard (width < 830px) {
+  .supply-management-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container module-dashboard (width < 615px) {
+  .supply-management .compact-scan-controls,
+  .supply-management .supply-quick-scan-fields,
+  .supply-management .supply-management-form,
+  .supply-management .supply-presentation-form {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+
+  .supply-management .supply-barcode-buttons,
+  .supply-management .supply-quick-scan-actions {
+    flex-wrap: wrap !important;
+  }
+}
+
+.supply-panel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: end;
+  gap: 6px;
+}
+
+.supply-panel-actions .md-button {
+  min-height: 30px;
+}
+
+@container module-dashboard (width < 360px) {
+  .module-dashboard:has(> .supply-management) .md-actions {
+    gap: 4px;
+  }
+
+  .module-dashboard:has(> .supply-management) .md-actions .md-button {
+    gap: 4px;
+    padding-inline: 5px;
+    font-size: var(--md-font-xs);
+  }
+
+  .module-dashboard:has(> .supply-management) .md-actions .md-button svg {
+    width: 14px;
+    height: 14px;
+  }
+}

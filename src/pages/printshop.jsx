@@ -64,6 +64,7 @@ import { ActivityTimeline, DashboardError, DashboardPanel, EmptyState, KpiStrip,
 import { ManagementFilter, ManagementTable, QuickFilterChips } from "../components/module-dashboard/RecordManagement";
 import "../components/printshop/FinishedInventory.css";
 import "../components/printshop/ProductionBatches.css";
+import "../components/printshop/SupplyInventory.css";
 import { RecordDetailActions, RecordDetailCrossLink, RecordDetailHeader, RecordDetailMetrics, RecordDetailTile } from "../components/module-dashboard/RecordDetail";
 import { readPrintshopLocation, writePrintshopLocation } from "../utils/printshopRequestNavigation";
 import {
@@ -11976,7 +11977,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
 
   return (
     <div className="printshop-page">
-      {!["dashboard", "requests", "credentials", "inventory", "batches"].includes(activeSection) && <>
+      {!["dashboard", "requests", "credentials", "inventory", "batches", "supplies"].includes(activeSection) && <>
       <section className="printshop-topbar">
         <div className="printshop-topbar-main">
           <span className="printshop-topbar-module-icon">
@@ -11996,40 +11997,15 @@ export default function PrintShop({ operationalNotifications = [] }) {
           <input
             type="search"
             placeholder="Buscar folio, producto, insumo o certificado"
-            value={
-              activeSection === "catalog"
-                ? productSearch
-                : activeSection === "supplies"
-                  ? supplySearch
-                  : activeSection === "requests"
-                    ? requestSearch
-                    : activeSection === "logs"
-                      ? printshopLogSearch
-                      : ""
-            }
+            value={activeSection === "logs" ? printshopLogSearch : productSearch}
             onChange={(event) => {
-              if (activeSection === "requests") {
-                setRequestSearch(event.target.value);
-              } else if (activeSection === "supplies") {
-                setSupplySearch(event.target.value);
-                setSupplyPage(1);
-              } else if (activeSection === "logs") {
+              if (activeSection === "logs") {
                 setPrintshopLogSearch(event.target.value);
               } else {
                 setProductSearch(event.target.value);
               }
             }}
-            onFocus={() =>
-              setActiveSection(
-                activeSection === "requests"
-                  ? "requests"
-                  : activeSection === "supplies"
-                    ? "supplies"
-                    : activeSection === "logs"
-                      ? "logs"
-                      : "catalog"
-              )
-            }
+            onFocus={() => setActiveSection(activeSection === "logs" ? "logs" : "catalog")}
           />
         </label>
       </section>
@@ -12199,6 +12175,8 @@ export default function PrintShop({ operationalNotifications = [] }) {
         />
       ) : activeSection === "supplies" ? (
         <SupplyInventoryView
+          tabs={moduleTabs}
+          onNavigate={navigateFromDashboard}
           supplyItems={supplyItems}
           filteredSupplyItems={filteredSupplyItems}
           paginatedSupplyItems={paginatedSupplyItems}
@@ -15145,6 +15123,8 @@ function SupplyImageUploader({
 }
 
 function SupplyInventoryView({
+  tabs,
+  onNavigate,
   supplyItems,
   filteredSupplyItems,
   paginatedSupplyItems,
@@ -15319,6 +15299,7 @@ function SupplyInventoryView({
     });
   }
 
+  const barcodeInput = useRef(null);
   const scannerVideoRef = useRef(null);
   const scannerControlsRef = useRef(null);
   const scannerLockRef = useRef(false);
@@ -15586,58 +15567,413 @@ function SupplyInventoryView({
   );
   const latestSupplyMovement = latestMovements[0] || null;
 
+  const focused = supplyFormFocus || supplyMovementFocus;
+  const focusPanel = useRef(null);
+  useEffect(() => {
+    if (focused) focusPanel.current?.focus();
+  }, [focused]);
+
+  function filterBySupply(item) {
+    clearSupplyFilters();
+    onSearchChange(item.name);
+    onActiveFilterChange(item.active === false ? "Inactivos" : "Activos");
+  }
+
+  function searchSupplies(value) {
+    const queryText = normalizeSupplySearchText(value);
+    if (!queryText) return [];
+    return supplyItems.filter((item) =>
+      getSupplySearchText(item).includes(queryText)
+    ).slice(0, 6).map((item) => ({
+      id: item.id,
+      label: item.name,
+      detail: [item.category, item.active === false ? "Inactivo" : getSupplyStockStatus(item).label].filter(Boolean).join(" · "),
+      onClick: () => {
+        if (focused) closeSupplyFocus();
+        filterBySupply(item);
+      },
+    }));
+  }
+
+  const headerActions = focused
+    ? [{ icon: "chevronLeft", label: "Regresar a insumos", onClick: closeSupplyFocus }]
+    : [
+      { icon: "movements", label: "Registrar movimiento", onClick: () => openSupplyMovementFocus() },
+      ...(canManageSupplyItems ? [{ icon: "plus", label: "Nuevo insumo", primary: true, onClick: () => openSupplyFormFocus() }] : []),
+    ];
+  const showMetrics = !loadingSupplies && !suppliesError;
+  const metrics = [
+    { tone: "blue", icon: "supplies", label: "Insumos activos", value: showMetrics ? supplyStats.total : null },
+    { tone: "orange", icon: "warning", label: "Stock bajo", value: showMetrics ? supplyStats.lowStock : null },
+    { tone: "red", icon: "alert", label: "Críticos", value: showMetrics ? supplyStats.critical : null },
+    { tone: "purple", icon: "movements", label: "Movimientos", value: showMetrics ? supplyStats.movements : null },
+  ];
+
   return (
-    <section className="printshop-supplies-page supplies-redesign-page printshop-tab-redesign">
-      <div className="printshop-catalog-hero supplies-hero supplies-hero-redesign">
-        <div>
-          <p className="section-kicker printshop-kicker">Inventario de insumos</p>
-          <h2>Materiales para producción de imprenta</h2>
-          <p>
-            Controla papel, portadas, certificados, diplomas, viniles, laminado,
-            pegamento y otros consumibles. Registra entradas, salidas, ajustes y merma.
-          </p>
-        </div>
+    <PrintshopRequestsShell Icon={PrintshopIcon} tabs={tabs} activeSection="supplies" onNavigate={onNavigate}
+      headerActions={headerActions} onSearch={searchSupplies} searchPlaceholder="Buscar insumo, SKU o código…">
+      <section className="supply-management" aria-label="Insumos">
+        {suppliesError && <div className="form-error" role="alert">{suppliesError}</div>}
+        <div className="supply-management-list" hidden={focused}>
+          <KpiStrip Icon={RequestsIcon} metrics={metrics} label="Indicadores de insumos" />
+          <DashboardPanel Icon={RequestsIcon} title="Inventario de insumos" icon="supplies"
+            action={
+              <div className="supply-panel-actions">
+                {showMetrics && <span className="md-badge" data-tone="blue">{filteredSupplyItems.length} {filteredSupplyItems.length === 1 ? "registro" : "registros"}</span>}
+                <button type="button" className="md-button" onClick={() => barcodeInput.current?.focus()}>
+                  <RequestsIcon name="search" />
+                  Escanear código
+                </button>
+              </div>
+            }>
+            <div className="supply-stock-summary" aria-label="Resumen de niveles de inventario">
+              <button
+                type="button"
+                className={`supply-stock-summary-card total ${isSupplySummaryActive("total") ? "active" : ""}`}
+                aria-pressed={isSupplySummaryActive("total")}
+                onClick={() => applySupplySummaryFilter("total")}
+              >
+                <span className="supply-summary-icon" aria-hidden="true">▦</span>
+                <span className="supply-summary-copy">
+                  <b>Total insumos</b>
+                  <strong>{supplyStatusCounts.total}</strong>
+                  <small>Todos los insumos</small>
+                </span>
+              </button>
+              <button
+                type="button"
+                className={`supply-stock-summary-card critical ${isSupplySummaryActive("critical") ? "active" : ""}`}
+                aria-pressed={isSupplySummaryActive("critical")}
+                onClick={() => applySupplySummaryFilter("critical")}
+              >
+                <span className="supply-summary-icon" aria-hidden="true">!</span>
+                <span className="supply-summary-copy">
+                  <b>Críticos</b>
+                  <strong>{supplyStatusCounts.critical}</strong>
+                  <small>Requieren atención</small>
+                </span>
+              </button>
+              <button
+                type="button"
+                className={`supply-stock-summary-card low ${isSupplySummaryActive("low") ? "active" : ""}`}
+                aria-pressed={isSupplySummaryActive("low")}
+                onClick={() => applySupplySummaryFilter("low")}
+              >
+                <span className="supply-summary-icon" aria-hidden="true">↓</span>
+                <span className="supply-summary-copy">
+                  <b>Bajos</b>
+                  <strong>{supplyStatusCounts.low}</strong>
+                  <small>Por debajo del nivel ideal</small>
+                </span>
+              </button>
+              <button
+                type="button"
+                className={`supply-stock-summary-card optimal ${isSupplySummaryActive("optimal") ? "active" : ""}`}
+                aria-pressed={isSupplySummaryActive("optimal")}
+                onClick={() => applySupplySummaryFilter("optimal")}
+              >
+                <span className="supply-summary-icon" aria-hidden="true">✓</span>
+                <span className="supply-summary-copy">
+                  <b>Ideal</b>
+                  <strong>{supplyStatusCounts.optimal}</strong>
+                  <small>Stock saludable</small>
+                </span>
+              </button>
+              <button
+                type="button"
+                className={`supply-stock-summary-card out ${isSupplySummaryActive("out-of-stock") ? "active" : ""}`}
+                aria-pressed={isSupplySummaryActive("out-of-stock")}
+                onClick={() => applySupplySummaryFilter("out-of-stock")}
+              >
+                <span className="supply-summary-icon" aria-hidden="true">—</span>
+                <span className="supply-summary-copy">
+                  <b>Sin existencias</b>
+                  <strong>{supplyStatusCounts.outOfStock}</strong>
+                  <small>Sin stock disponible</small>
+                </span>
+              </button>
+            </div>
 
-        <div className="inventory-hero-card supplies-hero-count">
-          <strong>{supplyStats.total}</strong>
-          <span>Insumos activos</span>
-        </div>
+            <div className="supply-management-toolbar">
+              <label className="catalog-filter-search">
+                <span>Buscar</span>
+                <input
+                  type="search"
+                  value={supplySearch}
+                  onChange={(event) => onSearchChange(event.target.value)}
+                  placeholder="Buscar insumo..."
+                />
+              </label>
 
-        <div className="printshop-hero-actions compact-actions supplies-hero-actions-redesign">
-          {canManageSupplyItems && (
-            <button type="button" className="visual-primary-button" onClick={() => openSupplyFormFocus()}>
-              + Nuevo insumo
-            </button>
-          )}
-          <button type="button" className="visual-outline-button printshop-icon-button" onClick={() => openSupplyMovementFocus()}>
-            <PrintshopIcon name="movements" />
-            Registrar movimiento
-          </button>
-        </div>
-      </div>
+              <label>
+                <span>Categoría</span>
+                <select value={supplyCategoryFilter} onChange={(event) => onCategoryFilterChange(event.target.value)}>
+                  <option>Todas</option>
+                  {supplyCategories.map((category) => (
+                    <option key={category}>{category}</option>
+                  ))}
+                </select>
+              </label>
 
-      <div className="printshop-catalog-metrics supplies-metrics supplies-metrics-redesign">
-        <CatalogMetric tone="blue" icon="▧" label="Insumos" value={supplyStats.total} />
-        <CatalogMetric tone="orange" icon="!" label="Stock bajo" value={supplyStats.lowStock} />
-        <CatalogMetric tone="red" icon="×" label="Críticos" value={supplyStats.critical} />
-        {isAdmin && (
-          <CatalogMetric tone="green" icon="$" label="Valor aprox." value={formatCurrency(supplyStats.totalValue)} />
-        )}
-        <CatalogMetric tone="purple" icon="↕" label="Movimientos" value={supplyStats.movements} />
-      </div>
+              <label>
+                <span>Estado</span>
+                <select value={supplyStatusFilter} onChange={(event) => onStatusFilterChange(event.target.value)}>
+                  <option>Todos</option>
+                  <option>Sin existencias</option>
+                  <option>Crítico</option>
+                  <option>Bajo</option>
+                  <option>Ideal</option>
+                  <option>Sin configuración</option>
+                </select>
+              </label>
 
-      {suppliesError && <div className="form-error">{suppliesError}</div>}
+              <label>
+                <span>Ordenar por</span>
+                <select value={supplySort} onChange={(event) => onSortChange(event.target.value)}>
+                  <option value={SUPPLY_STOCK_SORT_OPTIONS.STATUS_URGENT}>Estado: crítico a ideal</option>
+                  <option value={SUPPLY_STOCK_SORT_OPTIONS.STATUS_IDEAL}>Estado: ideal a crítico</option>
+                  <option value={SUPPLY_STOCK_SORT_OPTIONS.NAME_ASC}>Nombre: A–Z</option>
+                  <option value={SUPPLY_STOCK_SORT_OPTIONS.NAME_DESC}>Nombre: Z–A</option>
+                  <option value={SUPPLY_STOCK_SORT_OPTIONS.STOCK_ASC}>Stock: menor a mayor</option>
+                  <option value={SUPPLY_STOCK_SORT_OPTIONS.STOCK_DESC}>Stock: mayor a menor</option>
+                  <option value={SUPPLY_STOCK_SORT_OPTIONS.MIN_ASC}>Stock mínimo: menor a mayor</option>
+                  <option value={SUPPLY_STOCK_SORT_OPTIONS.MIN_DESC}>Stock mínimo: mayor a menor</option>
+                  <option value={SUPPLY_STOCK_SORT_OPTIONS.IDEAL_ASC}>Stock ideal: menor a mayor</option>
+                  <option value={SUPPLY_STOCK_SORT_OPTIONS.IDEAL_DESC}>Stock ideal: mayor a menor</option>
+                  {hasSupplyUpdateDates && (
+                    <>
+                      <option value={SUPPLY_STOCK_SORT_OPTIONS.UPDATED_DESC}>Actualización más reciente</option>
+                      <option value={SUPPLY_STOCK_SORT_OPTIONS.UPDATED_ASC}>Actualización más antigua</option>
+                    </>
+                  )}
+                </select>
+              </label>
 
-      <div className={`printshop-supplies-layout supplies-dashboard-layout ${supplyFormFocus ? "printshop-focused-layout focus-supply" : supplyMovementFocus ? "printshop-focused-layout focus-movement" : ""}`}>
-        <div className="printshop-supplies-main">
-          <div className="supplies-dashboard-grid">
-            <div className="supplies-dashboard-left">
-              <Panel title="Escaneo rápido" icon="▦" actionLabel="Cámara / código">
-                <div className="supply-barcode-scanner supply-barcode-scanner-redesign">
+              <label className="supply-attention-switch">
+                <input
+                  type="checkbox"
+                  checked={supplyAttentionFilter === "attention"}
+                  onChange={(event) => onAttentionFilterChange(event.target.checked ? "attention" : "all")}
+                />
+                <span aria-hidden="true" />
+                <b>Requiere atención<small>Solo críticos y bajos</small></b>
+              </label>
+
+              <details className="supply-secondary-filters">
+                <summary>Más filtros</summary>
+                <div>
+                  {supplyUnitOptions.length > 1 && (
+                    <label>
+                      <span>Unidad</span>
+                      <select value={supplyUnitFilter} onChange={(event) => onUnitFilterChange(event.target.value)}>
+                        <option>Todas</option>
+                        {supplyUnitOptions.map((unit) => <option key={unit}>{unit}</option>)}
+                      </select>
+                    </label>
+                  )}
+                  <label>
+                    <span>Disponibilidad</span>
+                    <select value={supplyActiveFilter} onChange={(event) => onActiveFilterChange(event.target.value)}>
+                      <option>Todos</option>
+                      <option>Activos</option>
+                      <option>Inactivos</option>
+                    </select>
+                  </label>
+                </div>
+              </details>
+
+              <button
+                type="button"
+                className="md-button"
+                onClick={clearSupplyFilters}
+                disabled={!hasSupplyFilters}
+              >
+                <RequestsIcon name="refresh" />
+                Limpiar filtros
+              </button>
+            </div>
+
+            {loadingSupplies ? (
+              <LoadingSkeleton>Cargando insumos…</LoadingSkeleton>
+            ) : supplyItems.length === 0 ? (
+              <EmptyState>Aún no hay insumos registrados.</EmptyState>
+            ) : filteredSupplyItems.length === 0 ? (
+              <EmptyState>No hay insumos con estos filtros.</EmptyState>
+            ) : (
+              <div className="rm-table-scroll" role="region" aria-label="Existencias de insumos" tabIndex={0}>
+                <table className="rm-table supply-management-table">
+                  <thead>
+                    <tr>
+                      <th>Insumo</th>
+                      <th>Nivel de stock</th>
+                      <th>Estado</th>
+                      <th>Datos operativos</th>
+                      <th>Actualización</th>
+                      <th>Acciones</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {paginatedSupplyItems.map((item) => {
+                      const status = getSupplyStockStatus(item);
+                      const itemDetails = [item.color, item.size, item.weight]
+                        .filter(Boolean)
+                        .join(" · ");
+                      const updatedAt = formatSupplyUpdatedAt(item.updatedAt || item.createdAt);
+
+                      return (
+                        <tr
+                          key={item.id}
+                          className={`supply-stock-row ${status.key} ${item.active === false ? "inactive" : ""}`}
+                        >
+                          <td data-label="Insumo" className="supply-name-cell">
+                            <div className="supply-name-layout">
+                              <SupplyImageThumbnail supply={item} />
+                              <div>
+                                <strong title={item.name || "Insumo sin nombre"}>
+                                  {item.name || "Insumo sin nombre"}
+                                </strong>
+                                <span className="supply-category-label" title={item.category}>
+                                  {item.category || "Sin categoría"}
+                                </span>
+                                {(itemDetails || item.description) && (
+                                  <small title={itemDetails || item.description}>
+                                    {itemDetails || item.description}
+                                  </small>
+                                )}
+                              </div>
+                            </div>
+                          </td>
+
+                          <td data-label="Nivel de stock" className="supply-level-cell">
+                            <SupplyStockLevel supply={item} status={status} />
+                          </td>
+
+                          <td data-label="Estado" className="supply-status-cell">
+                            <StatusBadge tone={status.tone}>
+                              <span aria-hidden="true">{status.icon}</span>
+                              {status.label}
+                            </StatusBadge>
+                            <small>{status.description}</small>
+                            {item.active === false && <small>Inactivo</small>}
+                          </td>
+
+                          <td data-label="Datos operativos" className="supply-operational-cell">
+                            {Number(item.expectedYield || 0) > 0 ? (
+                              <span title={`${item.expectedYield} ${item.expectedYieldUnit} por ${item.stockUnit}`}>
+                                <b>Rendimiento:</b> {item.expectedYield} {item.expectedYieldUnit}
+                              </span>
+                            ) : null}
+                            {(item.sku || item.code || item.barcode) && (
+                              <code title={item.sku || item.code || item.barcode}>
+                                SKU: {item.sku || item.code || item.barcode}
+                              </code>
+                            )}
+                            {item.supplier && (
+                              <small title={item.supplier}><b>Proveedor:</b> {item.supplier}</small>
+                            )}
+                            {item.barcodePresentations?.length > 0 && (
+                              <small><b>Presentación:</b>{" "}
+                                {item.barcodePresentations.length} presentación{item.barcodePresentations.length === 1 ? "" : "es"}
+                              </small>
+                            )}
+                          </td>
+
+                          <td data-label="Actualización" className="supply-update-cell">
+                            {updatedAt ? (
+                              <>
+                                <span><i aria-hidden="true">□</i>{updatedAt.date}</span>
+                                <span><i aria-hidden="true">◷</i>{updatedAt.time}</span>
+                              </>
+                            ) : <span className="printshop-muted-text">Sin fecha registrada</span>}
+                            {item.lastMovementType && (
+                              <small title={`${item.lastMovementType} · ${item.lastMovementReason || "Sin motivo"}`}>
+                                {item.lastMovementType} · {item.lastMovementReason || "Sin motivo"}
+                              </small>
+                            )}
+                          </td>
+
+                          <td data-label="Acciones" className="supply-actions-cell">
+                            <div className="supply-management-actions">
+                              <button
+                                type="button"
+                                className="md-button"
+                                onClick={() => openSupplyMovementFocus(item, "Entrada")}
+                                disabled={item.active === false}
+                                title={item.active === false ? "Activa el insumo para registrar movimientos" : "Registrar entrada"}
+                              >
+                                <span aria-hidden="true">↥</span> Entrada
+                              </button>
+                              <button
+                                type="button"
+                                className="md-button"
+                                onClick={() => openSupplyMovementFocus(item, "Salida")}
+                                disabled={item.active === false}
+                                title={item.active === false ? "Activa el insumo para registrar movimientos" : "Registrar salida"}
+                              >
+                                <span aria-hidden="true">↧</span> Salida
+                              </button>
+                              <button
+                                type="button"
+                                className="md-button"
+                                onClick={() => openSupplyMovementFocus(item, "Merma")}
+                                disabled={item.active === false}
+                                title={item.active === false ? "Activa el insumo para registrar movimientos" : "Registrar merma"}
+                              >
+                                <span aria-hidden="true">◇</span> Merma
+                              </button>
+                              {canManageSupplyItems && (
+                                <>
+                                  <button type="button" className="md-button" onClick={() => openSupplyFormFocus(item)}>
+                                    <span aria-hidden="true">✎</span> Editar
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className={item.active === false ? "md-button" : "md-button supply-danger"}
+                                    onClick={() => onToggleSupplyStatus(item)}
+                                  >
+                                    <span aria-hidden="true">⊘</span> {item.active === false ? "Activar" : "Desactivar"}
+                                  </button>
+                                  {isAdmin && (
+                                    <button
+                                      type="button"
+                                      className="md-button supply-danger"
+                                      onClick={() => onSoftDeleteSupplyItem(item)}
+                                    >
+                                      <span aria-hidden="true">♲</span> Eliminar
+                                    </button>
+                                  )}
+                                </>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {!loadingSupplies && filteredSupplyItems.length > 0 && (
+              <SupplyInventoryPagination
+                currentPage={supplyPage}
+                pageSize={supplyPageSize}
+                totalItems={filteredSupplyItems.length}
+                totalPages={supplyTotalPages}
+                onPageChange={onPageChange}
+                onPageSizeChange={onPageSizeChange}
+              />
+            )}
+          </DashboardPanel>
+
+          <div className="supply-management-workspace">
+            <div className="supply-management-stack">
+              <DashboardPanel Icon={RequestsIcon} title="Escaneo rápido" icon="search">
+                <div className="supply-barcode-scanner">
                   <div className="supply-barcode-controls compact-scan-controls">
                     <label>
                       <span>Escanea o escribe el código del insumo</span>
                       <input
+                        ref={barcodeInput}
                         value={barcodeScanInput}
                         onChange={(event) => setBarcodeScanInput(event.target.value)}
                         onKeyDown={(event) => {
@@ -15653,14 +15989,14 @@ function SupplyInventoryView({
                     <div className="supply-barcode-buttons">
                       <button
                         type="button"
-                        className="visual-primary-button"
+                        className="md-button md-primary"
                         onClick={barcodeScannerActive ? stopBarcodeScanner : startBarcodeScanner}
                       >
-                        📷 {barcodeScannerActive ? "Detener cámara" : "Abrir cámara"}
+                        {barcodeScannerActive ? "Detener cámara" : "Abrir cámara"}
                       </button>
                       <button
                         type="button"
-                        className="visual-outline-button"
+                        className="md-button"
                         onClick={() => applyBarcodeResult(barcodeScanInput, "manual")}
                       >
                         Buscar código
@@ -15668,7 +16004,7 @@ function SupplyInventoryView({
                       {barcodeScanResult?.found === false && isAdmin && (
                         <button
                           type="button"
-                          className="visual-outline-button"
+                          className="md-button"
                           onClick={copyScannedCodeToSupplyForm}
                         >
                           Usar en nuevo insumo
@@ -15702,16 +16038,11 @@ function SupplyInventoryView({
                     </div>
                   )}
                 </div>
-              </Panel>
+              </DashboardPanel>
 
-              <Panel title="Movimiento rápido" icon="↔" actionLabel="Entrada / salida">
-                <div className="supply-quick-scan-card supply-quick-scan-card-redesign">
-                  <div className="supply-quick-scan-heading">
-                    <strong>Registra entradas, salidas, ajustes y otros movimientos sin abrir formularios largos.</strong>
-                    <span>Elige el tipo de movimiento antes o después de escanear.</span>
-                  </div>
-
-                  <div className="supply-quick-scan-modes supply-quick-scan-modes-redesign">
+              <DashboardPanel Icon={RequestsIcon} title="Movimiento rápido" icon="movements">
+                <div className="supply-quick-scan-card">
+                  <div className="supply-quick-scan-modes">
                     {supplyMovementTypes.map((type) => (
                       <button
                         key={type}
@@ -15724,7 +16055,7 @@ function SupplyInventoryView({
                     ))}
                   </div>
 
-                  <div className="supply-quick-scan-fields supply-quick-scan-fields-redesign">
+                  <div className="supply-quick-scan-fields">
                     <label>
                       <span>{supplyMovementForm.type === "Ajuste" ? "Nuevo stock" : "Cantidad"}</span>
                       <input
@@ -15820,7 +16151,7 @@ function SupplyInventoryView({
                     </div>
                   )}
 
-                  <div className="supply-quick-scan-actions supply-quick-scan-actions-redesign">
+                  <div className="supply-quick-scan-actions">
                     <span>
                       {selectedMovementSupply
                         ? `Seleccionado: ${selectedMovementSupply.name}`
@@ -15828,27 +16159,21 @@ function SupplyInventoryView({
                     </span>
                     <button
                       type="button"
-                      className="visual-primary-button"
+                      className="md-button md-primary"
                       disabled={savingSupplyMovement || !selectedMovementSupply}
                       onClick={registerQuickScanMovement}
                     >
                       {savingSupplyMovement ? "Registrando..." : "Registrar movimiento ›"}
                     </button>
                   </div>
+                  {supplyMovementMessage && <div className="message-box" role="status">{supplyMovementMessage}</div>}
                 </div>
-              </Panel>
+              </DashboardPanel>
             </div>
 
-            <div className="supplies-dashboard-side">
-              <section className="printshop-panel supplies-alert-card">
-                <div className="supplies-card-title-row">
-                  <div>
-                    <span className="supplies-side-icon warning"><PrintshopIcon name="warning" /></span>
-                    <h2>Alertas de insumos</h2>
-                  </div>
-                  <button type="button" onClick={() => onStatusFilterChange("Bajo")}>Ver todas</button>
-                </div>
-
+            <div className="supply-management-stack">
+              <DashboardPanel Icon={RequestsIcon} title="Alertas de insumos" icon="warning"
+                action={<button type="button" className="md-button" onClick={() => { clearSupplyFilters(); onAttentionFilterChange("attention"); }}>Ver todas</button>}>
                 {supplyAlertItems.length === 0 ? (
                   <div className="supplies-empty-mini">
                     <strong>Sin alertas por ahora</strong>
@@ -15861,7 +16186,7 @@ function SupplyInventoryView({
                         type="button"
                         key={item.id}
                         className="supplies-alert-row"
-                        onClick={() => onSelectSupply(item)}
+                        onClick={() => canManageSupplyItems ? openSupplyFormFocus(item) : filterBySupply(item)}
                       >
                         <span />
                         <strong>{item.name}</strong>
@@ -15871,17 +16196,10 @@ function SupplyInventoryView({
                     ))}
                   </div>
                 )}
-              </section>
+              </DashboardPanel>
 
-              <section className="printshop-panel supplies-summary-card">
-                <div className="supplies-card-title-row">
-                  <div>
-                    <span className="supplies-side-icon summary"><PrintshopIcon name="supplies" /></span>
-                    <h2>Resumen de inventario</h2>
-                  </div>
-                  <button type="button" onClick={() => onStatusFilterChange("Todos")}>Ver detalle</button>
-                </div>
-
+              <DashboardPanel Icon={RequestsIcon} title="Resumen de inventario" icon="supplies"
+                action={<button type="button" className="md-button" onClick={clearSupplyFilters}>Ver detalle</button>}>
                 <div className="supplies-summary-metrics">
                   <div>
                     <span>Total de insumos</span>
@@ -15902,370 +16220,20 @@ function SupplyInventoryView({
                 <p className="supplies-last-update">
                   ◷ Última actualización: {latestSupplyMovement ? formatDate(latestSupplyMovement.createdAt) : "sin movimientos registrados"}.
                 </p>
-              </section>
+              </DashboardPanel>
             </div>
           </div>
 
-          <Panel title="Inventario de insumos" icon="▦" actionLabel={`${filteredSupplyItems.length} registros`}>
-            <div className="supply-stock-summary" aria-label="Resumen de niveles de inventario">
-              <button
-                type="button"
-                className={`supply-stock-summary-card total ${isSupplySummaryActive("total") ? "active" : ""}`}
-                aria-pressed={isSupplySummaryActive("total")}
-                onClick={() => applySupplySummaryFilter("total")}
-              >
-                <span className="supply-summary-icon" aria-hidden="true">▦</span>
-                <span className="supply-summary-copy">
-                  <b>Total insumos</b>
-                  <strong>{supplyStatusCounts.total}</strong>
-                  <small>Todos los insumos</small>
-                </span>
-              </button>
-              <button
-                type="button"
-                className={`supply-stock-summary-card critical ${isSupplySummaryActive("critical") ? "active" : ""}`}
-                aria-pressed={isSupplySummaryActive("critical")}
-                onClick={() => applySupplySummaryFilter("critical")}
-              >
-                <span className="supply-summary-icon" aria-hidden="true">!</span>
-                <span className="supply-summary-copy">
-                  <b>Críticos</b>
-                  <strong>{supplyStatusCounts.critical}</strong>
-                  <small>Requieren atención</small>
-                </span>
-              </button>
-              <button
-                type="button"
-                className={`supply-stock-summary-card low ${isSupplySummaryActive("low") ? "active" : ""}`}
-                aria-pressed={isSupplySummaryActive("low")}
-                onClick={() => applySupplySummaryFilter("low")}
-              >
-                <span className="supply-summary-icon" aria-hidden="true">↓</span>
-                <span className="supply-summary-copy">
-                  <b>Bajos</b>
-                  <strong>{supplyStatusCounts.low}</strong>
-                  <small>Por debajo del nivel ideal</small>
-                </span>
-              </button>
-              <button
-                type="button"
-                className={`supply-stock-summary-card optimal ${isSupplySummaryActive("optimal") ? "active" : ""}`}
-                aria-pressed={isSupplySummaryActive("optimal")}
-                onClick={() => applySupplySummaryFilter("optimal")}
-              >
-                <span className="supply-summary-icon" aria-hidden="true">✓</span>
-                <span className="supply-summary-copy">
-                  <b>Ideal</b>
-                  <strong>{supplyStatusCounts.optimal}</strong>
-                  <small>Stock saludable</small>
-                </span>
-              </button>
-              <button
-                type="button"
-                className={`supply-stock-summary-card out ${isSupplySummaryActive("out-of-stock") ? "active" : ""}`}
-                aria-pressed={isSupplySummaryActive("out-of-stock")}
-                onClick={() => applySupplySummaryFilter("out-of-stock")}
-              >
-                <span className="supply-summary-icon" aria-hidden="true">—</span>
-                <span className="supply-summary-copy">
-                  <b>Sin existencias</b>
-                  <strong>{supplyStatusCounts.outOfStock}</strong>
-                  <small>Sin stock disponible</small>
-                </span>
-              </button>
-            </div>
-
-            <div className="printshop-supplies-toolbar supplies-toolbar-redesign">
-              <label className="catalog-filter-search">
-                <span>Buscar</span>
-                <input
-                  type="search"
-                  value={supplySearch}
-                  onChange={(event) => onSearchChange(event.target.value)}
-                  placeholder="Buscar insumo..."
-                />
-              </label>
-
-              <label>
-                <span>Categoría</span>
-                <select value={supplyCategoryFilter} onChange={(event) => onCategoryFilterChange(event.target.value)}>
-                  <option>Todas</option>
-                  {supplyCategories.map((category) => (
-                    <option key={category}>{category}</option>
-                  ))}
-                </select>
-              </label>
-
-              <label>
-                <span>Estado</span>
-                <select value={supplyStatusFilter} onChange={(event) => onStatusFilterChange(event.target.value)}>
-                  <option>Todos</option>
-                  <option>Sin existencias</option>
-                  <option>Crítico</option>
-                  <option>Bajo</option>
-                  <option>Ideal</option>
-                  <option>Sin configuración</option>
-                </select>
-              </label>
-
-              <label>
-                <span>Ordenar por</span>
-                <select value={supplySort} onChange={(event) => onSortChange(event.target.value)}>
-                  <option value={SUPPLY_STOCK_SORT_OPTIONS.STATUS_URGENT}>Estado: crítico a ideal</option>
-                  <option value={SUPPLY_STOCK_SORT_OPTIONS.STATUS_IDEAL}>Estado: ideal a crítico</option>
-                  <option value={SUPPLY_STOCK_SORT_OPTIONS.NAME_ASC}>Nombre: A–Z</option>
-                  <option value={SUPPLY_STOCK_SORT_OPTIONS.NAME_DESC}>Nombre: Z–A</option>
-                  <option value={SUPPLY_STOCK_SORT_OPTIONS.STOCK_ASC}>Stock: menor a mayor</option>
-                  <option value={SUPPLY_STOCK_SORT_OPTIONS.STOCK_DESC}>Stock: mayor a menor</option>
-                  <option value={SUPPLY_STOCK_SORT_OPTIONS.MIN_ASC}>Stock mínimo: menor a mayor</option>
-                  <option value={SUPPLY_STOCK_SORT_OPTIONS.MIN_DESC}>Stock mínimo: mayor a menor</option>
-                  <option value={SUPPLY_STOCK_SORT_OPTIONS.IDEAL_ASC}>Stock ideal: menor a mayor</option>
-                  <option value={SUPPLY_STOCK_SORT_OPTIONS.IDEAL_DESC}>Stock ideal: mayor a menor</option>
-                  {hasSupplyUpdateDates && (
-                    <>
-                      <option value={SUPPLY_STOCK_SORT_OPTIONS.UPDATED_DESC}>Actualización más reciente</option>
-                      <option value={SUPPLY_STOCK_SORT_OPTIONS.UPDATED_ASC}>Actualización más antigua</option>
-                    </>
-                  )}
-                </select>
-              </label>
-
-              <label className="supply-attention-switch">
-                <input
-                  type="checkbox"
-                  checked={supplyAttentionFilter === "attention"}
-                  onChange={(event) => onAttentionFilterChange(event.target.checked ? "attention" : "all")}
-                />
-                <span aria-hidden="true" />
-                <b>Requiere atención<small>Solo críticos y bajos</small></b>
-              </label>
-
-              <details className="supply-secondary-filters">
-                <summary>Más filtros</summary>
-                <div>
-                  {supplyUnitOptions.length > 1 && (
-                    <label>
-                      <span>Unidad</span>
-                      <select value={supplyUnitFilter} onChange={(event) => onUnitFilterChange(event.target.value)}>
-                        <option>Todas</option>
-                        {supplyUnitOptions.map((unit) => <option key={unit}>{unit}</option>)}
-                      </select>
-                    </label>
-                  )}
-                  <label>
-                    <span>Disponibilidad</span>
-                    <select value={supplyActiveFilter} onChange={(event) => onActiveFilterChange(event.target.value)}>
-                      <option>Todos</option>
-                      <option>Activos</option>
-                      <option>Inactivos</option>
-                    </select>
-                  </label>
-                </div>
-              </details>
-
-              <button
-                type="button"
-                className="supply-clear-filters"
-                onClick={clearSupplyFilters}
-                disabled={!hasSupplyFilters}
-              >
-                Limpiar filtros
-              </button>
-            </div>
-
-            {loadingSupplies ? (
-              <div className="printshop-empty-catalog">
-                <div><PrintshopIcon name="supplies" /></div>
-                <h3>Cargando insumos...</h3>
-                <p>Estamos consultando el inventario de materiales.</p>
-              </div>
-            ) : supplyStatusCounts.total === 0 ? (
-              <div className="printshop-empty-catalog">
-                <div><PrintshopIcon name="supplies" /></div>
-                <h3>Inventario sin insumos</h3>
-                <p>Agrega el primer insumo desde el formulario lateral.</p>
-              </div>
-            ) : filteredSupplyItems.length === 0 ? (
-              <div className="printshop-empty-catalog">
-                <div><PrintshopIcon name="supplies" /></div>
-                <h3>No hay coincidencias</h3>
-                <p>Ajusta la búsqueda o limpia los filtros para consultar el inventario.</p>
-                <button type="button" className="visual-outline-button" onClick={clearSupplyFilters}>
-                  Limpiar filtros
-                </button>
-              </div>
-            ) : (
-              <div className="printshop-table-wrap supply-inventory-table-wrap">
-                <table className="printshop-table printshop-supplies-table supplies-table-redesign">
-                  <thead>
-                    <tr>
-                      <th>Insumo</th>
-                      <th>Nivel de stock</th>
-                      <th>Estado</th>
-                      <th>Datos operativos</th>
-                      <th>Actualización</th>
-                      <th>Acciones</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {paginatedSupplyItems.map((item) => {
-                      const status = getSupplyStockStatus(item);
-                      const itemDetails = [item.color, item.size, item.weight]
-                        .filter(Boolean)
-                        .join(" · ");
-                      const updatedAt = formatSupplyUpdatedAt(item.updatedAt || item.createdAt);
-
-                      return (
-                        <tr
-                          key={item.id}
-                          className={`supply-stock-row ${status.key} ${item.active === false ? "inactive" : ""}`}
-                        >
-                          <td data-label="Insumo" className="supply-name-cell">
-                            <div className="supply-name-layout">
-                              <SupplyImageThumbnail supply={item} />
-                              <div>
-                                <strong title={item.name || "Insumo sin nombre"}>
-                                  {item.name || "Insumo sin nombre"}
-                                </strong>
-                                <span className="supply-category-label" title={item.category}>
-                                  {item.category || "Sin categoría"}
-                                </span>
-                                {(itemDetails || item.description) && (
-                                  <small title={itemDetails || item.description}>
-                                    {itemDetails || item.description}
-                                  </small>
-                                )}
-                              </div>
-                            </div>
-                          </td>
-
-                          <td data-label="Nivel de stock" className="supply-level-cell">
-                            <SupplyStockLevel supply={item} status={status} />
-                          </td>
-
-                          <td data-label="Estado" className="supply-status-cell">
-                            <StatusBadge tone={status.tone}>
-                              <span aria-hidden="true">{status.icon}</span>
-                              {status.label}
-                            </StatusBadge>
-                            <small>{status.description}</small>
-                            {item.active === false && <small>Inactivo</small>}
-                          </td>
-
-                          <td data-label="Datos operativos" className="supply-operational-cell">
-                            {Number(item.expectedYield || 0) > 0 ? (
-                              <span title={`${item.expectedYield} ${item.expectedYieldUnit} por ${item.stockUnit}`}>
-                                <b>Rendimiento:</b> {item.expectedYield} {item.expectedYieldUnit}
-                              </span>
-                            ) : null}
-                            {(item.sku || item.code || item.barcode) && (
-                              <code title={item.sku || item.code || item.barcode}>
-                                SKU: {item.sku || item.code || item.barcode}
-                              </code>
-                            )}
-                            {item.supplier && (
-                              <small title={item.supplier}><b>Proveedor:</b> {item.supplier}</small>
-                            )}
-                            {item.barcodePresentations?.length > 0 && (
-                              <small><b>Presentación:</b>{" "}
-                                {item.barcodePresentations.length} presentación{item.barcodePresentations.length === 1 ? "" : "es"}
-                              </small>
-                            )}
-                          </td>
-
-                          <td data-label="Actualización" className="supply-update-cell">
-                            {updatedAt ? (
-                              <>
-                                <span><i aria-hidden="true">□</i>{updatedAt.date}</span>
-                                <span><i aria-hidden="true">◷</i>{updatedAt.time}</span>
-                              </>
-                            ) : <span className="printshop-muted-text">Sin fecha registrada</span>}
-                            {item.lastMovementType && (
-                              <small title={`${item.lastMovementType} · ${item.lastMovementReason || "Sin motivo"}`}>
-                                {item.lastMovementType} · {item.lastMovementReason || "Sin motivo"}
-                              </small>
-                            )}
-                          </td>
-
-                          <td data-label="Acciones" className="supply-actions-cell">
-                            <div className="table-actions supply-actions supplies-actions-redesign">
-                              <button
-                                type="button"
-                                onClick={() => openSupplyMovementFocus(item, "Entrada")}
-                                disabled={item.active === false}
-                                title={item.active === false ? "Activa el insumo para registrar movimientos" : "Registrar entrada"}
-                              >
-                                <span aria-hidden="true">↥</span> Entrada
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => openSupplyMovementFocus(item, "Salida")}
-                                disabled={item.active === false}
-                                title={item.active === false ? "Activa el insumo para registrar movimientos" : "Registrar salida"}
-                              >
-                                <span aria-hidden="true">↧</span> Salida
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => openSupplyMovementFocus(item, "Merma")}
-                                disabled={item.active === false}
-                                title={item.active === false ? "Activa el insumo para registrar movimientos" : "Registrar merma"}
-                              >
-                                <span aria-hidden="true">◇</span> Merma
-                              </button>
-                              {canManageSupplyItems && (
-                                <>
-                                  <button type="button" onClick={() => openSupplyFormFocus(item)}>
-                                    <span aria-hidden="true">✎</span> Editar
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className={item.active === false ? "" : "danger-table-button"}
-                                    onClick={() => onToggleSupplyStatus(item)}
-                                  >
-                                    <span aria-hidden="true">⊘</span> {item.active === false ? "Activar" : "Desactivar"}
-                                  </button>
-                                  {isAdmin && (
-                                    <button
-                                      type="button"
-                                      className="danger-table-button request-action-button request-action-delete"
-                                      onClick={() => onSoftDeleteSupplyItem(item)}
-                                    >
-                                      <span aria-hidden="true">♲</span> Eliminar
-                                    </button>
-                                  )}
-                                </>
-                              )}
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-            {!loadingSupplies && filteredSupplyItems.length > 0 && (
-              <SupplyInventoryPagination
-                currentPage={supplyPage}
-                pageSize={supplyPageSize}
-                totalItems={filteredSupplyItems.length}
-                totalPages={supplyTotalPages}
-                onPageChange={onPageChange}
-                onPageSizeChange={onPageSizeChange}
-              />
-            )}
-          </Panel>
-
-          <Panel title="Movimientos recientes de insumos" icon="↕" actionLabel={`${latestMovements.length} recientes`}>
+          <DashboardPanel Icon={RequestsIcon} title="Movimientos recientes de insumos" icon="movements"
+            action={<span className="md-badge" data-tone="blue">{latestMovements.length} recientes</span>}>
             {latestMovements.length === 0 ? (
               <div className="empty-state small">
                 <div><PrintshopIcon name="movements" /></div>
                 <p>Aún no hay movimientos de insumos.</p>
               </div>
             ) : (
-              <div className="printshop-table-wrap">
-                <table className="printshop-table supply-movements-table supplies-movements-table-redesign">
+              <div className="rm-table-scroll" role="region" aria-label="Movimientos recientes" tabIndex={0}>
+                <table className="rm-table supply-management-history">
                   <thead>
                     <tr>
                       <th>Fecha</th>
@@ -16308,462 +16276,450 @@ function SupplyInventoryView({
                 </table>
               </div>
             )}
-          </Panel>
+          </DashboardPanel>
         </div>
-
-        <aside className="printshop-supplies-side">
-          {(supplyFormFocus || supplyMovementFocus) && (
-            <div className="printshop-focused-header">
-              <button type="button" className="visual-outline-button" onClick={closeSupplyFocus}>
-                ← Regresar a insumos
-              </button>
-              <span>{supplyMovementFocus ? "Vista enfocada de movimiento" : selectedSupplyId ? "Vista enfocada de edición" : "Vista enfocada de alta"}</span>
-            </div>
-          )}
-
-          {supplyFormFocus && (
-          <Panel
-            title={selectedSupplyId ? "Editar insumo" : "Nuevo insumo"}
-            icon="＋"
-            actionLabel={selectedSupplyId ? "Edición" : "Alta"}
-          >
-            <form className="printshop-product-form supply-form" onSubmit={onSaveSupply}>
-              <label className="full">
-                <span>Nombre del insumo</span>
-                <input
-                  name="name"
-                  value={supplyForm.name}
-                  onChange={onSupplyInputChange}
-                  placeholder="Ej. Papel bond carta para libros"
-                  disabled={!canManageSupplyItems || savingSupply}
-                />
-              </label>
-
-              <SupplyImageUploader
-                supplyForm={supplyForm}
-                previewUrl={supplyImagePreviewUrl}
-                removalRequested={supplyImageRemovalRequested}
-                processing={supplyImageProcessing}
-                error={supplyImageError}
-                disabled={!canManageSupplyItems || savingSupply}
-                onChange={onSupplyImageChange}
-                onRemove={onRemoveSupplyImage}
-                onCancel={onCancelSupplyImageChange}
-              />
-
-              <label>
-                <span>Categoría</span>
-                <select name="category" value={supplyForm.category} onChange={onSupplyInputChange} disabled={!canManageSupplyItems || savingSupply}>
-                  {supplyCategories.map((category) => (
-                    <option key={category}>{category}</option>
-                  ))}
-                </select>
-              </label>
-
-              <label>
-                <span>Unidad de stock</span>
-                <select name="stockUnit" value={supplyForm.stockUnit} onChange={onSupplyInputChange} disabled={!canManageSupplyItems || savingSupply}>
-                  {supplyUnits.map((unit) => (
-                    <option key={unit}>{unit}</option>
-                  ))}
-                </select>
-              </label>
-
-              <label>
-                <span>Stock actual</span>
-                <input
-                  type="number"
-                  min="0"
-                  name="currentStock"
-                  value={supplyForm.currentStock}
-                  onChange={onSupplyNumberInputChange}
-                  disabled={!canManageSupplyItems || savingSupply}
-                />
-              </label>
-
-              <label>
-                <span>Mínimo</span>
-                <input
-                  type="number"
-                  min="0"
-                  name="minStock"
-                  value={supplyForm.minStock}
-                  onChange={onSupplyNumberInputChange}
-                  disabled={!canManageSupplyItems || savingSupply}
-                />
-              </label>
-
-              <label>
-                <span>Ideal</span>
-                <input
-                  type="number"
-                  min="0"
-                  name="idealStock"
-                  value={supplyForm.idealStock}
-                  onChange={onSupplyNumberInputChange}
-                  disabled={!canManageSupplyItems || savingSupply}
-                />
-              </label>
-
-              <label>
-                <span>Contenido por unidad</span>
-                <input
-                  type="number"
-                  min="0"
-                  name="contentQuantity"
-                  value={supplyForm.contentQuantity}
-                  onChange={onSupplyNumberInputChange}
-                  disabled={!canManageSupplyItems || savingSupply}
-                />
-              </label>
-
-              <label>
-                <span>Unidad de contenido</span>
-                <select name="contentUnit" value={supplyForm.contentUnit} onChange={onSupplyInputChange} disabled={!canManageSupplyItems || savingSupply}>
-                  {supplyContentUnits.map((unit) => (
-                    <option key={unit}>{unit}</option>
-                  ))}
-                </select>
-              </label>
-
-              <label>
-                <span>Rendimiento esperado</span>
-                <input
-                  type="number"
-                  min="0"
-                  name="expectedYield"
-                  value={supplyForm.expectedYield}
-                  onChange={onSupplyNumberInputChange}
-                  disabled={!canManageSupplyItems || savingSupply}
-                />
-              </label>
-
-              <label>
-                <span>Unidad de rendimiento</span>
-                <select name="expectedYieldUnit" value={supplyForm.expectedYieldUnit} onChange={onSupplyInputChange} disabled={!canManageSupplyItems || savingSupply}>
-                  {supplyYieldUnits.map((unit) => (
-                    <option key={unit}>{unit}</option>
-                  ))}
-                </select>
-              </label>
-
-              <label>
-                <span>Color</span>
-                <input name="color" value={supplyForm.color} onChange={onSupplyInputChange} placeholder="Ej. Blanco" disabled={!canManageSupplyItems || savingSupply} />
-              </label>
-
-              <label>
-                <span>Medida</span>
-                <input name="size" value={supplyForm.size} onChange={onSupplyInputChange} placeholder="Ej. Carta" disabled={!canManageSupplyItems || savingSupply} />
-              </label>
-
-              <label>
-                <span>Gramaje / tipo</span>
-                <input name="weight" value={supplyForm.weight} onChange={onSupplyInputChange} placeholder="Ej. 75 g" disabled={!canManageSupplyItems || savingSupply} />
-              </label>
-
-              <label>
-                <span>Proveedor</span>
-                <input name="supplier" value={supplyForm.supplier} onChange={onSupplyInputChange} placeholder="Proveedor" disabled={!canManageSupplyItems || savingSupply} />
-              </label>
-
-              <label>
-                <span>Costo aprox.</span>
-                <input
-                  type="number"
-                  min="0"
-                  name="approximateCost"
-                  value={supplyForm.approximateCost}
-                  onChange={onSupplyNumberInputChange}
-                  disabled={!canManageSupplyItems || savingSupply}
-                />
-              </label>
-
-              <label>
-                <span>Código principal / compatibilidad</span>
-                <input name="barcode" value={supplyForm.barcode} onChange={onSupplyInputChange} placeholder="Se puede generar automático" disabled={!canManageSupplyItems || savingSupply} />
-              </label>
-
-              <div className="supply-presentations-editor full">
-                <div className="supply-presentations-header">
-                  <strong>Presentaciones / códigos de barras</strong>
-                  <p>
-                    Registra cada código con su equivalencia en la unidad base del insumo.
-                    Ejemplo: caja = 10 resmas, resma individual = 1 resma.
-                  </p>
-                </div>
-
-                {normalizeBarcodePresentations(
-                  supplyForm.barcodePresentations,
-                  "",
-                  supplyForm.stockUnit || "Pieza"
-                ).length === 0 ? (
-                  <div className="supply-presentations-empty">
-                    Aún no hay presentaciones agregadas.
-                  </div>
-                ) : (
-                  <div className="supply-presentations-list">
-                    {normalizeBarcodePresentations(
-                      supplyForm.barcodePresentations,
-                      "",
-                      supplyForm.stockUnit || "Pieza"
-                    ).map((presentation) => (
-                      <div
-                        key={presentation.id}
-                        className={`supply-presentation-card ${presentation.active === false ? "inactive" : ""}`}
-                      >
-                        <div>
-                          <strong>{presentation.name}</strong>
-                          <code>{presentation.barcode}</code>
-                          <span>
-                            Equivale a {presentation.quantity} {supplyForm.stockUnit || presentation.unit}
-                          </span>
-                          {presentation.notes && <small>{presentation.notes}</small>}
-                        </div>
-                        <div>
-                          <button
-                            type="button"
-                            className="visual-outline-button"
-                            onClick={() => togglePresentationFromSupplyForm(presentation.id)}
-                            disabled={!canManageSupplyItems || savingSupply}
-                          >
-                            {presentation.active === false ? "Activar" : "Desactivar"}
-                          </button>
-                          <button
-                            type="button"
-                            className="visual-outline-button"
-                            onClick={() => removePresentationFromSupplyForm(presentation.id)}
-                            disabled={!canManageSupplyItems || savingSupply}
-                          >
-                            Quitar
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                <div className="supply-presentation-form">
-                  <label>
-                    <span>Presentación</span>
-                    <input
-                      name="presentationName"
-                      value={supplyForm.presentationName}
-                      onChange={onSupplyInputChange}
-                      placeholder="Ej. Caja de 10 resmas"
-                      disabled={!canManageSupplyItems || savingSupply}
-                    />
-                  </label>
-                  <label>
-                    <span>Código de barras</span>
-                    <input
-                      name="presentationBarcode"
-                      value={supplyForm.presentationBarcode}
-                      onChange={onSupplyInputChange}
-                      placeholder="Ej. 7501234567890"
-                      disabled={!canManageSupplyItems || savingSupply}
-                    />
-                  </label>
-                  <label>
-                    <span>Equivale a</span>
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      name="presentationQuantity"
-                      value={supplyForm.presentationQuantity}
-                      onChange={onSupplyNumberInputChange}
-                      disabled={!canManageSupplyItems || savingSupply}
-                    />
-                  </label>
-                  <label>
-                    <span>Unidad base</span>
-                    <input
-                      name="presentationUnit"
-                      value={supplyForm.presentationUnit || supplyForm.stockUnit}
-                      onChange={onSupplyInputChange}
-                      placeholder={supplyForm.stockUnit}
-                      disabled={!canManageSupplyItems || savingSupply}
-                    />
-                  </label>
-                  <label className="full">
-                    <span>Notas de presentación</span>
-                    <input
-                      name="presentationNotes"
-                      value={supplyForm.presentationNotes}
-                      onChange={onSupplyInputChange}
-                      placeholder="Ej. Código de caja, proveedor alterno, paquete anterior..."
-                      disabled={!canManageSupplyItems || savingSupply}
-                    />
-                  </label>
-                  <button
-                    type="button"
-                    className="visual-outline-button full"
-                    onClick={addPresentationToSupplyForm}
+        {focused && (
+          <div className="supply-management-focus" ref={focusPanel} tabIndex={-1}>
+            {supplyFormFocus && (
+            <DashboardPanel Icon={RequestsIcon} title={selectedSupplyId ? "Editar insumo" : "Nuevo insumo"} icon={selectedSupplyId ? "edit" : "plus"}>
+              <form className="supply-management-form supply-form" onSubmit={onSaveSupply}>
+                <label className="full">
+                  <span>Nombre del insumo</span>
+                  <input
+                    name="name"
+                    value={supplyForm.name}
+                    onChange={onSupplyInputChange}
+                    placeholder="Ej. Papel bond carta para libros"
                     disabled={!canManageSupplyItems || savingSupply}
-                  >
-                    Agregar presentación
-                  </button>
-                </div>
-              </div>
+                  />
+                </label>
 
-              <label className="full checkbox-inline">
-                <input
-                  type="checkbox"
-                  name="active"
-                  checked={supplyForm.active !== false}
-                  onChange={onSupplyInputChange}
+                <SupplyImageUploader
+                  supplyForm={supplyForm}
+                  previewUrl={supplyImagePreviewUrl}
+                  removalRequested={supplyImageRemovalRequested}
+                  processing={supplyImageProcessing}
+                  error={supplyImageError}
                   disabled={!canManageSupplyItems || savingSupply}
+                  onChange={onSupplyImageChange}
+                  onRemove={onRemoveSupplyImage}
+                  onCancel={onCancelSupplyImageChange}
                 />
-                <span>Insumo activo</span>
-              </label>
 
-              <label className="full">
-                <span>Notas</span>
-                <textarea name="notes" value={supplyForm.notes} onChange={onSupplyInputChange} disabled={!canManageSupplyItems || savingSupply} />
-              </label>
+                <label>
+                  <span>Categoría</span>
+                  <select name="category" value={supplyForm.category} onChange={onSupplyInputChange} disabled={!canManageSupplyItems || savingSupply}>
+                    {supplyCategories.map((category) => (
+                      <option key={category}>{category}</option>
+                    ))}
+                  </select>
+                </label>
 
-              {supplyMessage && <div className="message-box full">{supplyMessage}</div>}
+                <label>
+                  <span>Unidad de stock</span>
+                  <select name="stockUnit" value={supplyForm.stockUnit} onChange={onSupplyInputChange} disabled={!canManageSupplyItems || savingSupply}>
+                    {supplyUnits.map((unit) => (
+                      <option key={unit}>{unit}</option>
+                    ))}
+                  </select>
+                </label>
 
-              <div className="printshop-form-actions full">
-                {selectedSupplyId && (
-                  <button type="button" className="visual-outline-button" onClick={onResetSupplyForm}>
-                    Nuevo insumo
-                  </button>
-                )}
-                <button type="submit" className="visual-primary-button" disabled={!canManageSupplyItems || savingSupply}>
-                  {savingSupply ? "Guardando..." : selectedSupplyId ? "Guardar cambios" : "Crear insumo"}
-                </button>
-              </div>
+                <label>
+                  <span>Stock actual</span>
+                  <input
+                    type="number"
+                    min="0"
+                    name="currentStock"
+                    value={supplyForm.currentStock}
+                    onChange={onSupplyNumberInputChange}
+                    disabled={!canManageSupplyItems || savingSupply}
+                  />
+                </label>
 
-              {!canManageSupplyItems && (
-                <p className="inventory-side-help full">
-                  No tienes permiso para crear o editar insumos.
-                </p>
-              )}
-            </form>
-          </Panel>
-          )}
+                <label>
+                  <span>Mínimo</span>
+                  <input
+                    type="number"
+                    min="0"
+                    name="minStock"
+                    value={supplyForm.minStock}
+                    onChange={onSupplyNumberInputChange}
+                    disabled={!canManageSupplyItems || savingSupply}
+                  />
+                </label>
 
-          {supplyMovementFocus && (
-          <Panel title="Registrar movimiento" icon="↕" actionLabel="Entrada / salida">
-            <form className="printshop-product-form supply-movement-form" onSubmit={onRegisterSupplyMovement}>
-              <label className="full">
-                <span>Insumo</span>
-                <select name="supplyId" value={supplyMovementForm.supplyId} onChange={onSupplyMovementInputChange} disabled={savingSupplyMovement}>
-                  <option value="">Seleccionar insumo</option>
-                  {supplyItems.filter(isVisibleSupplyItem).map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.name} - {item.currentStock} {item.stockUnit}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                <label>
+                  <span>Ideal</span>
+                  <input
+                    type="number"
+                    min="0"
+                    name="idealStock"
+                    value={supplyForm.idealStock}
+                    onChange={onSupplyNumberInputChange}
+                    disabled={!canManageSupplyItems || savingSupply}
+                  />
+                </label>
 
-              <label>
-                <span>Tipo</span>
-                <select name="type" value={supplyMovementForm.type} onChange={onSupplyMovementInputChange} disabled={savingSupplyMovement}>
-                  {supplyMovementTypes.map((type) => (
-                    <option key={type}>{type}</option>
-                  ))}
-                </select>
-              </label>
+                <label>
+                  <span>Contenido por unidad</span>
+                  <input
+                    type="number"
+                    min="0"
+                    name="contentQuantity"
+                    value={supplyForm.contentQuantity}
+                    onChange={onSupplyNumberInputChange}
+                    disabled={!canManageSupplyItems || savingSupply}
+                  />
+                </label>
 
-              <label>
-                <span>{supplyMovementForm.type === "Ajuste" ? "Nuevo stock" : "Cantidad"}</span>
-                <input
-                  type="number"
-                  min="0"
-                  name="quantity"
-                  value={supplyMovementForm.quantity}
-                  onChange={onSupplyMovementNumberInputChange}
-                  disabled={savingSupplyMovement}
-                />
-              </label>
+                <label>
+                  <span>Unidad de contenido</span>
+                  <select name="contentUnit" value={supplyForm.contentUnit} onChange={onSupplyInputChange} disabled={!canManageSupplyItems || savingSupply}>
+                    {supplyContentUnits.map((unit) => (
+                      <option key={unit}>{unit}</option>
+                    ))}
+                  </select>
+                </label>
 
-              <label>
-                <span>Motivo</span>
-                <select name="reason" value={supplyMovementForm.reason} onChange={onSupplyMovementInputChange} disabled={savingSupplyMovement}>
-                  {supplyMovementReasons.map((reason) => (
-                    <option key={reason}>{reason}</option>
-                  ))}
-                </select>
-              </label>
+                <label>
+                  <span>Rendimiento esperado</span>
+                  <input
+                    type="number"
+                    min="0"
+                    name="expectedYield"
+                    value={supplyForm.expectedYield}
+                    onChange={onSupplyNumberInputChange}
+                    disabled={!canManageSupplyItems || savingSupply}
+                  />
+                </label>
 
-              <label>
-                <span>Relacionado con</span>
-                <select name="relatedType" value={supplyMovementForm.relatedType} onChange={onSupplyMovementInputChange} disabled={savingSupplyMovement}>
-                  {supplyRelatedTypes.map((type) => (
-                    <option key={type}>{type}</option>
-                  ))}
-                </select>
-              </label>
+                <label>
+                  <span>Unidad de rendimiento</span>
+                  <select name="expectedYieldUnit" value={supplyForm.expectedYieldUnit} onChange={onSupplyInputChange} disabled={!canManageSupplyItems || savingSupply}>
+                    {supplyYieldUnits.map((unit) => (
+                      <option key={unit}>{unit}</option>
+                    ))}
+                  </select>
+                </label>
 
-              <label>
-                <span>Lote relacionado</span>
-                <select
-                  value={supplyMovementForm.relatedId}
-                  onChange={(event) => setRelatedProductionBatch(event.target.value)}
-                  disabled={savingSupplyMovement}
-                >
-                  <option value="">Sin lote</option>
-                  {activeProductionBatches.map((batch) => (
-                    <option key={batch.id} value={batch.id}>
-                      {batch.folio} - {batch.productName}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                <label>
+                  <span>Color</span>
+                  <input name="color" value={supplyForm.color} onChange={onSupplyInputChange} placeholder="Ej. Blanco" disabled={!canManageSupplyItems || savingSupply} />
+                </label>
 
-              <label>
-                <span>Folio relacionado</span>
-                <input name="relatedFolio" value={supplyMovementForm.relatedFolio} onChange={onSupplyMovementInputChange} placeholder="Ej. LOTE-2026-0012" disabled={savingSupplyMovement} />
-              </label>
+                <label>
+                  <span>Medida</span>
+                  <input name="size" value={supplyForm.size} onChange={onSupplyInputChange} placeholder="Ej. Carta" disabled={!canManageSupplyItems || savingSupply} />
+                </label>
 
-              <label>
-                <span>Merma reportada</span>
-                <input
-                  type="number"
-                  min="0"
-                  name="wasteQuantity"
-                  value={supplyMovementForm.wasteQuantity}
-                  onChange={onSupplyMovementNumberInputChange}
-                  disabled={savingSupplyMovement}
-                />
-              </label>
+                <label>
+                  <span>Gramaje / tipo</span>
+                  <input name="weight" value={supplyForm.weight} onChange={onSupplyInputChange} placeholder="Ej. 75 g" disabled={!canManageSupplyItems || savingSupply} />
+                </label>
 
-              {selectedMovementSupply && estimatedYield > 0 && (
-                <div className="supply-yield-estimate full">
-                  <strong>Rendimiento esperado</strong>
-                  <p>
-                    Con {supplyMovementForm.quantity} {selectedMovementSupply.stockUnit.toLowerCase()} de este insumo deberían salir aproximadamente{" "}
-                    <b>{estimatedYield} {selectedMovementSupply.expectedYieldUnit}</b>.
-                  </p>
+                <label>
+                  <span>Proveedor</span>
+                  <input name="supplier" value={supplyForm.supplier} onChange={onSupplyInputChange} placeholder="Proveedor" disabled={!canManageSupplyItems || savingSupply} />
+                </label>
+
+                <label>
+                  <span>Costo aprox.</span>
+                  <input
+                    type="number"
+                    min="0"
+                    name="approximateCost"
+                    value={supplyForm.approximateCost}
+                    onChange={onSupplyNumberInputChange}
+                    disabled={!canManageSupplyItems || savingSupply}
+                  />
+                </label>
+
+                <label>
+                  <span>Código principal / compatibilidad</span>
+                  <input name="barcode" value={supplyForm.barcode} onChange={onSupplyInputChange} placeholder="Se puede generar automático" disabled={!canManageSupplyItems || savingSupply} />
+                </label>
+
+                <div className="supply-presentations-editor full">
+                  <div className="supply-presentations-header">
+                    <strong>Presentaciones / códigos de barras</strong>
+                    <p>
+                      Registra cada código con su equivalencia en la unidad base del insumo.
+                      Ejemplo: caja = 10 resmas, resma individual = 1 resma.
+                    </p>
+                  </div>
+
+                  {normalizeBarcodePresentations(
+                    supplyForm.barcodePresentations,
+                    "",
+                    supplyForm.stockUnit || "Pieza"
+                  ).length === 0 ? (
+                    <div className="supply-presentations-empty">
+                      Aún no hay presentaciones agregadas.
+                    </div>
+                  ) : (
+                    <div className="supply-presentations-list">
+                      {normalizeBarcodePresentations(
+                        supplyForm.barcodePresentations,
+                        "",
+                        supplyForm.stockUnit || "Pieza"
+                      ).map((presentation) => (
+                        <div
+                          key={presentation.id}
+                          className={`supply-presentation-card ${presentation.active === false ? "inactive" : ""}`}
+                        >
+                          <div>
+                            <strong>{presentation.name}</strong>
+                            <code>{presentation.barcode}</code>
+                            <span>
+                              Equivale a {presentation.quantity} {supplyForm.stockUnit || presentation.unit}
+                            </span>
+                            {presentation.notes && <small>{presentation.notes}</small>}
+                          </div>
+                          <div>
+                            <button
+                              type="button"
+                              className="md-button"
+                              onClick={() => togglePresentationFromSupplyForm(presentation.id)}
+                              disabled={!canManageSupplyItems || savingSupply}
+                            >
+                              {presentation.active === false ? "Activar" : "Desactivar"}
+                            </button>
+                            <button
+                              type="button"
+                              className="md-button"
+                              onClick={() => removePresentationFromSupplyForm(presentation.id)}
+                              disabled={!canManageSupplyItems || savingSupply}
+                            >
+                              Quitar
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="supply-presentation-form">
+                    <label>
+                      <span>Presentación</span>
+                      <input
+                        name="presentationName"
+                        value={supplyForm.presentationName}
+                        onChange={onSupplyInputChange}
+                        placeholder="Ej. Caja de 10 resmas"
+                        disabled={!canManageSupplyItems || savingSupply}
+                      />
+                    </label>
+                    <label>
+                      <span>Código de barras</span>
+                      <input
+                        name="presentationBarcode"
+                        value={supplyForm.presentationBarcode}
+                        onChange={onSupplyInputChange}
+                        placeholder="Ej. 7501234567890"
+                        disabled={!canManageSupplyItems || savingSupply}
+                      />
+                    </label>
+                    <label>
+                      <span>Equivale a</span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        name="presentationQuantity"
+                        value={supplyForm.presentationQuantity}
+                        onChange={onSupplyNumberInputChange}
+                        disabled={!canManageSupplyItems || savingSupply}
+                      />
+                    </label>
+                    <label>
+                      <span>Unidad base</span>
+                      <input
+                        name="presentationUnit"
+                        value={supplyForm.presentationUnit || supplyForm.stockUnit}
+                        onChange={onSupplyInputChange}
+                        placeholder={supplyForm.stockUnit}
+                        disabled={!canManageSupplyItems || savingSupply}
+                      />
+                    </label>
+                    <label className="full">
+                      <span>Notas de presentación</span>
+                      <input
+                        name="presentationNotes"
+                        value={supplyForm.presentationNotes}
+                        onChange={onSupplyInputChange}
+                        placeholder="Ej. Código de caja, proveedor alterno, paquete anterior..."
+                        disabled={!canManageSupplyItems || savingSupply}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      className="md-button full"
+                      onClick={addPresentationToSupplyForm}
+                      disabled={!canManageSupplyItems || savingSupply}
+                    >
+                      Agregar presentación
+                    </button>
+                  </div>
                 </div>
-              )}
 
-              <label className="full">
-                <span>Notas</span>
-                <textarea name="notes" value={supplyMovementForm.notes} onChange={onSupplyMovementInputChange} placeholder="Ej. Salida para lote Journey A1, merma por pruebas, ajuste físico..." disabled={savingSupplyMovement} />
-              </label>
+                <label className="full checkbox-inline">
+                  <input
+                    type="checkbox"
+                    name="active"
+                    checked={supplyForm.active !== false}
+                    onChange={onSupplyInputChange}
+                    disabled={!canManageSupplyItems || savingSupply}
+                  />
+                  <span>Insumo activo</span>
+                </label>
 
-              {supplyMovementMessage && <div className="message-box full">{supplyMovementMessage}</div>}
+                <label className="full">
+                  <span>Notas</span>
+                  <textarea name="notes" value={supplyForm.notes} onChange={onSupplyInputChange} disabled={!canManageSupplyItems || savingSupply} />
+                </label>
 
-              <div className="printshop-form-actions full">
-                <button
-                  type="submit"
-                  className="visual-primary-button"
-                  disabled={savingSupplyMovement || supplyItems.length === 0}
-                >
-                  {savingSupplyMovement ? "Registrando..." : "Registrar movimiento"}
-                </button>
-              </div>
-            </form>
-          </Panel>
-          )}
-        </aside>
-      </div>
-    </section>
+                {supplyMessage && <div className="message-box full">{supplyMessage}</div>}
+
+                <div className="printshop-form-actions full">
+                  {selectedSupplyId && (
+                    <button type="button" className="md-button" onClick={onResetSupplyForm}>
+                      Nuevo insumo
+                    </button>
+                  )}
+                  <button type="submit" className="md-button md-primary" disabled={!canManageSupplyItems || savingSupply}>
+                    {savingSupply ? "Guardando..." : selectedSupplyId ? "Guardar cambios" : "Crear insumo"}
+                  </button>
+                </div>
+
+                {!canManageSupplyItems && (
+                  <p className="inventory-side-help full">
+                    No tienes permiso para crear o editar insumos.
+                  </p>
+                )}
+              </form>
+            </DashboardPanel>
+            )}
+
+            {supplyMovementFocus && (
+            <DashboardPanel Icon={RequestsIcon} title="Registrar movimiento" icon="movements">
+              <form className="supply-management-form supply-movement-form" onSubmit={onRegisterSupplyMovement}>
+                <label className="full">
+                  <span>Insumo</span>
+                  <select name="supplyId" value={supplyMovementForm.supplyId} onChange={onSupplyMovementInputChange} disabled={savingSupplyMovement}>
+                    <option value="">Seleccionar insumo</option>
+                    {supplyItems.filter(isVisibleSupplyItem).map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.name} - {item.currentStock} {item.stockUnit}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label>
+                  <span>Tipo</span>
+                  <select name="type" value={supplyMovementForm.type} onChange={onSupplyMovementInputChange} disabled={savingSupplyMovement}>
+                    {supplyMovementTypes.map((type) => (
+                      <option key={type}>{type}</option>
+                    ))}
+                  </select>
+                </label>
+
+                <label>
+                  <span>{supplyMovementForm.type === "Ajuste" ? "Nuevo stock" : "Cantidad"}</span>
+                  <input
+                    type="number"
+                    min="0"
+                    name="quantity"
+                    value={supplyMovementForm.quantity}
+                    onChange={onSupplyMovementNumberInputChange}
+                    disabled={savingSupplyMovement}
+                  />
+                </label>
+
+                <label>
+                  <span>Motivo</span>
+                  <select name="reason" value={supplyMovementForm.reason} onChange={onSupplyMovementInputChange} disabled={savingSupplyMovement}>
+                    {supplyMovementReasons.map((reason) => (
+                      <option key={reason}>{reason}</option>
+                    ))}
+                  </select>
+                </label>
+
+                <label>
+                  <span>Relacionado con</span>
+                  <select name="relatedType" value={supplyMovementForm.relatedType} onChange={onSupplyMovementInputChange} disabled={savingSupplyMovement}>
+                    {supplyRelatedTypes.map((type) => (
+                      <option key={type}>{type}</option>
+                    ))}
+                  </select>
+                </label>
+
+                <label>
+                  <span>Lote relacionado</span>
+                  <select
+                    value={supplyMovementForm.relatedId}
+                    onChange={(event) => setRelatedProductionBatch(event.target.value)}
+                    disabled={savingSupplyMovement}
+                  >
+                    <option value="">Sin lote</option>
+                    {activeProductionBatches.map((batch) => (
+                      <option key={batch.id} value={batch.id}>
+                        {batch.folio} - {batch.productName}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label>
+                  <span>Folio relacionado</span>
+                  <input name="relatedFolio" value={supplyMovementForm.relatedFolio} onChange={onSupplyMovementInputChange} placeholder="Ej. LOTE-2026-0012" disabled={savingSupplyMovement} />
+                </label>
+
+                <label>
+                  <span>Merma reportada</span>
+                  <input
+                    type="number"
+                    min="0"
+                    name="wasteQuantity"
+                    value={supplyMovementForm.wasteQuantity}
+                    onChange={onSupplyMovementNumberInputChange}
+                    disabled={savingSupplyMovement}
+                  />
+                </label>
+
+                {selectedMovementSupply && estimatedYield > 0 && (
+                  <div className="supply-yield-estimate full">
+                    <strong>Rendimiento esperado</strong>
+                    <p>
+                      Con {supplyMovementForm.quantity} {selectedMovementSupply.stockUnit.toLowerCase()} de este insumo deberían salir aproximadamente{" "}
+                      <b>{estimatedYield} {selectedMovementSupply.expectedYieldUnit}</b>.
+                    </p>
+                  </div>
+                )}
+
+                <label className="full">
+                  <span>Notas</span>
+                  <textarea name="notes" value={supplyMovementForm.notes} onChange={onSupplyMovementInputChange} placeholder="Ej. Salida para lote Journey A1, merma por pruebas, ajuste físico..." disabled={savingSupplyMovement} />
+                </label>
+
+                {supplyMovementMessage && <div className="message-box full">{supplyMovementMessage}</div>}
+
+                <div className="printshop-form-actions full">
+                  <button
+                    type="submit"
+                    className="md-button md-primary"
+                    disabled={savingSupplyMovement || supplyItems.length === 0}
+                  >
+                    {savingSupplyMovement ? "Registrando..." : "Registrar movimiento"}
+                  </button>
+                </div>
+              </form>
+            </DashboardPanel>
+            )}
+          </div>
+        )}
+      </section>
+    </PrintshopRequestsShell>
   );
 }
 
