@@ -25763,13 +25763,13 @@ function ProductCatalogView({
   const categoryChips = [
     {
       key: "all",
-      label: <>Todos <b>{scopedTotal}</b></>,
+      label: <>Todos <b>({scopedTotal})</b></>,
       active: categoryFilter === "Todas",
       onToggle: () => changeFilter(onCategoryFilterChange)("Todas"),
     },
     ...presentCategories.map((category) => ({
       key: category,
-      label: <>{categoryLabels[category] || category} <b>{categoryCounts.get(category) || 0}</b></>,
+      label: <>{categoryLabels[category] || category} <b>({categoryCounts.get(category) || 0})</b></>,
       active: categoryFilter === category,
       onToggle: () => changeFilter(onCategoryFilterChange)(categoryFilter === category ? "Todas" : category),
     })),
@@ -25979,16 +25979,15 @@ function ProductCatalogView({
                       <div>
                         <h3 title={detailProduct.name}>{detailProduct.name}</h3>
                         <span>{[detailProduct.category, detailProduct.productionType].filter(Boolean).join(" · ")}</span>
-                        <DashboardStatusBadge tone={detailProduct.active === false ? "red" : "green"}>
-                          {detailProduct.active === false ? "Inactivo" : "Activo"}
-                        </DashboardStatusBadge>
                       </div>
+                      <DashboardStatusBadge tone={detailProduct.active === false ? "red" : "green"}>
+                        {detailProduct.active === false ? "Inactivo" : "Activo"}
+                      </DashboardStatusBadge>
                     </header>
 
                     {detailProduct.description && <p className="product-catalog-description">{detailProduct.description}</p>}
 
                     <section aria-label="Información general">
-                      <h4>Información general</h4>
                       <div className="product-catalog-detail-grid">
                         <DetailItem label="Categoría" value={detailProduct.category || "—"} />
                         <DetailItem label="Tipo" value={detailProduct.productionType || "—"} />
@@ -26003,7 +26002,7 @@ function ProductCatalogView({
                       </div>
                     </section>
 
-                    <section aria-label="Proceso y requisitos">
+                    <section className="product-catalog-process" aria-label="Proceso y requisitos">
                       <h4>Proceso / requisitos</h4>
                       <ProductRequirementBadges product={detailProduct} />
                     </section>
@@ -26011,9 +26010,9 @@ function ProductCatalogView({
                     <section className="product-catalog-recipe" aria-label="Receta de insumos">
                       <div className="product-catalog-recipe-header">
                         <h4>Receta de insumos</h4>
-                        <DashboardStatusBadge tone={detailRecipe.length > 0 ? "green" : "orange"}>
-                          {detailRecipe.length} {detailRecipe.length === 1 ? "insumo" : "insumos"}
-                        </DashboardStatusBadge>
+                        <span className="product-catalog-muted">
+                          ({detailRecipe.length} {detailRecipe.length === 1 ? "insumo" : "insumos"})
+                        </span>
                         {detailRecipe.length > 0 && (
                           <button type="button" className="md-button" onClick={() => openRecipeDialog(detailProduct)}>
                             Ver receta completa
@@ -26061,6 +26060,7 @@ function ProductCatalogView({
                       )}
                       {canCreateCatalog && (
                         <button type="button" className="md-button" onClick={() => openDuplicateProduct(detailProduct)}>
+                          <RequestsIcon name="templates" />
                           Duplicar
                         </button>
                       )}
@@ -26070,6 +26070,7 @@ function ProductCatalogView({
                         onClick={() => openRecipeDialog(detailProduct)}
                         disabled={detailRecipe.length === 0}
                       >
+                        <RequestsIcon name="list" />
                         Ver receta completa
                       </button>
                     </div>

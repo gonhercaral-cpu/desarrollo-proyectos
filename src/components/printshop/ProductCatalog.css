@@ -387,7 +387,7 @@
 
 @container module-dashboard (width >= 1250px) {
   .product-catalog-filters {
-    grid-template-columns: minmax(0, 2fr) repeat(5, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 2fr) repeat(4, minmax(0, 1fr)) minmax(105px, 1fr);
     align-items: end;
   }
 
@@ -417,3 +417,21 @@
 .product-catalog-recipe-list .product-catalog-icon {
   color: var(--md-accent);
 }
+
+.product-catalog .rm-chip[aria-pressed="true"] {
+  border-color: var(--md-accent-fill);
+  background: var(--md-accent-fill);
+  color: var(--md-accent-on);
+}
+
+.product-catalog-detail-header > div { flex: 1; min-width: 0; }
+.product-catalog-detail-header > .md-badge { align-self: start; }
+
+.product-catalog-process {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.product-catalog .product-catalog-process h4 { margin: 0; }
