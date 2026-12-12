@@ -835,7 +835,7 @@ html[data-theme="dark"] #root .main-content .supply-management-actions .supply-d
     gap: 8px 12px;
     align-items: start;
     padding: 10px;
-    background: var(--supply-state-soft);
+    background: var(--supply-state-soft) !important;
     border-block-end: 1px solid var(--md-border);
   }
 
@@ -845,6 +845,7 @@ html[data-theme="dark"] #root .main-content .supply-management-actions .supply-d
   }
 
   .printshop-page .supply-management table.supply-management-table .supply-stock-row > td {
+    --rm-row-background: transparent;
     display: block !important;
     position: static !important;
     width: auto !important;
