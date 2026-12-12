@@ -4,6 +4,7 @@ import {
   compareSupplies,
   getSupplyMinimumMarker,
   getSupplyStockPercentage,
+  getSupplyStockScale,
   getSupplyStockStatus,
   matchesSupplyAttentionFilter,
   normalizeSupplyNumber,
@@ -62,4 +63,18 @@ test("ordena urgencia por estado, stock y nombre", () => {
     "Bajo",
     "Ideal",
   ]);
+});
+
+test("conserva los marcadores proporcionales con stock cero, fraccionario y superior al ideal", () => {
+  const levels = { minStock: 0.5, idealStock: 2 };
+  const atZero = getSupplyStockScale({ ...levels, currentStock: 0 });
+  assert.equal(atZero.current, 0);
+  assert.equal(atZero.minimum, 25);
+  assert.equal(atZero.ideal, 100);
+  assert.equal(getSupplyStockScale({ ...levels, currentStock: 0.75 }).current, 37.5);
+  const aboveIdeal = getSupplyStockScale({ ...levels, currentStock: 4 });
+  assert.equal(aboveIdeal.current, 100);
+  assert.equal(aboveIdeal.ideal, 50);
+  assert.equal(aboveIdeal.max, 4);
+  assert.equal(getSupplyStockScale({ currentStock: 1 }), null);
 });
