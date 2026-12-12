@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   DEFAULT_SIGNATURE_SETTINGS,
   createSignatureProcessor,
@@ -1183,12 +1184,16 @@ export default function SignatureEditorModal({
   const isCropped = !isFullCrop(liveSettings.crop);
   const signerContext = [signerName?.trim(), signerRole?.trim()].filter(Boolean).join(" · ");
 
-  return (
+  const modalContent = (
     <div
       className="sig-ed-backdrop"
       role="presentation"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget && !confirming) onCancel();
+      }}
+      onSubmit={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
       }}
     >
       <div
@@ -1853,4 +1858,8 @@ export default function SignatureEditorModal({
       </div>
     </div>
   );
+
+  return typeof document !== "undefined"
+    ? createPortal(modalContent, document.body)
+    : modalContent;
 }
