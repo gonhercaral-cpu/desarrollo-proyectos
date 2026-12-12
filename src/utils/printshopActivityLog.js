@@ -54,6 +54,7 @@ const ACTIONS = {
   },
   SIGNER_CREATED: { category: "Firmas", tone: "neutral", icon: "signers", label: "Firma creada" },
   SIGNER_UPDATED: { category: "Firmas", tone: "neutral", icon: "signers", label: "Firma actualizada" },
+  SIGNER_IMAGE_UPDATED: { category: "Firmas", tone: "neutral", icon: "signers", label: "Imagen de firma actualizada" },
   BATCH_CREATED: { category: "Producción", tone: "teal", icon: "batches", label: "Lote creado" },
   BATCH_UPDATED: { category: "Producción", tone: "teal", icon: "batches", label: "Lote actualizado" },
   BATCH_INVENTORY_APPLIED: { category: "Producción", tone: "teal", icon: "batches", label: "Lote ingresado a inventario" },

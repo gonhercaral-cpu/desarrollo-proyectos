@@ -1,6 +1,10 @@
 const { createHash, randomBytes } = require("node:crypto");
 const { HttpsError } = require("firebase-functions/v2/https");
-const { isActiveCertificateSigner } = require("./certificatePeople");
+const {
+  isActiveCertificateSigner,
+  normalizeCertificateSignerType,
+  normalizeSignatureSlotCategories,
+} = require("./certificatePeople");
 const {
   assertActor,
   buildFolio,
@@ -114,6 +118,12 @@ function getTemplateSignatureSlots(template) {
     if (/Signature$/.test(key) && KEY_PATTERN.test(key)) slots.add(key);
   });
   return [...slots];
+}
+
+// Sin categoría configurada para el espacio, cualquier firmante activo es válido (conducta histórica).
+function signerMatchesTemplateSlot(template, slotKey, signer) {
+  const category = normalizeSignatureSlotCategories(template?.signatureSlotCategories)[slotKey];
+  return !category || signer?.type === category;
 }
 
 // ---------------------------------------------------------------------------
@@ -400,6 +410,7 @@ function createInternalCertificateHandlers({
         id,
         name,
         role: String(signer.position || signer.title || signer.cargo || "").trim(),
+        type: normalizeCertificateSignerType(signer),
         signatureUrl: String(signer.signatureUrl || ""),
         signatureDataUrl: String(signer.signatureDataUrl || ""),
         signatureStoragePath: String(signer.signatureStoragePath || signer.storagePath || ""),
@@ -511,6 +522,7 @@ function createInternalCertificateHandlers({
       ...(Array.isArray(template.layerOrder) ? { layerOrder: template.layerOrder } : {}),
       ...(template.layerLocks && typeof template.layerLocks === "object" ? { layerLocks: template.layerLocks } : {}),
       backgroundVisible: template.backgroundVisible !== false,
+      signatureSlotCategories: normalizeSignatureSlotCategories(template.signatureSlotCategories),
       imageDataUrl: image.dataUrl,
       imageStoragePath: image.storagePath,
     };
@@ -523,6 +535,9 @@ function createInternalCertificateHandlers({
       if (!slots.includes(elementKey)) invalid(`La plantilla no tiene el elemento de firma «${elementKey}».`);
       if (item.mode === "registered") {
         const signer = signers.get(item.signerId);
+        if (!signerMatchesTemplateSlot(template, elementKey, signer)) {
+          invalid(`El elemento de firma «${elementKey}» exige un firmante de la categoría configurada en la plantilla.`);
+        }
         const copy = await snapshotImage(
           { dataUrl: signer.signatureDataUrl, storagePath: signer.signatureStoragePath },
           `${STORAGE_ROOT}/requests/${requestId}/signatures/${group.id}-${elementKey}`
@@ -1120,5 +1135,6 @@ module.exports = {
   normalizeNameKey,
   parseImageDataUrl,
   sanitizeDraft,
+  signerMatchesTemplateSlot,
   studentIdFor,
 };

@@ -116,10 +116,19 @@ import {
   deleteCertificatePerson,
   updateCertificatePersonQr,
 } from "../services/certificatePersonService";
+import { discardSignatureUpload, uploadSignaturePng } from "../services/signatureImageService";
+import { SignatureImageError } from "../utils/signatureImageCore";
+import { isIssuedCertificate, resolveCertificateSignatureSource } from "../utils/certificateSignatureSource";
+import { buildSignatureImageFields, isDefiniteWriteFailure, prepareSignatureForUpload } from "../utils/signaturePersistence";
 import {
+  CERTIFICATE_SIGNER_TYPES,
+  RECEPTION_MANAGER_TYPE,
   dedupeCertificatePeople,
+  getCertificateSignerTypeLabel,
+  getDefaultCertificateSignerRole,
   isActiveCertificatePerson,
   normalizeCertificateSignerType,
+  normalizeSignatureSlotCategories,
 } from "../utils/certificatePeople";
 import {
   buildCanonicalPrintRequestAssignment,
@@ -443,7 +452,7 @@ const printCampuses = [
   "Otro",
 ];
 
-const certificateSignerTypes = ["Principal", "Teacher"];
+const certificateSignerTypes = CERTIFICATE_SIGNER_TYPES;
 
 const certificateTemplateAudiences = ["Adultos", "Kids", "Otro"];
 const certificateTemplateTypes = ["Certificado", "Diploma"];
@@ -525,6 +534,7 @@ const templateFormInitialState = {
   layerOrder: [],
   layerLocks: {},
   backgroundVisible: true,
+  signatureSlotCategories: {},
 };
 
 const credentialTemplateFormInitialState = {
@@ -1558,6 +1568,7 @@ function normalizeCertificateTemplate(template) {
     // Ausente = legado elegible; solo `false` explícito excluye (portal público / solicitudes internas).
     publicAvailable: template?.publicAvailable !== false,
     internalAvailable: template?.internalAvailable !== false,
+    signatureSlotCategories: normalizeSignatureSlotCategories(template?.signatureSlotCategories),
     bodyText: String(template?.bodyText || DEFAULT_CERTIFICATE_BODY_TEXT),
     bodySegments: normalizeCertificateBodySegments(template?.bodySegments, template?.bodyText),
     customTexts: normalizeTemplateCustomTexts(template?.customTexts),
@@ -1686,10 +1697,6 @@ function sanitizeStorageFileName(name) {
     .slice(0, 80) || "firma";
 }
 
-function getSignerTypeFolder(type) {
-  return type === "Principal" ? "principals" : "teachers";
-}
-
 const SIGNATURE_FILE_TYPES = ["image/png", "image/jpeg", "image/webp"];
 const SIGNATURE_FILE_MAX_BYTES = 5 * 1024 * 1024;
 
@@ -1736,113 +1743,6 @@ async function loadImageMetadataFromSource(source) {
     image.onerror = () => resolve({ naturalWidth: 0, naturalHeight: 0, aspectRatio: 0 });
     image.src = imageSource;
   });
-}
-
-async function readFileAsDataUrl(file) {
-  if (!file) return "";
-
-  const objectUrl = URL.createObjectURL(file);
-
-  try {
-    const image = new Image();
-    image.decoding = "async";
-    image.src = objectUrl;
-
-    await new Promise((resolve, reject) => {
-      image.onload = resolve;
-      image.onerror = reject;
-    });
-
-    const maxWidth = 900;
-    const maxHeight = 320;
-    const ratio = Math.min(maxWidth / image.naturalWidth, maxHeight / image.naturalHeight, 1);
-    const canvas = document.createElement("canvas");
-
-    canvas.width = Math.max(1, Math.round(image.naturalWidth * ratio));
-    canvas.height = Math.max(1, Math.round(image.naturalHeight * ratio));
-
-    const context = canvas.getContext("2d");
-    context.clearRect(0, 0, canvas.width, canvas.height);
-    context.drawImage(image, 0, 0, canvas.width, canvas.height);
-
-    return canvas.toDataURL("image/png");
-  } catch (error) {
-    console.error("No se pudo optimizar la firma, se guardará el archivo original:", error);
-
-    return await new Promise((resolve, reject) => {
-      const reader = new FileReader();
-
-      reader.onloadend = () => resolve(String(reader.result || ""));
-      reader.onerror = reject;
-      reader.readAsDataURL(file);
-    });
-  } finally {
-    URL.revokeObjectURL(objectUrl);
-  }
-}
-
-async function readSignatureFileData(file) {
-  if (!file) {
-    return {
-      dataUrl: "",
-      naturalWidth: 0,
-      naturalHeight: 0,
-      aspectRatio: 0,
-    };
-  }
-
-  const objectUrl = URL.createObjectURL(file);
-
-  try {
-    const image = new Image();
-    image.decoding = "async";
-    image.src = objectUrl;
-
-    await new Promise((resolve, reject) => {
-      image.onload = resolve;
-      image.onerror = reject;
-    });
-
-    const metadata = getSignatureMetadataFromImage(image);
-    const ratio = Math.min(
-      CERTIFICATE_SIGNATURE_SOURCE_WIDTH / image.naturalWidth,
-      CERTIFICATE_SIGNATURE_SOURCE_HEIGHT / image.naturalHeight
-    );
-    const canvas = document.createElement("canvas");
-
-    canvas.width = CERTIFICATE_SIGNATURE_SOURCE_WIDTH;
-    canvas.height = CERTIFICATE_SIGNATURE_SOURCE_HEIGHT;
-
-    const context = canvas.getContext("2d");
-    context.clearRect(0, 0, canvas.width, canvas.height);
-
-    const drawWidth = Math.max(1, Math.round(image.naturalWidth * ratio));
-    const drawHeight = Math.max(1, Math.round(image.naturalHeight * ratio));
-    const drawX = Math.round((canvas.width - drawWidth) / 2);
-    const drawY = Math.round((canvas.height - drawHeight) / 2);
-
-    context.drawImage(image, drawX, drawY, drawWidth, drawHeight);
-
-    return {
-      dataUrl: canvas.toDataURL("image/png"),
-      ...metadata,
-      normalizedAspectRatio: CERTIFICATE_SIGNATURE_ASPECT_RATIO,
-    };
-  } catch (error) {
-    console.error("No se pudo optimizar la firma, se guardará el archivo original:", error);
-
-    const dataUrl = await readFileAsDataUrl(file);
-
-    return {
-      dataUrl,
-      naturalWidth: 0,
-      naturalHeight: 0,
-      aspectRatio: 0,
-      normalizedAspectRatio: CERTIFICATE_SIGNATURE_ASPECT_RATIO,
-    };
-  } finally {
-    URL.revokeObjectURL(objectUrl);
-  }
 }
 
 
@@ -2000,7 +1900,7 @@ function normalizeCertificateSigner(signer) {
   return {
     id: signer?.id || "",
     name: String(signer?.name || signer?.displayName || signer?.fullName || signer?.nombre || "").trim(),
-    role: String(signer?.role || signer?.rol || signer?.cargo || (type === "Principal" ? "Principal" : "Teacher")).trim(),
+    role: String(signer?.role || signer?.rol || signer?.cargo || getDefaultCertificateSignerRole(type)).trim(),
     type,
     campus: String(signer?.campus || "Otro"),
     active: !deleted && (hasExplicitActiveValue ? isActiveCertificatePerson(signer) : true),
@@ -2502,6 +2402,7 @@ function getPrintshopLogTypeLabel(type) {
     TEMPLATE_UPDATED: "Plantilla actualizada",
     SIGNER_CREATED: "Firma creada",
     SIGNER_UPDATED: "Firma actualizada",
+    SIGNER_IMAGE_UPDATED: "Imagen de firma actualizada",
     BATCH_CREATED: "Lote creado",
     BATCH_UPDATED: "Lote actualizado",
     BATCH_INVENTORY_APPLIED: "Lote ingresado a inventario",
@@ -6481,6 +6382,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
         layerOrder: source.layerOrder,
         layerLocks: source.layerLocks,
         backgroundVisible: source.backgroundVisible,
+        signatureSlotCategories: source.signatureSlotCategories,
         ...getCertificateTemplateFormatFields(source),
         createdAt: serverTimestamp(),
         createdByUid: auditUser.uid,
@@ -6542,6 +6444,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
       backgroundVisible: template.backgroundVisible !== false,
       sheet: normalizeCertificateTemplateSheet(template.sheet),
       layerOrder: normalizeCertificateLayerOrder(template.layerOrder),
+      signatureSlotCategories: normalizeSignatureSlotCategories(template.signatureSlotCategories),
     });
   }
 
@@ -6668,6 +6571,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
         layerOrder: normalizeCertificateLayerOrder(templateForm.layerOrder),
         layerLocks: normalizeCertificateLayerLocks(templateForm.layerLocks),
         backgroundVisible: templateForm.backgroundVisible !== false,
+        signatureSlotCategories: normalizeSignatureSlotCategories(templateForm.signatureSlotCategories),
         ...getCertificateTemplateFormatFields({ sheet: templateForm.sheet }),
         ...(publicAvailable !== undefined ? { publicAvailable } : {}),
         ...(internalAvailable !== undefined ? { internalAvailable } : {}),
@@ -7302,7 +7206,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
         return {
           ...current,
           type: value,
-          role: value === "Principal" ? "Principal" : "Teacher",
+          role: getDefaultCertificateSignerRole(value),
         };
       }
 
@@ -7329,7 +7233,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
     setSignatureFile(null);
     setSignerForm({
       name: signer.name || "",
-      role: signer.role || (signer.type === "Principal" ? "Principal" : "Teacher"),
+      role: signer.role || getDefaultCertificateSignerRole(signer.type),
       type: signer.type || "Teacher",
       ...campusFormState,
       active: signer.active !== false,
@@ -7355,7 +7259,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
 
     const auditUser = getAuditUser();
     const name = signerForm.name.trim();
-    const role = signerForm.role.trim() || (signerForm.type === "Principal" ? "Principal" : "Teacher");
+    const role = signerForm.role.trim() || getDefaultCertificateSignerRole(signerForm.type);
     const campus = resolveCertificateSignerCampus(signerForm.campus, signerForm.customCampus);
 
     if (!name) {
@@ -7383,6 +7287,9 @@ export default function PrintShop({ operationalNotifications = [] }) {
       return { success: false };
     }
 
+    let uploadedStoragePath = "";
+    let writeConfirmed = false;
+
     try {
       setSavingSigner(true);
 
@@ -7395,21 +7302,25 @@ export default function PrintShop({ operationalNotifications = [] }) {
       let normalizedAspectRatio = Number(signerForm.normalizedAspectRatio || CERTIFICATE_SIGNATURE_ASPECT_RATIO);
 
       if (signatureFile) {
-        const signatureFileData = await readSignatureFileData(signatureFile);
-        signatureDataUrl = signatureFileData.dataUrl;
-        naturalWidth = signatureFileData.naturalWidth;
-        naturalHeight = signatureFileData.naturalHeight;
-        aspectRatio = signatureFileData.aspectRatio;
-        normalizedAspectRatio = signatureFileData.normalizedAspectRatio;
-        const safeName = sanitizeStorageFileName(signatureFile.name);
-        const folder = getSignerTypeFolder(signerForm.type);
-        storagePath = `printshop/signatures/${folder}/${auditUser.uid}/${Date.now()}-${safeName}`;
-        const fileRef = storageRef(storage, storagePath);
-
-        await uploadBytes(fileRef, signatureFile, {
-          contentType: signatureFile.type,
+        // Solo se persiste el PNG confirmado (2000x1000); el original nunca se sube.
+        // La imagen anterior se conserva en Storage porque solicitudes históricas pueden apuntar a su URL.
+        const prepared = await prepareSignatureForUpload(signatureFile);
+        const uploaded = await uploadSignaturePng({
+          blob: prepared.blob,
+          type: signerForm.type,
+          uid: auditUser.uid,
+          fileName: signatureFile.name || name,
         });
-        signatureUrl = await getDownloadURL(fileRef);
+        uploadedStoragePath = uploaded.storagePath;
+        ({
+          signatureUrl,
+          signatureDataUrl,
+          storagePath,
+          naturalWidth,
+          naturalHeight,
+          aspectRatio,
+          normalizedAspectRatio,
+        } = buildSignatureImageFields({ prepared, ...uploaded }));
       } else if (!aspectRatio && (signatureDataUrl || signatureUrl)) {
         const signatureMetadata = await loadImageMetadataFromSource(signatureDataUrl || signatureUrl);
         naturalWidth = signatureMetadata.naturalWidth;
@@ -7441,25 +7352,54 @@ export default function PrintShop({ operationalNotifications = [] }) {
       let savedSignerId = selectedSignerId;
 
       if (selectedSignerId) {
-        await updateDoc(doc(db, "certificateSigners", selectedSignerId), payload);
-        await createPrintshopLog({
-          type: "SIGNER_UPDATED",
-          module: "signers",
-          title: "Firma actualizada",
-          description: `Se actualizó la firma de ${name}.`,
-          referenceType: "signer",
-          referenceId: selectedSignerId,
-          campus: payload.campus || "",
-        });
+        try {
+          await updateDoc(doc(db, "certificateSigners", selectedSignerId), payload);
+        } catch (writeError) {
+          // Solo se limpia el PNG nuevo si Firestore rechazó la escritura de forma definitiva.
+          if (isDefiniteWriteFailure(writeError)) await discardSignatureUpload(uploadedStoragePath);
+          uploadedStoragePath = "";
+          throw writeError;
+        }
+        writeConfirmed = true;
+        // Un solo evento de auditoría por operación.
+        await createPrintshopLog(
+          uploadedStoragePath
+            ? {
+              type: "SIGNER_IMAGE_UPDATED",
+              module: "signers",
+              title: "Imagen de firma actualizada",
+              description: `Se actualizó la firma de ${name} y se reemplazó su imagen.`,
+              referenceType: "signer",
+              referenceId: selectedSignerId,
+              campus: payload.campus || "",
+            }
+            : {
+              type: "SIGNER_UPDATED",
+              module: "signers",
+              title: "Firma actualizada",
+              description: `Se actualizó la firma de ${name}.`,
+              referenceType: "signer",
+              referenceId: selectedSignerId,
+              campus: payload.campus || "",
+            }
+        );
         setSignerMessage("Firmante actualizado correctamente.");
       } else {
-        const newSignerRef = await addDoc(collection(db, "certificateSigners"), {
-          ...payload,
-          createdAt: serverTimestamp(),
-          createdByUid: auditUser.uid,
-          createdByName: auditUser.name,
-          createdByEmail: auditUser.email,
-        });
+        let newSignerRef;
+        try {
+          newSignerRef = await addDoc(collection(db, "certificateSigners"), {
+            ...payload,
+            createdAt: serverTimestamp(),
+            createdByUid: auditUser.uid,
+            createdByName: auditUser.name,
+            createdByEmail: auditUser.email,
+          });
+        } catch (writeError) {
+          if (isDefiniteWriteFailure(writeError)) await discardSignatureUpload(uploadedStoragePath);
+          uploadedStoragePath = "";
+          throw writeError;
+        }
+        writeConfirmed = true;
         await createPrintshopLog({
           type: "SIGNER_CREATED",
           module: "signers",
@@ -7477,7 +7417,17 @@ export default function PrintShop({ operationalNotifications = [] }) {
       return { success: true, signerId: savedSignerId };
     } catch (error) {
       console.error("No se pudo guardar la firma:", error);
-      setSignerMessage("No se pudo guardar la firma. Revisa reglas de Firestore y Storage.");
+      // El PNG subido solo se limpia dentro de la escritura (fallo definitivo); aquí nunca se borra
+      // un objeto cuya escritura fue confirmada ni uno con resultado incierto.
+      if (writeConfirmed) {
+        setSignerMessage("La firma se guardó, pero no se pudo completar el registro posterior. Recarga para verla.");
+        return { success: true };
+      }
+      setSignerMessage(
+        error instanceof SignatureImageError
+          ? error.message
+          : "No se pudo guardar la firma. Revisa reglas de Firestore y Storage."
+      );
       return { success: false };
     } finally {
       setSavingSigner(false);
@@ -18800,7 +18750,13 @@ function InternalCertificateDraftPreview({ draft, group, recipient, template, si
   const signatures = Object.fromEntries(Object.entries(group.signatures || {}).map(([key, value]) => {
     if (value.mode === "registered") {
       const signer = signers.find((item) => item.id === value.signerId);
-      return [key, { ...value, name: signer?.name, role: signer?.role, signatureDataUrl: signer?.signatureDataUrl }];
+      return [key, {
+        ...value,
+        name: signer?.name,
+        role: signer?.role,
+        signatureDataUrl: signer?.signatureDataUrl,
+        signatureUrl: signer?.signatureUrl,
+      }];
     }
     return [key, { ...value, signatureDataUrl: value.imageDataUrl }];
   }));
@@ -20878,6 +20834,16 @@ async function resolveCertificateSignatureDataUrl(preferredSignatureUrl, storage
     }
   }
 
+  // Snapshot histórico sin ruta de Storage: se incrusta la URL guardada, no la firma vigente.
+  if (/^https:\/\//i.test(preferred)) {
+    try {
+      const response = await fetch(preferred);
+      if (response.ok) return await blobToDataUrl(await response.blob());
+    } catch {
+      return preferred;
+    }
+  }
+
   return preferred;
 }
 
@@ -21576,19 +21542,24 @@ function CertificateStaticStage({
     principalSigner?.name || request.principalSignerName || CERTIFICATE_PRINCIPAL_NAME;
   const principalRole =
     principalSigner?.role || request.principalSignerRole || CERTIFICATE_PRINCIPAL_ROLE;
-  const principalSignatureUrl =
-    principalSigner?.signatureDataUrl ||
-    request.principalSignatureDataUrl ||
-    request.principalSignatureUrl ||
-    DEFAULT_PRINCIPAL_SIGNATURE_DATA_URL;
+  const issuedCertificate = isIssuedCertificate(student);
+  const principalSignatureUrl = resolveCertificateSignatureSource({
+    issued: issuedCertificate,
+    snapshotDataUrl: request.principalSignatureDataUrl,
+    snapshotUrl: request.principalSignatureUrl,
+    signer: principalSigner,
+    fallback: DEFAULT_PRINCIPAL_SIGNATURE_DATA_URL,
+  }).src;
   const teacherName =
     teacherSigner?.name || request.teacherSignerName || request.teacherName || "Teacher";
   const teacherRole = teacherSigner?.role || request.teacherSignerRole || CERTIFICATE_TEACHER_ROLE;
-  const teacherSignatureUrl =
-    teacherSigner?.signatureDataUrl ||
-    request.teacherSignatureDataUrl ||
-    request.teacherSignatureUrl ||
-    DEFAULT_TEACHER_SIGNATURE_DATA_URL;
+  const teacherSignatureUrl = resolveCertificateSignatureSource({
+    issued: issuedCertificate,
+    snapshotDataUrl: request.teacherSignatureDataUrl,
+    snapshotUrl: request.teacherSignatureUrl,
+    signer: teacherSigner,
+    fallback: DEFAULT_TEACHER_SIGNATURE_DATA_URL,
+  }).src;
   const trackLabel =
     certificateTemplate?.programName ||
     request.certificateTemplateProgramName ||
@@ -21760,19 +21731,28 @@ function CertificatePreviewCard({
     principalSigner?.name || safeRequest.principalSignerName || CERTIFICATE_PRINCIPAL_NAME;
   const principalRole =
     principalSigner?.role || safeRequest.principalSignerRole || CERTIFICATE_PRINCIPAL_ROLE;
-  const principalSignatureUrl =
-    principalSigner?.signatureDataUrl ||
-    safeRequest.principalSignatureDataUrl ||
-    DEFAULT_PRINCIPAL_SIGNATURE_DATA_URL;
-  const principalSignatureStoragePath = principalSigner?.storagePath || "";
+  const issuedCertificate = isIssuedCertificate(student);
+  const principalSignatureSource = resolveCertificateSignatureSource({
+    issued: issuedCertificate,
+    snapshotDataUrl: safeRequest.principalSignatureDataUrl,
+    snapshotUrl: safeRequest.principalSignatureUrl,
+    signer: principalSigner,
+    fallback: DEFAULT_PRINCIPAL_SIGNATURE_DATA_URL,
+  });
+  const principalSignatureUrl = principalSignatureSource.src;
+  const principalSignatureStoragePath = principalSignatureSource.storagePath;
   const teacherName =
     teacherSigner?.name || safeRequest.teacherSignerName || safeRequest.teacherName || "Teacher";
   const teacherRole = teacherSigner?.role || safeRequest.teacherSignerRole || CERTIFICATE_TEACHER_ROLE;
-  const teacherSignatureUrl =
-    teacherSigner?.signatureDataUrl ||
-    safeRequest.teacherSignatureDataUrl ||
-    DEFAULT_TEACHER_SIGNATURE_DATA_URL;
-  const teacherSignatureStoragePath = teacherSigner?.storagePath || "";
+  const teacherSignatureSource = resolveCertificateSignatureSource({
+    issued: issuedCertificate,
+    snapshotDataUrl: safeRequest.teacherSignatureDataUrl,
+    snapshotUrl: safeRequest.teacherSignatureUrl,
+    signer: teacherSigner,
+    fallback: DEFAULT_TEACHER_SIGNATURE_DATA_URL,
+  });
+  const teacherSignatureUrl = teacherSignatureSource.src;
+  const teacherSignatureStoragePath = teacherSignatureSource.storagePath;
   const displayPrincipalSignatureUrl = embeddedPrincipalSignatureUrl || principalSignatureUrl;
   const displayTeacherSignatureUrl = embeddedTeacherSignatureUrl || teacherSignatureUrl;
   const trackLabel =
@@ -23576,6 +23556,33 @@ function CertificateTemplateStudio(props) {
                           Portal público
                         </label>
                       </fieldset>
+                      <fieldset className="is-wide certificate-studio-orientations">
+                        <legend>Categoría de firmante por espacio (solo solicitudes internas)</legend>
+                        {getStudioSignatureSlots(templateForm.positions).map(({ key, label }) => (
+                          <label key={key}>
+                            {label}
+                            <select
+                              name={`signatureSlotCategory-${key}`}
+                              value={templateForm.signatureSlotCategories?.[key] || ""}
+                              onChange={(event) => {
+                                const category = event.target.value;
+                                change((current) => {
+                                  const next = { ...normalizeSignatureSlotCategories(current.signatureSlotCategories) };
+                                  if (category) next[key] = category; else delete next[key];
+                                  return { ...current, signatureSlotCategories: next };
+                                });
+                              }}
+                              disabled={disabled}
+                            >
+                              <option value="">Cualquier firmante</option>
+                              {CERTIFICATE_SIGNER_TYPES.map((type) => (
+                                <option key={type} value={type}>{getCertificateSignerTypeLabel(type)}</option>
+                              ))}
+                            </select>
+                          </label>
+                        ))}
+                        <small>El portal público no usa esta configuración.</small>
+                      </fieldset>
                       <details className="is-wide"><summary>Notas internas</summary><textarea aria-label="Notas internas" name="notes" value={templateForm.notes} onChange={changeDocument} disabled={disabled} /></details>
                     </div>
                   </section>
@@ -23646,6 +23653,17 @@ function CertificateTemplateStudio(props) {
       </dialog>
     </form>
   );
+}
+
+function getStudioSignatureSlots(positions) {
+  const fixed = [
+    { key: "principalSignature", label: "Firma principal" },
+    { key: "teacherSignature", label: "Firma docente" },
+  ];
+  const extras = Object.keys(positions || {})
+    .filter((key) => /Signature$/.test(key) && !fixed.some((slot) => slot.key === key))
+    .map((key) => ({ key, label: key.replace(/Signature$/, "").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").trim() || key }));
+  return [...fixed, ...extras];
 }
 
 function CertificateStudioSheet({ sheet, valid, disabled, onChange }) {
@@ -25469,7 +25487,7 @@ const SIGNER_NAME_STOPWORDS = new Set(["del", "las", "los"]);
 const SIGNER_UNSAVED_MESSAGE = "Hay cambios sin guardar en el firmante. ¿Deseas descartarlos?";
 
 function getSignerSearchText(signer) {
-  return normalizeSupplySearchText([signer.name, signer.role, signer.type, signer.campus].filter(Boolean).join(" "));
+  return normalizeSupplySearchText([signer.name, signer.role, signer.type, getCertificateSignerTypeLabel(signer.type), signer.campus].filter(Boolean).join(" "));
 }
 
 function getSignerNameTokens(value) {
@@ -25565,7 +25583,7 @@ function SignerDetail({ signer, onEdit, onZoom, onClose }) {
           <DashboardStatusBadge tone={signer.active ? "green" : "red"}>{signer.active ? "Activo" : "Inactivo"}</DashboardStatusBadge>
         </header>
         <div className="signer-library-detail-grid">
-          <DetailItem label="Tipo de firmante" value={signer.type} />
+          <DetailItem label="Tipo de firmante" value={getCertificateSignerTypeLabel(signer.type)} />
           <DetailItem label="Plantel" value={signer.campus || "Sin plantel"} />
           <DetailItem label="Imagen" value={getSignerSignatureSource(signer) ? "Almacenada" : "Sin imagen"} helper={dimensions} />
           {updated && <DetailItem label="Última actualización" value={updated.date} helper={updated.time} />}
@@ -25683,6 +25701,7 @@ function CertificateSignersView({
       campuses: new Set(signers.map((signer) => signer.campus).filter(Boolean)).size,
       principals: signers.filter((signer) => signer.active && signer.type === "Principal").length,
       teachers: signers.filter((signer) => signer.active && signer.type === "Teacher").length,
+      receptionManagers: signers.filter((signer) => signer.active && signer.type === RECEPTION_MANAGER_TYPE).length,
     };
   }, [signers]);
 
@@ -25806,7 +25825,7 @@ function CertificateSignersView({
       .map((signer) => ({
         id: signer.id,
         label: signer.name,
-        detail: [signer.type, signer.campus, signer.active ? "Activo" : "Inactivo"].filter(Boolean).join(" · "),
+        detail: [getCertificateSignerTypeLabel(signer.type), signer.campus, signer.active ? "Activo" : "Inactivo"].filter(Boolean).join(" · "),
         onClick: () => focusSigner(signer),
       }));
   }
@@ -25839,7 +25858,7 @@ function CertificateSignersView({
   const filterFields = [
     { key: "search", label: "Buscar firmante", type: "search", value: filters.search, placeholder: "Buscar por nombre, cargo, tipo o plantel…", onChange: changeFilter("search") },
     { key: "type", label: "Tipo de firmante", value: filters.type, onChange: changeFilter("type"),
-      options: [{ value: "Todos", label: "Todos" }, ...typeOptions.map((type) => ({ value: type, label: type }))] },
+      options: [{ value: "Todos", label: "Todos" }, ...typeOptions.map((type) => ({ value: type, label: getCertificateSignerTypeLabel(type) }))] },
     { key: "campus", label: "Plantel", value: filters.campus, onChange: changeFilter("campus"),
       options: [{ value: "Todos", label: "Todos" }, ...campusOptions.map((campus) => ({ value: campus, label: campus }))] },
     { key: "status", label: "Estado", value: filters.status, onChange: changeFilter("status"),
@@ -25859,7 +25878,11 @@ function CertificateSignersView({
         setFilters((current) => ({ ...current, type: "Todos", status: "Todos" }));
       },
     },
-    ...[["Principal", "Principales activos", stats.principals], ["Teacher", "Teachers activos", stats.teachers]].map(([type, label, count]) => {
+    ...[
+      ["Principal", "Principales activos", stats.principals],
+      ["Teacher", "Teachers activos", stats.teachers],
+      [RECEPTION_MANAGER_TYPE, "Encargados de recepción activos", stats.receptionManagers],
+    ].map(([type, label, count]) => {
       const active = filters.type === type && filters.status === "Activos";
       return {
         key: type,
@@ -25986,7 +26009,7 @@ function CertificateSignersView({
                                 <td data-label="Nombre del firmante">
                                   <div className="signer-library-name">
                                     <strong title={signer.name}>{signer.name || "Sin nombre"}</strong>
-                                    <small>{signer.type}</small>
+                                    <small>{getCertificateSignerTypeLabel(signer.type)}</small>
                                   </div>
                                 </td>
                                 <td data-label="Cargo">{signer.role || "—"}</td>
@@ -26102,7 +26125,7 @@ function CertificateSignersView({
                       <label>
                         <span>Tipo de firmante</span>
                         <select name="type" value={signerForm.type} onChange={onSignerInputChange} disabled={!isAdmin}>
-                          {certificateSignerTypes.map((type) => <option key={type}>{type}</option>)}
+                          {certificateSignerTypes.map((type) => <option key={type} value={type}>{getCertificateSignerTypeLabel(type)}</option>)}
                         </select>
                       </label>
                       <label>
@@ -26172,7 +26195,7 @@ function CertificateSignersView({
                               </span>
                               <div>
                                 <strong>{signer.name}</strong>
-                                <small>{[signer.type, signer.campus].filter(Boolean).join(" · ")}</small>
+                                <small>{[getCertificateSignerTypeLabel(signer.type), signer.campus].filter(Boolean).join(" · ")}</small>
                               </div>
                               <DashboardStatusBadge tone={signer.active ? "green" : "red"}>{signer.active ? "Activo" : "Inactivo"}</DashboardStatusBadge>
                               <button type="button" className="md-button" onClick={() => focusSigner(signer)}>
@@ -26275,7 +26298,7 @@ function CertificateSignersView({
                 <DashboardPanel Icon={RequestsIcon} title="Resumen del firmante" icon="info" description={null}>
                   <div className="signer-library-summary">
                     <DetailItem label="Nombre" value={signerForm.name.trim() || "Sin nombre"} />
-                    <DetailItem label="Tipo de firmante" value={signerForm.type} />
+                    <DetailItem label="Tipo de firmante" value={getCertificateSignerTypeLabel(signerForm.type)} />
                     <DetailItem label="Cargo" value={signerForm.role.trim() || "—"} />
                     <DetailItem label="Plantel" value={summaryCampus || "Sin plantel"} />
                     <DetailItem label="Estado" value={signerForm.active ? "Activo" : "Inactivo"} badgeTone={signerForm.active ? "green" : "red"} />

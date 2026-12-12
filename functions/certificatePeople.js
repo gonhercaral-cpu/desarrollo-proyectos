@@ -22,6 +22,9 @@ function normalizeCertificateSignerType(data) {
     data?.cargo,
   ].map(normalizeCertificatePersonText).filter(Boolean);
 
+  if (candidates.some((value) => /(^|\s)(reception manager|encargad[oa] (de )?recepcion)(\s|$)/.test(value))) {
+    return "reception_manager";
+  }
   if (candidates.some((value) => /(^|\s)(principal|director|directora)(\s|$)/.test(value))) {
     return "Principal";
   }
@@ -29,6 +32,20 @@ function normalizeCertificateSignerType(data) {
     return "Teacher";
   }
   return "";
+}
+
+const CERTIFICATE_SIGNER_TYPES = ["Principal", "Teacher", "reception_manager"];
+
+// Mantener alineado con src/utils/certificatePeople.js.
+function normalizeSignatureSlotCategories(value) {
+  const source = value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  const result = {};
+  Object.entries(source).forEach(([slot, type]) => {
+    if (/^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(slot) && /Signature$/.test(slot) && CERTIFICATE_SIGNER_TYPES.includes(type)) {
+      result[slot] = type;
+    }
+  });
+  return result;
 }
 
 function isActiveCertificateSigner(data) {
@@ -53,6 +70,8 @@ function normalizePublicCertificatePerson(id, data) {
   };
 }
 
+const PUBLIC_CERTIFICATE_SIGNER_TYPES = ["Principal", "Teacher"];
+
 function buildPublicCertificatePeople(records) {
   const seenIds = new Set();
   const seenNames = new Set();
@@ -60,7 +79,8 @@ function buildPublicCertificatePeople(records) {
   return (Array.isArray(records) ? records : [])
     .map((record) => normalizePublicCertificatePerson(record?.id, record))
     .filter((person) => {
-      if (!person.active || !person.id || !person.name || !person.type || seenIds.has(person.id)) {
+      // reception_manager es interno: nunca se expone en el formulario público.
+      if (!person.active || !person.id || !person.name || !PUBLIC_CERTIFICATE_SIGNER_TYPES.includes(person.type) || seenIds.has(person.id)) {
         return false;
       }
 
@@ -78,4 +98,5 @@ module.exports = {
   buildPublicCertificatePeople,
   isActiveCertificateSigner,
   normalizeCertificateSignerType,
+  normalizeSignatureSlotCategories,
 };

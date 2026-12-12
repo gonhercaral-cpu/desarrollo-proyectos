@@ -1664,6 +1664,53 @@ describe("personas publicas de certificados", () => {
   });
 });
 
+describe("firmantes: encargado de recepcion", () => {
+  const signer = (overrides = {}) => ({
+    name: "Encargada Demo",
+    role: "Encargado de recepción",
+    campus: "Plaza Estrella",
+    type: "reception_manager",
+    active: true,
+    notes: "",
+    signatureUrl: "https://example.test/firma.png",
+    signatureDataUrl: "",
+    storagePath: "printshop/signatures/reception-managers/admin/1-firma.png",
+    naturalWidth: 2000,
+    naturalHeight: 1000,
+    aspectRatio: 2,
+    normalizedAspectRatio: 2,
+    ...overrides,
+  });
+
+  it("permite a administracion crear firmantes reception_manager sin imagen en base64", async () => {
+    await assertSucceeds(setDoc(doc(auth("admin"), "certificateSigners", "reception-1"), signer()));
+  });
+
+  it("bloquea categorias desconocidas y escrituras de perfiles no administradores", async () => {
+    await assertFails(setDoc(doc(auth("admin"), "certificateSigners", "bad-type"), signer({ type: "Receptionist" })));
+    await assertFails(setDoc(doc(auth("requester"), "certificateSigners", "reception-2"), signer()));
+  });
+
+  it("permite subir PNG a la carpeta de recepcion solo a administracion", async () => {
+    const path = "printshop/signatures/reception-managers/admin/1-firma.png";
+    await assertSucceeds(storageAuth("admin").ref(path).putString("png", "raw", { contentType: "image/png" }));
+    await assertFails(
+      storageAuth("requester").ref("printshop/signatures/reception-managers/requester/1-firma.png")
+        .putString("png", "raw", { contentType: "image/png" })
+    );
+    await assertFails(
+      storageAuth("admin").ref("printshop/signatures/otros/admin/1-firma.png")
+        .putString("png", "raw", { contentType: "image/png" })
+    );
+  });
+
+  it("no expone reception_manager en la proyeccion publica", async () => {
+    await assertFails(
+      getDocs(query(collection(unauth(), "publicCertificatePeople"), where("active", "==", true), where("type", "==", "reception_manager")))
+    );
+  });
+});
+
 describe("plantillas de certificados", () => {
   for (const level of [
     "Smile 1",

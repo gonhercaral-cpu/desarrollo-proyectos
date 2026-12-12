@@ -1,0 +1,484 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  DEFAULT_SIGNATURE_SETTINGS,
+  createSignatureProcessor,
+  inspectSignatureBytes,
+  normalizeSignatureSettings,
+} from "../src/utils/signatureImage.js";
+import {
+  SIGNATURE_MAX_BYTES,
+  applyInkAdjustments,
+  composeSignature,
+  createImage,
+} from "../src/utils/signatureImageCore.js";
+import { createSignatureEngine } from "../src/utils/signatureImageEngine.js";
+import {
+  buildSignatureImageFields,
+  buildSignatureStorageFileName,
+  isDefiniteWriteFailure,
+  prepareSignatureForUpload,
+} from "../src/utils/signaturePersistence.js";
+import {
+  isIssuedCertificate,
+  resolveCertificateSignatureSource,
+} from "../src/utils/certificateSignatureSource.js";
+import {
+  CERTIFICATE_SIGNER_TYPES,
+  RECEPTION_MANAGER_TYPE,
+  getCertificateSignerTypeLabel,
+  getDefaultCertificateSignerRole,
+  normalizeCertificateSignerType,
+  normalizeSignatureSlotCategories,
+  signerMatchesSlotCategory,
+} from "../src/utils/certificatePeople.js";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const {
+  buildPublicCertificatePeople,
+  normalizeCertificateSignerType: normalizeBackendType,
+} = require("../functions/certificatePeople.js");
+
+// --- Fixtures sintéticos (sin firmas reales) -------------------------------
+
+function pngBytes(width, height, total = 64) {
+  const bytes = new Uint8Array(total);
+  bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+  new DataView(bytes.buffer).setUint32(16, width);
+  new DataView(bytes.buffer).setUint32(20, height);
+  return bytes;
+}
+
+function setPixel(image, x, y, [r, g, b, a = 255]) {
+  const i = (y * image.width + x) * 4;
+  image.data.set([r, g, b, a], i);
+}
+
+function alphaAt(image, x, y) {
+  return image.data[(y * image.width + x) * 4 + 3];
+}
+
+// Papel blanco con trazo diagonal oscuro y una línea fina gris claro.
+function paperWithStroke({ width = 600, height = 300 } = {}) {
+  const image = createImage(width, height);
+  for (let i = 0; i < width * height; i += 1) image.data.set([250, 250, 248, 255], i * 4);
+  for (let x = 100; x < 500; x += 1) {
+    const y = 100 + Math.round((x - 100) / 4);
+    for (let t = -2; t <= 2; t += 1) setPixel(image, x, y + t, [20, 20, 30]);
+  }
+  for (let x = 120; x < 480; x += 1) setPixel(image, x, 220, [170, 170, 170]);
+  return image;
+}
+
+const fakeCodec = (image) => ({
+  decode: async () => image,
+  encode: async (out) => ({ encoded: true, ...out }),
+});
+
+// --- Validación -------------------------------------------------------------
+
+test("inspectSignatureBytes lee formato real y dimensiones de PNG", () => {
+  const info = inspectSignatureBytes(pngBytes(800, 400));
+  assert.deepEqual({ format: info.format, width: info.width, height: info.height }, { format: "png", width: 800, height: 400 });
+});
+
+test("rechaza archivos vacíos, otros formatos y MIME falsificado", () => {
+  assert.throws(() => inspectSignatureBytes(new Uint8Array(0)), { code: "empty" });
+  const gif = new Uint8Array(64);
+  gif.set([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]);
+  assert.throws(() => inspectSignatureBytes(gif), { code: "format" });
+  const texto = new TextEncoder().encode("<svg xmlns='http://www.w3.org/2000/svg'></svg> contenido");
+  assert.throws(() => inspectSignatureBytes(texto), { code: "format" });
+});
+
+test("rechaza imágenes dañadas, demasiado pesadas o con dimensiones excesivas", () => {
+  assert.throws(() => inspectSignatureBytes(pngBytes(0, 0)), { code: "corrupt" });
+  assert.throws(() => inspectSignatureBytes(pngBytes(9000, 100)), { code: "dimensions" });
+  assert.throws(() => inspectSignatureBytes(pngBytes(6000, 5000)), { code: "dimensions" });
+  assert.throws(() => inspectSignatureBytes(new Uint8Array(SIGNATURE_MAX_BYTES + 1)), { code: "too-large" });
+});
+
+test("lee dimensiones de JPEG y WEBP", () => {
+  const jpeg = new Uint8Array(40);
+  jpeg.set([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x01, 0x90, 0x03, 0x20]);
+  assert.deepEqual(
+    (({ format, width, height }) => ({ format, width, height }))(inspectSignatureBytes(jpeg)),
+    { format: "jpeg", width: 800, height: 400 }
+  );
+  const webp = new Uint8Array(40);
+  webp.set([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x58]);
+  webp.set([0x1f, 0x03, 0x00], 24); // ancho-1 = 799
+  webp.set([0x8f, 0x01, 0x00], 27); // alto-1 = 399
+  assert.deepEqual(
+    (({ format, width, height }) => ({ format, width, height }))(inspectSignatureBytes(webp)),
+    { format: "webp", width: 800, height: 400 }
+  );
+});
+
+test("normalizeSignatureSettings acota valores y descarta puntos inválidos", () => {
+  const s = normalizeSignatureSettings({
+    crop: { x: 0.9, y: -1, width: 5, height: 0 },
+    rotation: 450,
+    brightness: 500,
+    scale: 1,
+    inkColor: "rojo",
+    erase: [{ points: [{ x: 2, y: 0.5 }, { x: "a", y: 0 }], radius: 9 }, { points: [] }],
+  });
+  assert.ok(s.crop.x + s.crop.width <= 1 && s.crop.height > 0 && s.crop.y === 0);
+  assert.equal(s.rotation, 90);
+  assert.equal(s.brightness, 100);
+  assert.equal(s.scale, 25);
+  assert.equal(s.inkColor, "original");
+  assert.equal(s.erase.length, 1);
+  assert.deepEqual(s.erase[0].points, [{ x: 1, y: 0.5 }]);
+  assert.equal(s.erase[0].radius, 0.25);
+  assert.equal(normalizeSignatureSettings(DEFAULT_SIGNATURE_SETTINGS).removeBackground, true);
+});
+
+// --- Procesamiento de píxeles ----------------------------------------------
+
+test("elimina el fondo conservando trazos oscuros y finos", () => {
+  const { image, inkBounds, empty } = applyInkAdjustments(paperWithStroke(), { sensitivity: 70 });
+  assert.equal(empty, false);
+  assert.equal(alphaAt(image, 5, 5), 0);
+  assert.equal(alphaAt(image, 300, 100 + 50), 255);
+  assert.ok(alphaAt(image, 300, 220) > 100, "la línea fina debe sobrevivir");
+  // Tinta en x=100..499, y=98..220 de 600x300 más margen de seguridad de 12 px por lado.
+  assert.ok(inkBounds.x > 0.14 && inkBounds.x < 0.16);
+  assert.ok(inkBounds.width > 0.69 && inkBounds.width < 0.73);
+  assert.ok(inkBounds.y > 0.27 && inkBounds.y < 0.30);
+});
+
+test("mayor sensibilidad conserva más trazo tenue que menor sensibilidad", () => {
+  const strong = applyInkAdjustments(paperWithStroke(), { sensitivity: 100 }).image;
+  const weak = applyInkAdjustments(paperWithStroke(), { sensitivity: 0 }).image;
+  assert.ok(alphaAt(strong, 300, 220) > alphaAt(weak, 300, 220));
+});
+
+test("sin quitar fondo conserva el papel opaco", () => {
+  const { image } = applyInkAdjustments(paperWithStroke(), { removeBackground: false });
+  assert.equal(alphaAt(image, 5, 5), 255);
+});
+
+test("el ruido elimina motas pero no el trazo", () => {
+  const source = paperWithStroke();
+  setPixel(source, 30, 30, [10, 10, 10]);
+  setPixel(source, 31, 30, [10, 10, 10]);
+  const noisy = applyInkAdjustments(source, { noise: 0 });
+  const clean = applyInkAdjustments(source, { noise: 100 });
+  assert.ok(alphaAt(noisy.image, 30, 30) > 0);
+  assert.equal(alphaAt(clean.image, 30, 30), 0);
+  assert.equal(alphaAt(clean.image, 300, 150), 255);
+  assert.ok(clean.inkBounds.x > noisy.inkBounds.x, "las motas no deben ampliar inkBounds");
+});
+
+test("borrar con trazos normalizados elimina tinta y reduce límites", () => {
+  const base = applyInkAdjustments(paperWithStroke(), {});
+  const erased = applyInkAdjustments(paperWithStroke(), {
+    erase: [{ points: [{ x: 0.6, y: 0.2 }, { x: 0.9, y: 0.9 }], radius: 0.08 }],
+  });
+  assert.equal(alphaAt(erased.image, 400, 175), 0);
+  assert.ok(erased.inkBounds.width < base.inkBounds.width);
+});
+
+test("inkColor azul/negro recolorea sin perder alfa", () => {
+  const blue = applyInkAdjustments(paperWithStroke(), { inkColor: "blue" }).image;
+  const i = (150 * blue.width + 300) * 4;
+  assert.ok(blue.data[i + 2] > blue.data[i] && blue.data[i + 3] === 255);
+  const black = applyInkAdjustments(paperWithStroke(), { inkColor: "black" }).image;
+  assert.deepEqual([...black.data.slice(i, i + 3)], [0, 0, 0]);
+});
+
+test("imagen en blanco se reporta vacía", () => {
+  const blank = createImage(100, 50);
+  blank.data.fill(255);
+  const result = applyInkAdjustments(blank, {});
+  assert.equal(result.empty, true);
+  assert.deepEqual(result.inkBounds, { x: 0, y: 0, width: 0, height: 0 });
+});
+
+test("fotografías con sombra de fondo no se convierten en tinta", () => {
+  const photo = createImage(400, 200);
+  for (let y = 0; y < 200; y += 1) {
+    for (let x = 0; x < 400; x += 1) {
+      const v = 255 - Math.round((x / 400) * 60);
+      photo.data.set([v, v, v, 255], (y * 400 + x) * 4);
+    }
+  }
+  assert.equal(applyInkAdjustments(photo, {}).empty, true);
+});
+
+// --- Composición y motor -----------------------------------------------------
+
+test("exporta 2000x1000, centra la tinta y respeta escala/desplazamiento", () => {
+  const { image: adjusted, inkBounds } = applyInkAdjustments(paperWithStroke(), {});
+  const crop = { x: inkBounds.x, y: inkBounds.y, width: inkBounds.width, height: inkBounds.height };
+  const base = composeSignature(adjusted, { crop }, { outWidth: 2000, outHeight: 1000 });
+  assert.equal(base.image.width, 2000);
+  assert.equal(base.image.height, 1000);
+  const half = composeSignature(adjusted, { crop, scale: 50 }, { outWidth: 2000, outHeight: 1000 });
+  const shifted = composeSignature(adjusted, { crop, scale: 50, offsetX: 50 }, { outWidth: 2000, outHeight: 1000 });
+  const count = (img, from, to) => {
+    let n = 0;
+    for (let x = from; x < to; x += 1) for (let y = 0; y < 1000; y += 1) if (alphaAt(img, x, y) > 0) n += 1;
+    return n;
+  };
+  assert.ok(count(half.image, 0, 1000) > 0 && count(half.image, 1000, 2000) > 0, "centrada");
+  assert.equal(count(shifted.image, 0, 400), 0, "desplazada a la derecha");
+  assert.ok(count(shifted.image, 1000, 2000) > count(half.image, 1000, 2000));
+});
+
+test("el giro de 90 grados intercambia proporciones y no recorta tinta", () => {
+  const source = createImage(400, 100);
+  source.data.fill(255);
+  for (let x = 20; x < 380; x += 1) for (let y = 45; y < 55; y += 1) setPixel(source, x, y, [0, 0, 0]);
+  const { image } = applyInkAdjustments(source, {});
+  const rotated = composeSignature(image, { rotation: 90 }, { outWidth: 2000, outHeight: 1000 });
+  let minX = 2000; let maxX = 0; let minY = 1000; let maxY = 0;
+  for (let y = 0; y < 1000; y += 1) for (let x = 0; x < 2000; x += 1) {
+    if (alphaAt(rotated.image, x, y) > 128) { minX = Math.min(minX, x); maxX = Math.max(maxX, x); minY = Math.min(minY, y); maxY = Math.max(maxY, y); }
+  }
+  assert.ok(maxY - minY > (maxX - minX) * 5, "ahora es vertical");
+  // 360 de 400 px de largo original → ~90 % del alto del lienzo, sin recortarse.
+  assert.ok(maxY - minY > 800 && minY >= 0 && maxY <= 999);
+});
+
+test("lowResolution avisa al ampliar mucho un recorte pequeño", () => {
+  const image = createImage(300, 150);
+  const small = composeSignature(image, { crop: { x: 0.3, y: 0.3, width: 0.1, height: 0.1 } }, { outWidth: 2000, outHeight: 1000, fullScaleSource: image });
+  assert.equal(small.lowResolution, true);
+  const full = composeSignature(createImage(3000, 1500), {}, { outWidth: 2000, outHeight: 1000 });
+  assert.equal(full.lowResolution, false);
+});
+
+test("el procesador valida bytes, renderiza vista previa y exportación y libera memoria", async () => {
+  const source = paperWithStroke();
+  const processor = createSignatureProcessor({ createWorker: () => null, codec: fakeCodec(source) });
+  const bytes = pngBytes(600, 300);
+  const blob = new Blob([bytes], { type: "image/png" });
+
+  const info = await processor.load(blob);
+  assert.equal(info.width, 600);
+
+  const preview = await processor.render(DEFAULT_SIGNATURE_SETTINGS);
+  assert.equal(preview.blob.width, 1000);
+  assert.equal(preview.empty, false);
+  assert.ok(preview.inkBounds.width > 0);
+
+  const exported = await processor.render({ ...DEFAULT_SIGNATURE_SETTINGS, crop: preview.inkBounds }, { exportPng: true });
+  assert.equal(exported.blob.width, 2000);
+  assert.equal(exported.blob.height, 1000);
+
+  await assert.rejects(processor.load(new Blob([new Uint8Array(20)])), { code: "format" });
+  processor.dispose();
+  await assert.rejects(processor.render(DEFAULT_SIGNATURE_SETTINGS), { code: "disposed" });
+});
+
+test("render marca empty si recorte o borrador vacían el resultado y conserva inkBounds para recuperar", async () => {
+  const processor = createSignatureProcessor({ createWorker: () => null, codec: fakeCodec(paperWithStroke()) });
+  await processor.load(new Blob([pngBytes(600, 300)]));
+  const base = await processor.render(DEFAULT_SIGNATURE_SETTINGS);
+  assert.equal(base.empty, false);
+
+  const cropped = await processor.render({ ...DEFAULT_SIGNATURE_SETTINGS, crop: { x: 0, y: 0, width: 0.05, height: 0.05 } });
+  assert.equal(cropped.empty, true);
+  assert.deepEqual(cropped.inkBounds, base.inkBounds);
+
+  const wiped = await processor.render({
+    ...DEFAULT_SIGNATURE_SETTINGS,
+    erase: [{ points: [{ x: 0.5, y: 0.5 }], radius: 0.25 }, { points: [{ x: 0.1, y: 0.5 }, { x: 0.9, y: 0.5 }], radius: 0.25 }],
+  }, { exportPng: true });
+  assert.equal(wiped.empty, true);
+  assert.ok(wiped.inkBounds.width > 0.5, "inkBounds sin borrados para poder deshacer");
+  processor.dispose();
+});
+
+test("el margen de autorrecorte se aplica una sola vez", async () => {
+  const processor = createSignatureProcessor({ createWorker: () => null, codec: fakeCodec(paperWithStroke()) });
+  await processor.load(new Blob([pngBytes(600, 300)]));
+  const first = await processor.render(DEFAULT_SIGNATURE_SETTINGS);
+  const second = await processor.render({ ...DEFAULT_SIGNATURE_SETTINGS, crop: first.inkBounds });
+  assert.deepEqual(second.inkBounds, first.inkBounds);
+  assert.equal(second.empty, false);
+  processor.dispose();
+});
+
+test("render sin cargar y fallo de decodificación producen errores controlados", async () => {
+  const engine = createSignatureEngine({ decode: async () => { throw new Error("boom"); }, encode: async () => null });
+  await assert.rejects(engine.render({}), { code: "not-loaded" });
+  await assert.rejects(engine.load(pngBytes(100, 100)), { code: "decode" });
+});
+
+// --- Persistencia y categoría -------------------------------------------------
+
+test("el PNG confirmado 2000x1000 se sube tal cual y los demás se normalizan sin subir el original", async () => {
+  const confirmed = new Blob([pngBytes(2000, 1000)], { type: "image/png" });
+  let processed = 0;
+  const createProcessor = () => ({
+    load: async () => {},
+    render: async (settings, opts) => {
+      processed += 1;
+      assert.equal(settings.removeBackground, false);
+      assert.equal(opts.exportPng, true);
+      return { blob: new Blob([pngBytes(2000, 1000)], { type: "image/png" }) };
+    },
+    dispose: () => { processed += 100; },
+  });
+
+  const same = await prepareSignatureForUpload(confirmed, { createProcessor });
+  assert.equal(same.blob, confirmed);
+  assert.equal(same.reprocessed, false);
+  assert.equal(processed, 0);
+
+  const raw = new Blob([pngBytes(800, 300)], { type: "image/png" });
+  const normalized = await prepareSignatureForUpload(raw, { createProcessor });
+  assert.notEqual(normalized.blob, raw);
+  assert.equal(normalized.reprocessed, true);
+  assert.equal(processed, 101, "el procesador se libera siempre");
+  assert.equal(normalized.normalizedAspectRatio, 2);
+});
+
+test("la persistencia rechaza archivos no PNG/JPG/WEBP y salidas inválidas", async () => {
+  const fake = new Blob([new TextEncoder().encode("MZ no soy una imagen en absoluto")], { type: "image/png" });
+  await assert.rejects(prepareSignatureForUpload(fake), { code: "format" });
+  const badOutput = () => ({
+    load: async () => {},
+    render: async () => ({ blob: new Blob([pngBytes(10, 10)]) }),
+    dispose: () => {},
+  });
+  await assert.rejects(
+    prepareSignatureForUpload(new Blob([pngBytes(800, 300)]), { createProcessor: badOutput }),
+    { code: "output" }
+  );
+});
+
+test("los campos de Firestore no duplican la imagen en base64 y conservan la URL nueva", () => {
+  const fields = buildSignatureImageFields({
+    prepared: { naturalWidth: 2000, naturalHeight: 1000, aspectRatio: 2, normalizedAspectRatio: 2 },
+    signatureUrl: "https://example.test/nueva.png",
+    storagePath: "printshop/signatures/reception-managers/u1/1-firma.png",
+  });
+  assert.equal(fields.signatureDataUrl, "");
+  assert.equal(fields.signatureUrl, "https://example.test/nueva.png");
+  assert.equal(buildSignatureStorageFileName("Firma Ñandú.JPG", { now: 5, nonce: "ab" }), "5-ab-Firma-Nandu.png");
+});
+
+test("guardados simultáneos con mismo nombre y marca de tiempo usan rutas distintas", () => {
+  const names = new Set(Array.from({ length: 50 }, () => buildSignatureStorageFileName("firma", { now: 1 })));
+  assert.equal(names.size, 50);
+});
+
+test("solo un rechazo definitivo de Firestore permite limpiar el PNG nuevo", () => {
+  for (const code of ["permission-denied", "invalid-argument", "firestore/failed-precondition"]) {
+    assert.equal(isDefiniteWriteFailure({ code }), true, code);
+  }
+  for (const code of ["unavailable", "deadline-exceeded", "cancelled", "unknown", ""]) {
+    assert.equal(isDefiniteWriteFailure({ code }), false, code);
+  }
+  assert.equal(isDefiniteWriteFailure(new Error("sin código")), false);
+});
+
+test("la persistencia rechaza PNG procesados de más de 2 MB", async () => {
+  const big = new Uint8Array(2 * 1024 * 1024 + 1);
+  big.set(pngBytes(2000, 1000));
+  await assert.rejects(prepareSignatureForUpload(new Blob([big], { type: "image/png" })), { code: "output-too-large" });
+  const ok = new Uint8Array(2 * 1024 * 1024);
+  ok.set(pngBytes(2000, 1000));
+  assert.equal((await prepareSignatureForUpload(new Blob([ok], { type: "image/png" }))).reprocessed, false);
+});
+
+test("snapshot histórico manda sobre la firma actual solo en documentos emitidos", () => {
+  const signer = { signatureDataUrl: "", signatureUrl: "https://actual/nueva.png", storagePath: "printshop/signatures/teachers/u/nueva.png" };
+  const snapshot = { snapshotDataUrl: "", snapshotUrl: "https://historica/vieja.png" };
+  const issued = resolveCertificateSignatureSource({ issued: true, signer, ...snapshot, fallback: "def" });
+  assert.deepEqual(issued, { src: "https://historica/vieja.png", storagePath: "", origin: "snapshot" });
+  const draft = resolveCertificateSignatureSource({ issued: false, signer, ...snapshot, fallback: "def" });
+  assert.equal(draft.src, "https://actual/nueva.png");
+  assert.equal(draft.storagePath, signer.storagePath);
+  assert.equal(resolveCertificateSignatureSource({ issued: true, signer, fallback: "def" }).origin, "signer");
+  assert.equal(resolveCertificateSignatureSource({ issued: true, fallback: "def" }).src, "def");
+  assert.equal(isIssuedCertificate({ certificateFolio: "MUESTRA" }), false);
+  assert.equal(isIssuedCertificate({ certificateFolio: "A-001" }), true);
+});
+
+test("categoría por espacio: Principal/Teacher conservan slots y reception_manager se elige explícitamente", () => {
+  const cats = normalizeSignatureSlotCategories({
+    teacherSignature: "reception_manager",
+    principalSignature: "Superuser",
+    "bad key": "Teacher",
+    directorSignature: "Principal",
+  });
+  assert.deepEqual(cats, { teacherSignature: "reception_manager", directorSignature: "Principal" });
+  const reception = { type: "reception_manager" };
+  const teacher = { type: "Teacher" };
+  assert.equal(signerMatchesSlotCategory(reception, cats.teacherSignature), true);
+  assert.equal(signerMatchesSlotCategory(teacher, cats.teacherSignature), false);
+  assert.equal(signerMatchesSlotCategory(teacher, ""), true, "sin categoría = comportamiento histórico");
+  assert.equal(getCertificateSignerTypeLabel("reception_manager"), "Encargado de recepción");
+});
+
+test("camino UI → plantilla → generación para reception_manager", () => {
+  const read = (file) => readFileSync(file, "utf8");
+  const page = read("src/pages/printshop.jsx");
+  // UI del estudio de plantillas internas guarda la categoría en el formulario…
+  assert.match(page, /signatureSlotCategory-\$\{key\}/);
+  assert.match(page, /signatureSlotCategories: normalizeSignatureSlotCategories\(templateForm\.signatureSlotCategories\)/);
+  // …la solicitud interna filtra firmantes por categoría…
+  assert.match(read("src/components/printshop/InternalCertificateRequest.jsx"), /signerMatchesSlotCategory\(signer, slot\.category\)/);
+  // …y el backend la exige y la congela en el snapshot del grupo.
+  const backend = read("functions/internalCertificates.js");
+  assert.match(backend, /signerMatchesTemplateSlot\(template, elementKey, signer\)/);
+  assert.match(backend, /signatureSlotCategories: normalizeSignatureSlotCategories\(template\.signatureSlotCategories\)/);
+  // El formulario público no se modifica.
+  assert.doesNotMatch(read("src/pages/PublicCertificateRequest.jsx"), /signatureSlotCategories|reception_manager/);
+
+  const internal = require("../functions/internalCertificates.js");
+  const template = { signatureSlotCategories: { teacherSignature: "reception_manager" } };
+  assert.equal(internal.signerMatchesTemplateSlot(template, "teacherSignature", { type: "reception_manager" }), true);
+  assert.equal(internal.signerMatchesTemplateSlot(template, "teacherSignature", { type: "Teacher" }), false);
+  assert.equal(internal.signerMatchesTemplateSlot(template, "principalSignature", { type: "Teacher" }), true);
+  assert.equal(internal.signerMatchesTemplateSlot({}, "teacherSignature", { type: "Teacher" }), true);
+});
+
+test("CertificateSignersView muestra la etiqueta en selector, filtro, búsqueda y tabla", () => {
+  const page = readFileSync("src/pages/printshop.jsx", "utf8");
+  const view = page.slice(page.indexOf("function CertificateSignersView"));
+  assert.match(view, /getCertificateSignerTypeLabel\(type\)\}<\/option>/);
+  assert.match(view, /label: getCertificateSignerTypeLabel\(type\)/);
+  assert.match(view, /<small>\{getCertificateSignerTypeLabel\(signer\.type\)\}<\/small>/);
+  assert.match(page, /getCertificateSignerTypeLabel\(signer\.type\), signer\.campus\]\.filter\(Boolean\)\.join\(" "\)/);
+});
+
+test("reception_manager se reconoce en cliente y backend sin romper Principal ni Teacher", () => {
+  for (const value of ["reception_manager", "Encargado de recepción", "encargada de recepcion", "Reception Manager"]) {
+    assert.equal(normalizeCertificateSignerType(value), RECEPTION_MANAGER_TYPE, value);
+    assert.equal(normalizeBackendType({ type: value }), "reception_manager", value);
+  }
+  assert.equal(normalizeCertificateSignerType("Directora"), "Principal");
+  assert.equal(normalizeCertificateSignerType("Maestra"), "Teacher");
+  assert.equal(normalizeCertificateSignerType("reception_manager", "Principal"), "reception_manager");
+  assert.equal(normalizeBackendType({ role: "Teacher" }), "Teacher");
+  assert.equal(getDefaultCertificateSignerRole("reception_manager"), "Encargado de recepción");
+  assert.equal(getDefaultCertificateSignerRole("Principal"), "Principal");
+  assert.ok(CERTIFICATE_SIGNER_TYPES.includes("reception_manager"));
+});
+
+test("el formulario público nunca recibe reception_manager", () => {
+  const people = buildPublicCertificatePeople([
+    { id: "r1", name: "Recepción", type: "reception_manager", active: true },
+    { id: "t1", name: "Maestra", type: "Teacher", active: true },
+  ]);
+  assert.deepEqual(people.map((person) => person.id), ["t1"]);
+});
+
+test("imágenes grandes se reducen al tamaño de trabajo", async () => {
+  const big = createImage(5000, 100);
+  big.data.fill(255);
+  const engine = createSignatureEngine(fakeCodec(big));
+  const info = await engine.load(pngBytes(5000, 100));
+  assert.equal(info.width, 4096);
+  assert.equal(info.originalWidth, 5000);
+});

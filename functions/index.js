@@ -460,7 +460,8 @@ exports.syncPublicCertificateSigner = onDocumentWritten(
     await syncPublicCertificatePerson(
       `signer-${event.params.signerId}`,
       event.params.signerId,
-      type ? data : null,
+      // reception_manager no se proyecta al formulario público (se elimina cualquier proyección previa).
+      type && type !== "reception_manager" ? data : null,
       type || "Teacher"
     );
   }
