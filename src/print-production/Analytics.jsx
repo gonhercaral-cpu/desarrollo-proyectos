@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { loadHistory, generateReport } from './service.js';
+import { useViewState } from './viewState.js';
 import { Icon, Metric, Empty, Button } from './UI.jsx';
 import { TYPES, millis, errorText, kindFor } from './model.js';
 import { exportReportCSV, exportReportPDF, exportReportXLSX } from './reportExport.js';
@@ -131,9 +132,9 @@ async function fetchPeriod(fromMs, toMs, isCurrent) {
   return { cancelled: false, jobs: [...seen.values()], truncated, truncReason, pages };
 }
 
-function matchesFilters(job, { fromMs, toMs, printerId, type, groupId }) {
+function matchesFilters(job, { fromMs, toMs: endMs, printerId, type, groupId }) {
   const created = toMs(job.createdAt);
-  if (!created || created < fromMs || created > toMs) return false;
+  if (!created || created < fromMs || created > endMs) return false;
   if (type && resolveType(job) !== type) return false;
   if (printerId) {
     const parts = Array.isArray(job.parts) ? job.parts : [];
@@ -474,14 +475,14 @@ function BarRanking({ items, emptyTitle }) {
 
 export default function Analytics({ view = 'stats', printers = [], generatedCertificates = [], canViewCosts = false }) {
   const initial = useMemo(() => getPresetDates('30d'), []);
-  const [from, setFrom] = useState(initial.from);
-  const [to, setTo] = useState(initial.to);
-  const [preset, setPreset] = useState('30d');
-  const [printerId, setPrinterId] = useState('');
-  const [type, setType] = useState('');
-  const [groupId, setGroupId] = useState('');
-  const [comparePrev, setComparePrev] = useState(true);
-  const [reportId, setReportId] = useState('monthly');
+  const [from, setFrom] = useViewState('analytics', 'from', initial.from);
+  const [to, setTo] = useViewState('analytics', 'to', initial.to);
+  const [preset, setPreset] = useViewState('analytics', 'preset', '30d');
+  const [printerId, setPrinterId] = useViewState('analytics', 'printer', '');
+  const [type, setType] = useViewState('analytics', 'type', '');
+  const [groupId, setGroupId] = useViewState('analytics', 'group', '');
+  const [comparePrev, setComparePrev] = useViewState('analytics', 'compare', true);
+  const [reportId, setReportId] = useViewState('analytics', 'report', 'monthly');
   const [notes, setNotes] = useState('');
   const [state, setState] = useState({ loading: true, error: '', currJobs: [], prevJobs: [], truncated: false, truncReason: '', prevTruncated: false });
   const [exportErr, setExportErr] = useState('');

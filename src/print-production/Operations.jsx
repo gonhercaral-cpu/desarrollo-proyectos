@@ -6,6 +6,7 @@ import PrinterTelemetry from "./PrinterTelemetry";
 import { configurePrinter, pairAgent, revokeAgent, saveSettings } from "./service.js";
 import InventoryRules from "./InventoryRules";
 import { count, errorText, millis, TYPES } from "./model.js";
+import { useViewState } from "./viewState.js";
 
 export function Settings({agents=[],printers=[],settings={},isAdmin,onNavigate}) {
   const [modal,setModal]=useState(null),[name,setName]=useState(""),[code,setCode]=useState(null),[error,setError]=useState(""),[busy,setBusy]=useState(false);
@@ -66,7 +67,7 @@ export function Settings({agents=[],printers=[],settings={},isAdmin,onNavigate})
 }
 
 export function Inventory({jobs=[], products=[],onAction, onNavigate, isAdmin, settings = {}}) {
-  const [filter,setFilter]=useState(""),[pending,setPending]=useState(null),[error,setError]=useState(""),[busy,setBusy]=useState(false);
+  const [filter,setFilter]=useViewState("inventory","filter",""),[pending,setPending]=useState(null),[error,setError]=useState(""),[busy,setBusy]=useState(false);
   const rows=jobs.filter(j=>j.productId&&!["certificate","credential"].includes(j.type)&&!["draft","cancelled"].includes(j.status));
   const eligible=j=>Math.max(0,(j.accepted||0)-(j.inventoried||0)-(j.delivered||0));
   const confirmed=rows.reduce((a,j)=>a+(j.inventoried||0),0);

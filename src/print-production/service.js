@@ -3,6 +3,7 @@ import {
 } from "firebase/firestore";
 import { httpsCallable } from "firebase/functions";
 import { db, functions } from "../services/firebase";
+import { sourceNames } from "./views";
 
 export { preparePrintDocument, getPrintDocumentBlob as previewDocument } from "../services/printDocuments";
 
@@ -42,17 +43,22 @@ export async function getEvents(jobId) {
     orderBy("createdAt", "desc"), limit(100))));
 }
 
-export function subscribeProduction({ isAdmin, onData, onError }) {
-  const sources = {
-    jobs: query(collection(db, "printJobs"), orderBy("updatedAt", "desc"), limit(60)),
-    printers: query(collection(db, "printPrinters"), limit(250)),
-    materials: query(collection(db, "printMaterialLinks"), limit(500)),
-    productionTemplates: query(collection(db, "printProductionTemplates"), limit(500)),
+export const JOBS_LIMIT = 60;
+
+// Grupos de escuchas: "core" sostiene la cola; "library" y "agents" se activan solo en su subpestaña.
+export function subscribeProduction({ isAdmin, groups = ["core", "library", "agents"], onData, onError }) {
+  const builders = {
+    jobs: () => query(collection(db, "printJobs"), orderBy("updatedAt", "desc"), limit(JOBS_LIMIT)),
+    printers: () => query(collection(db, "printPrinters"), limit(250)),
+    materials: () => query(collection(db, "printMaterialLinks"), limit(500)),
+    productionTemplates: () => query(collection(db, "printProductionTemplates"), limit(500)),
+    agents: () => query(collection(db, "printAgents"), limit(250)),
   };
-  if (isAdmin) sources.agents = query(collection(db, "printAgents"), limit(250));
-  const subscriptions = Object.entries(sources).map(([name, source]) =>
-    onSnapshot(source, (snapshot) => onData(name, records(snapshot)), (err) => onError(name, err)));
-  subscriptions.push(onSnapshot(doc(db, "printSettings", "production"),
-    (snapshot) => onData("settings", snapshot.data() || {}), (err) => onError("settings", err)));
+  const subscriptions = sourceNames(groups, isAdmin).filter((name) => builders[name]).map((name) =>
+    onSnapshot(builders[name](), (snapshot) => onData(name, records(snapshot)), (err) => onError(name, err)));
+  if (groups.includes("core")) {
+    subscriptions.push(onSnapshot(doc(db, "printSettings", "production"),
+      (snapshot) => onData("settings", snapshot.data() || {}), (err) => onError("settings", err)));
+  }
   return () => subscriptions.forEach((unsubscribe) => unsubscribe());
 }

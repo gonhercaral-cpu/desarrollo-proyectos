@@ -42,12 +42,24 @@ Las capturas muestran la aplicación con Firebase local. La navegación general 
 
 ## Validación y recuperación
 
-- `node --test tests/print-*.test.cjs tests/certificate-*.test.mjs tests/certificate-*.test.cjs`
+- `node --test tests/print-*.test.cjs tests/print-*.test.mjs tests/certificate-*.test.mjs tests/certificate-*.test.cjs`
 - `npm run test:rules` y `npm run build`.
 - Con Firebase local, ejecuta `tests/print-production-emulator.test.cjs` y `tests/print-agent-emulator.test.cjs`.
 - `python3 -B as-print-agent/test_agent.py` y `python3 -B as-print-agent/test_virtual_ipp.py`.
 
 Despliega las funciones por nombre en el codebase `default`, después las reglas de Firestore y Storage y al final Hosting. Conserva el release de Hosting y los IDs de reglas vigentes para recuperarlos si falla la verificación. Durante una recuperación operativa, revoca los agentes afectados y verifica el resultado físico de los trabajos ya aceptados por CUPS. Usa los estados y el historial de eventos para conciliar la cola antes de devolverla a servicio.
+
+## Encabezado, navegación y carga por subpestaña
+
+- El Gestor usa el encabezado compacto y la navegación de Imprenta (`ProductionFrame`). **Importar desde Nube AS** y **Nueva impresión** se declaran una sola vez ahí y se ocultan mientras el asistente está abierto. Las ocho subpestañas conservan su navegación propia.
+- El buscador del encabezado consulta solo lo ya cargado: trabajos de la cola, impresoras, productos y plantillas de producción (estas últimas únicamente si ya se visitó Materiales o Plantillas en la sesión de escuchas). Cada resultado abre el trabajo, la subpestaña o precarga la búsqueda y selección en Materiales o Plantillas. No genera lecturas.
+- Escuchas de Firestore por grupo: `core` (trabajos recientes, impresoras y ajustes) siempre; `library` (vínculos de materiales y plantillas de producción) solo en Materiales y Plantillas; `agents` solo en Configuración y para administradores. Al salir de la subpestaña la escucha se cancela y el último dato queda en memoria. Al regresar se vuelve a escuchar y se actualiza.
+- La subpestaña activa se recuerda por usuario en `sessionStorage`. Los filtros y selecciones ligeras (cola, historial, estadísticas y reportes, inventario, materiales y plantillas) viven en un almacén en memoria del Gestor (`viewState.js`). Los componentes pesados de las subpestañas inactivas se desmontan; no se conservan datos ni escuchas.
+- Un error de `library` o `agents` se muestra con **Reintentar** dentro de su vista y se descarta al salir; solo un error de `core` reemplaza el contenido del Gestor, siempre dentro del encabezado compartido.
+- **Trabajos** muestra la cola como tabla compacta. Las cuatro tarjetas de estado (En proceso, En cola, Pausado, Terminado) son los filtros rápidos (`aria-pressed`, un segundo clic quita el filtro). El filtro activo y la selección sobreviven al cambiar de subpestaña y al abrir el asistente. El detalle operativo no cambió. No hay columna de entrega estimada porque el trabajo no la registra.
+- Las cinco tarjetas del mes usan los últimos 60 trabajos actualizados. Si ese corte no cubre el mes completo, indican "Últimos 60 trabajos actualizados".
+
+Límites: el estado ligero se pierde al salir del Gestor a otra pestaña de Imprenta o al recargar la página. Las páginas y cursores del historial, los datos de estadísticas y los resultados ya calculados se vuelven a consultar al regresar. Los borradores de formularios y modales no se conservan.
 
 ## Miniaturas, grupos y reglas
 

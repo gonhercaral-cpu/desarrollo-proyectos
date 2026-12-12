@@ -313,9 +313,15 @@ export function Icon({ name, size = 20, className = '', ...props }) {
   );
 }
 
-export function Metric({ label, value, icon, tone = 'blue', detail }) {
+// Con `onClick` la tarjeta es un botón de alternancia accesible (aria-pressed).
+export function Metric({ label, value, icon, tone = 'blue', detail, onClick, pressed = false }) {
+  const Root = onClick ? 'button' : 'article';
+  const interactive = onClick ? { type: 'button', onClick, 'aria-pressed': pressed } : {};
   return (
-    <article className={`pp-metric pp-metric--${tone}`}>
+    <Root
+      className={`pp-metric pp-metric--${tone}${onClick ? ' pp-metric--action' : ''}${pressed ? ' pp-metric--active' : ''}`}
+      {...interactive}
+    >
       <div className="pp-metric-head">
         <span className="pp-metric-label">{label}</span>
         {icon ? (
@@ -326,7 +332,7 @@ export function Metric({ label, value, icon, tone = 'blue', detail }) {
       </div>
       <div className="pp-metric-value">{value}</div>
       {detail ? <div className="pp-metric-detail">{detail}</div> : null}
-    </article>
+    </Root>
   );
 }
 

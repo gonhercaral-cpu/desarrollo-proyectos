@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { loadHistory } from './service.js';
+import { useViewState } from './viewState.js';
 import { Button, Empty, Icon, Metric, Modal, Status } from './UI.jsx';
 import { STATUS_META, TYPE_META, formatDate, getJobTypeMeta, getPriorityMeta, getStatusMeta, toDate } from './labels.js';
 
@@ -70,15 +71,15 @@ export default function History({ onOpen, onReprint, printers = [] }) {
     return map;
   }, [safePrinters]);
 
-  const [search, setSearch] = useState('');
-  const [debouncedSearch, setDebouncedSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState('all');
-  const [typeFilter, setTypeFilter] = useState('all');
-  const [printerFilter, setPrinterFilter] = useState('all');
-  const [operatorFilter, setOperatorFilter] = useState('');
-  const [debouncedOperator, setDebouncedOperator] = useState('');
-  const [dateFrom, setDateFrom] = useState('');
-  const [dateTo, setDateTo] = useState('');
+  const [search, setSearch] = useViewState('history', 'search', '');
+  const [debouncedSearch, setDebouncedSearch] = useState(search.trim());
+  const [statusFilter, setStatusFilter] = useViewState('history', 'status', 'all');
+  const [typeFilter, setTypeFilter] = useViewState('history', 'type', 'all');
+  const [printerFilter, setPrinterFilter] = useViewState('history', 'printer', 'all');
+  const [operatorFilter, setOperatorFilter] = useViewState('history', 'operator', '');
+  const [debouncedOperator, setDebouncedOperator] = useState(operatorFilter.trim());
+  const [dateFrom, setDateFrom] = useViewState('history', 'from', '');
+  const [dateTo, setDateTo] = useViewState('history', 'to', '');
 
   const [pageIndex, setPageIndex] = useState(0);
   const [cursorStack, setCursorStack] = useState([null]);

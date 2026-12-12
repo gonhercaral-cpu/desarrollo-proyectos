@@ -11924,7 +11924,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
 
   return (
     <div className="printshop-page">
-      {!["dashboard", "requests", "credentials", "inventory", "batches", "supplies", "catalog", "templates", "signers", "logs"].includes(activeSection) && <>
+      {!["dashboard", "production", "requests", "credentials", "inventory", "batches", "supplies", "catalog", "templates", "signers", "logs"].includes(activeSection) && <>
       <section className="printshop-topbar">
         <div className="printshop-topbar-main">
           <span className="printshop-topbar-module-icon">
@@ -11979,7 +11979,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
       </>}
 
       {activeSection === "production" && canUseProduction ? (
-        <Suspense fallback={<p role="status">Cargando el Gestor de Impresiones…</p>}>
+        <Suspense fallback={<PrintshopRequestsShell Icon={PrintshopIcon} tabs={moduleTabs} activeSection="production" onNavigate={navigateFromDashboard} headerActions={[]} onSearch={() => []} searchPlaceholder="Buscar en Imprenta…"><p role="status" className="message-box">Cargando el Gestor de Impresiones…</p></PrintshopRequestsShell>}>
           <ProductionWorkspace
             user={user}
             isAdmin={isAdmin}
@@ -11990,6 +11990,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
             supplyItems={supplyItems}
             reportAllowed={canGeneratePrintshopReport}
             initialSource={productionSource}
+            shell={{ Icon: PrintshopIcon, tabs: moduleTabs, onNavigate: navigateFromDashboard }}
             onNavigate={(section, recordId) => {
               setProductionSource(null);
               if (section === "requests" && recordId) openRequestRoute(recordId);
