@@ -25826,6 +25826,7 @@ function CertificateSignersView({
   const savingRef = useRef(false);
   const focusPanel = useRef(null);
   const zoomTitleId = useId();
+  const formTitleId = useId();
   const deferredSearch = useDeferredValue(filters.search);
   const deferredName = useDeferredValue(signerForm.name);
 
@@ -26278,20 +26279,20 @@ function CertificateSignersView({
             </div>
           </>
         ) : (
-          <form className="signer-library-form" onSubmit={handleSaveSigner} ref={focusPanel} tabIndex={-1} aria-busy={savingSigner}>
-            <header className="signer-library-form-header">
-              <nav className="signer-library-breadcrumb" aria-label="Ruta de navegación">
-                <ol>
-                  <li>Imprenta</li>
-                  <li><button type="button" onClick={closeForm}>Firmas</button></li>
-                  <li aria-current="page">{formTitle}</li>
-                </ol>
-              </nav>
-              <div className="signer-library-form-title">
-                <h2>{formTitle}</h2>
-                {isDirty && <DashboardStatusBadge tone="orange">Cambios sin guardar</DashboardStatusBadge>}
-              </div>
-            </header>
+          <form className="signer-library-form" onSubmit={handleSaveSigner} ref={focusPanel} tabIndex={-1} aria-labelledby={formTitleId} aria-busy={savingSigner}>
+            <section className="md-panel">
+              <PanelHeader Icon={RequestsIcon} id={formTitleId} icon="signers" title={formTitle}>
+                <div className="signer-library-actions">
+                  {isDirty && <DashboardStatusBadge tone="orange">Cambios sin guardar</DashboardStatusBadge>}
+                  <button type="button" className="md-button" onClick={closeForm} disabled={savingSigner}>
+                    Cancelar
+                  </button>
+                  <button type="submit" className="md-button md-primary" disabled={!isAdmin || savingSigner}>
+                    {savingSigner ? "Guardando…" : selectedSignerId ? "Guardar cambios" : "Crear firmante"}
+                  </button>
+                </div>
+              </PanelHeader>
+            </section>
 
             {signerMessage && <div className="message-box" role="status">{signerMessage}</div>}
 
@@ -26486,14 +26487,6 @@ function CertificateSignersView({
                 </DashboardPanel>
               </aside>
             </div>
-              <div className="signer-library-actions">
-                <button type="button" className="md-button" onClick={closeForm} disabled={savingSigner}>
-                  Cancelar
-                </button>
-                <button type="submit" className="md-button md-primary" disabled={!isAdmin || savingSigner}>
-                  {savingSigner ? "Guardando…" : selectedSignerId ? "Guardar cambios" : "Crear firmante"}
-                </button>
-              </div>
           </form>
         )}
 
