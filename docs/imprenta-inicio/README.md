@@ -20,6 +20,8 @@ Usa el componente de iconos del módulo mediante la prop `Icon`, con la firma `(
 
 ## Componentes y contrato
 
+Las pestañas de Imprenta colocan las acciones principales en el encabezado compartido. La navegación identifica la pestaña activa y, cuando hay indicadores, estos aparecen inmediatamente después. Evita repetir el nombre de la pestaña o la acción principal en un segundo encabezado.
+
 | Componente | Responsabilidad |
 | --- | --- |
 | `ModuleHeader`, `QuickActions`, `ModuleNavigation` | Identidad, búsqueda contextual, acciones y navegación con desbordamiento. |
