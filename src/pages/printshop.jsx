@@ -25946,7 +25946,6 @@ function CertificateSignersView({
   function openEditSigner(signer) {
     if (!confirmDiscard()) return;
     onSelectSigner(signer);
-    setDetailId(signer.id);
     setFormBaseline(null);
     setFileInputKey((key) => key + 1);
     setFormOpen(true);
@@ -25963,7 +25962,7 @@ function CertificateSignersView({
       if (result?.success) {
         setFormOpen(false);
         setFileInputKey((key) => key + 1);
-        if (result.signerId) setDetailId(result.signerId);
+        if (result.signerId && detailId) setDetailId(result.signerId);
       }
     } finally {
       savingRef.current = false;

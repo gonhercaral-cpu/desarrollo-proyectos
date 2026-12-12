@@ -320,3 +320,23 @@
 }
 
 .signer-library-form-row .span-2 { grid-column: 1 / -1; }
+
+.signer-library .signer-library-thumb {
+  background: #fff !important;
+  color: #24334a !important;
+}
+
+@media (min-width: 741px) {
+  .signer-library-form > .signer-library-actions {
+    padding-inline-end: clamp(104px, 8vw, 128px);
+  }
+}
+
+@media (max-width: 740px) {
+  .signer-library-form > .signer-library-actions { margin-block-end: 88px; }
+}
+
+html[data-theme="dark"] body #root .main-content .module-dashboard .signer-library button.signer-library-thumb:has(img) {
+  background: #fff !important;
+  color: #24334a !important;
+}
