@@ -409,7 +409,8 @@ function createInternalCertificateHandlers({
       signers.set(id, {
         id,
         name,
-        role: String(signer.position || signer.title || signer.cargo || "").trim(),
+        // `role` es el campo actual de certificateSigners; los alias quedan para registros antiguos.
+        role: String(signer.role || signer.position || signer.title || signer.cargo || "").trim(),
         type: normalizeCertificateSignerType(signer),
         signatureUrl: String(signer.signatureUrl || ""),
         signatureDataUrl: String(signer.signatureDataUrl || ""),
