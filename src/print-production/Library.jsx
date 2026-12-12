@@ -3,6 +3,7 @@ import { Empty, Icon, Modal } from "./UI.jsx";
 import { preparePrintDocument, saveMaterial, saveTemplate } from "./service.js";
 import { count, errorText, kindFor, TYPES } from "./model.js";
 import DrivePicker from "./DrivePicker.jsx";
+import { useViewState } from "./viewState.js";
 
 function picture(item) {
   return item?.imageUrl || item?.templateImageDataUrl || item?.templateImageUrl || item?.frontImageDataUrl || item?.frontImageUrl || "";
@@ -51,8 +52,8 @@ function LinkEditor({item,isLibrary,products,onClose}) {
 
 export default function Library({view,products=[],templates=[],credentialTemplates=[],productionTemplates=[],materials=[],isAdmin,onNavigate,onStart,onPreview,user}) {
   const library=view==="templates";
-  const [query,setQuery]=useState(""),[type,setType]=useState(""),[selection,setSelection]=useState(""),[edit,setEdit]=useState(null);
-  const [onlyFav,setOnlyFav]=useState(false);
+  const [query,setQuery]=useViewState(view,"query",""),[type,setType]=useViewState(view,"type",""),[selection,setSelection]=useViewState(view,"selection",""),[edit,setEdit]=useState(null);
+  const [onlyFav,setOnlyFav]=useViewState(view,"favorites",false);
   const key="print-production-favorites-"+(user?.uid||"local");
   const [favorites,setFavorites]=useState(()=>{try{return JSON.parse(localStorage.getItem(key)||"[]");}catch{return [];}});
   function favorite(id) {

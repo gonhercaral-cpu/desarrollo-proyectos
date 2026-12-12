@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import JobActions from './JobActions.jsx';
 import { getEvents } from './service.js';
 import { Button, Empty, Icon, Metric, Status } from './UI.jsx';
+import { DEFAULT_QUEUE_FILTERS } from './queueFilters.js';
 import { STATUS_META, formatDate, getJobTypeMeta, getPriorityMeta } from './labels.js';
 
 const LIFECYCLE_STEPS = [
@@ -254,6 +255,8 @@ function getStageIndex(status) {
 }
 
 export default function Queue({
+  filters: controlledFilters,
+  onFilters,
   jobs = [],
   printers = [],
   selectedId,
@@ -275,11 +278,22 @@ export default function Queue({
     return map;
   }, [safePrinters]);
 
-  const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState('all');
-  const [typeFilter, setTypeFilter] = useState('all');
-  const [printerFilter, setPrinterFilter] = useState('all');
+  // Los filtros pueden vivir en el contenedor para sobrevivir al asistente y a otras subpestañas.
+  const [localFilters, setLocalFilters] = useState(DEFAULT_QUEUE_FILTERS);
+  const filters = controlledFilters || localFilters;
+  const updateFilters = (patch) => (onFilters || setLocalFilters)({ ...filters, ...patch });
+  const { search, status: statusFilter, type: typeFilter, printer: printerFilter } = filters;
+  const setSearch = (value) => updateFilters({ search: value });
+  const setStatusFilter = (value) => updateFilters({ status: value });
+  const setTypeFilter = (value) => updateFilters({ type: value });
+  const setPrinterFilter = (value) => updateFilters({ printer: value });
   const [internalSelectedId, setInternalSelectedId] = useState(null);
+
+  // Las tarjetas de estado alternan el filtro: un segundo clic regresa a todos los estados.
+  const stateFilterProps = (key) => ({
+    pressed: statusFilter === key,
+    onClick: () => setStatusFilter(statusFilter === key ? 'all' : key),
+  });
 
   const [events, setEvents] = useState([]);
   const [eventsLoading, setEventsLoading] = useState(false);
@@ -446,10 +460,7 @@ export default function Queue({
     printerFilter !== 'all';
 
   function resetFilters() {
-    setSearch('');
-    setStatusFilter('all');
-    setTypeFilter('all');
-    setPrinterFilter('all');
+    (onFilters || setLocalFilters)(DEFAULT_QUEUE_FILTERS);
   }
 
   function handleSelectJob(job) {
@@ -470,6 +481,7 @@ export default function Queue({
           icon="printer"
           tone="blue"
           detail={kpis.printingDetail}
+          {...stateFilterProps('printing')}
         />
         <Metric
           label="En cola"
@@ -477,6 +489,7 @@ export default function Queue({
           icon="clock"
           tone="navy"
           detail={kpis.queuedDetail}
+          {...stateFilterProps('queued')}
         />
         <Metric
           label="Pausado"
@@ -484,6 +497,7 @@ export default function Queue({
           icon="pause"
           tone="amber"
           detail={kpis.pausedDetail}
+          {...stateFilterProps('paused')}
         />
         <Metric
           label="Terminado"
@@ -491,6 +505,7 @@ export default function Queue({
           icon="checkCircle"
           tone="emerald"
           detail={kpis.completedDetail}
+          {...stateFilterProps('completed')}
         />
       </div>
 
@@ -518,9 +533,10 @@ export default function Queue({
           </Empty>
         </div>
       ) : (
-        <div className="pp-queue-layout">
-          <aside className="pp-card pp-queue-sidebar" aria-label="Listado y filtros de cola">
+        <div className="pp-queue-table-layout">
+          <section className="pp-card pp-queue-sidebar pp-queue-table-card" aria-label="Listado y filtros de cola">
             <div className="pp-sidebar-head">
+              <div className="pp-divider"><h3>Cola de trabajos</h3></div>
               <div className="pp-search-field">
                 <Icon name="search" size={16} className="pp-search-icon" />
                 <label htmlFor="pp-queue-search" className="pp-sr-only">
@@ -625,83 +641,98 @@ export default function Queue({
                 </Empty>
               </div>
             ) : (
-              <ul className="pp-queue-list" role="listbox" aria-label="Trabajos en cola">
-                {filteredJobs.map((job) => {
-                  const isSelected = selectedJob?.id === job.id;
-                  const typeMeta = getJobTypeMeta(job.type);
-                  const priorityMeta = getPriorityMeta(job.config?.priority);
-                  const jobProgress = computePartsProgress(job);
-                  const parts = Array.isArray(job.parts) ? job.parts : [];
-                  const uniquePrinters = Array.from(
-                    new Set(
-                      parts
-                        .map((p) => getPrinterName(p?.printerId, printerMap, p?.printerName))
-                        .filter(Boolean)
-                    )
-                  );
+              <div className="pp-table-wrap">
+                <table className="pp-table pp-queue-table" aria-label="Trabajos en cola">
+                  <thead>
+                    <tr>
+                      <th scope="col">Folio</th>
+                      <th scope="col">Trabajo</th>
+                      <th scope="col">Tipo</th>
+                      <th scope="col">Copias</th>
+                      <th scope="col">Estado</th>
+                      <th scope="col">Progreso</th>
+                      <th scope="col">Impresora</th>
+                      <th scope="col">Operador</th>
+                      <th scope="col">Inicio</th>
+                      <th scope="col"><span className="pp-sr-only">Acciones</span></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredJobs.map((job) => {
+                      const isSelected = selectedJob?.id === job.id;
+                      const typeMeta = getJobTypeMeta(job.type);
+                      const jobProgress = computePartsProgress(job);
+                      const parts = Array.isArray(job.parts) ? job.parts : [];
+                      const uniquePrinters = Array.from(
+                        new Set(
+                          parts
+                            .map((p) => getPrinterName(p?.printerId, printerMap, p?.printerName))
+                            .filter(Boolean)
+                        )
+                      );
 
-                  return (
-                    <li key={job.id} role="option" aria-selected={isSelected}>
-                      <button
-                        type="button"
-                        className={`pp-queue-row ${isSelected ? 'pp-queue-row--active' : ''}`.trim()}
-                        onClick={() => handleSelectJob(job)}
-                      >
-                        <div className="pp-queue-row-top">
-                          <span className="pp-queue-row-type">
-                            <Icon name={typeMeta.icon} size={15} />
-                            <span>{typeMeta.label}</span>
-                          </span>
-                          <Status value={job.status} />
-                        </div>
-
-                        <div className="pp-queue-row-title">{job.title || 'Trabajo sin título'}</div>
-
-                        <div className="pp-queue-row-sub">
-                          <span>{job.config?.copies ?? 0} copias</span>
-                          {job.source?.pages ? <span>· {job.source.pages} págs.</span> : null}
-                          {job.config?.priority && job.config.priority !== 'normal' ? (
-                            <span className={`pp-pill pp-pill--${priorityMeta.tone}`}>
-                              {priorityMeta.label}
+                      return (
+                        <tr
+                          key={job.id}
+                          className={isSelected ? 'pp-queue-row--active' : undefined}
+                          aria-selected={isSelected}
+                          onClick={() => handleSelectJob(job)}
+                        >
+                          <td className="pp-mono">{job.id}</td>
+                          <td className="pp-cell-title">{job.title || 'Trabajo sin título'}</td>
+                          <td>
+                            <span className="pp-queue-row-type">
+                              <Icon name={typeMeta.icon} size={15} />
+                              <span>{typeMeta.label}</span>
                             </span>
-                          ) : null}
-                        </div>
-
-                        <div className="pp-queue-row-foot">
-                          <span className="pp-truncate">
-                            {uniquePrinters.length > 0
-                              ? uniquePrinters.join(', ')
-                              : 'Sin impresora asignada'}
-                          </span>
-                          <span>{formatDate(job.createdAt, { dateOnly: true })}</span>
-                        </div>
-
-                        {jobProgress.hasParts ? (
-                          <div className="pp-mini-progress" aria-label={`Avance por tramos: ${jobProgress.percent}%`}>
-                            <div className="pp-mini-progress-track">
-                              <div
-                                className="pp-mini-progress-bar"
-                                style={{ width: `${jobProgress.percent}%` }}
-                              />
-                            </div>
-                            <span className="pp-mini-progress-text">
-                              {jobProgress.completedParts}/{jobProgress.totalParts}
-                            </span>
-                          </div>
-                        ) : null}
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
+                          </td>
+                          <td>{job.config?.copies ?? 0}</td>
+                          <td><Status value={job.status} /></td>
+                          <td>
+                            {jobProgress.hasParts ? (
+                              <div className="pp-mini-progress" aria-label={`Avance por tramos: ${jobProgress.percent}%`}>
+                                <div className="pp-mini-progress-track">
+                                  <div
+                                    className="pp-mini-progress-bar"
+                                    style={{ width: `${jobProgress.percent}%` }}
+                                  />
+                                </div>
+                                <span className="pp-mini-progress-text">
+                                  {jobProgress.completedParts}/{jobProgress.totalParts}
+                                </span>
+                              </div>
+                            ) : 'Sin tramos'}
+                          </td>
+                          <td>{uniquePrinters.length > 0 ? uniquePrinters.join(', ') : 'Sin asignar'}</td>
+                          <td>{job.createdByName || 'No especificado'}</td>
+                          <td>{formatDate(job.createdAt, { dateOnly: true })}</td>
+                          <td>
+                            <button
+                              type="button"
+                              className="pp-link-btn"
+                              aria-pressed={isSelected}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                handleSelectJob(job);
+                              }}
+                            >
+                              Ver detalle
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             )}
-          </aside>
+          </section>
 
           <div className="pp-queue-detail" ref={detailTopRef}>
             {!selectedJob ? (
               <div className="pp-card">
                 <Empty icon="list" title="Selecciona un trabajo">
-                  <p>Elige un registro de la lista izquierda para consultar su estado, tramos e historial.</p>
+                  <p>Elige un registro de la tabla para consultar su estado, tramos e historial.</p>
                 </Empty>
               </div>
             ) : (

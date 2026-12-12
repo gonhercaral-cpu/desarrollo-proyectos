@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { loadHistory, generateReport } from './service.js';
+import { useViewState } from './viewState.js';
 import { Icon, Metric, Empty, Button } from './UI.jsx';
 import { TYPES, millis, errorText, kindFor } from './model.js';
 import { exportReportCSV, exportReportPDF, exportReportXLSX } from './reportExport.js';
@@ -131,9 +132,9 @@ async function fetchPeriod(fromMs, toMs, isCurrent) {
   return { cancelled: false, jobs: [...seen.values()], truncated, truncReason, pages };
 }
 
-function matchesFilters(job, { fromMs, toMs, printerId, type, groupId }) {
+function matchesFilters(job, { fromMs, toMs: endMs, printerId, type, groupId }) {
   const created = toMs(job.createdAt);
-  if (!created || created < fromMs || created > toMs) return false;
+  if (!created || created < fromMs || created > endMs) return false;
   if (type && resolveType(job) !== type) return false;
   if (printerId) {
     const parts = Array.isArray(job.parts) ? job.parts : [];
@@ -410,7 +411,7 @@ function TrendChart({ current, previous, showPrev }) {
   }).join(' ');
   return (
     <div className="pp-chart-wrap">
-      <svg viewBox={`0 0 ${w} ${h}`} className="pp-svg" role="img" aria-label="Evolución de producción">
+      <svg viewBox={`0 0 ${w} ${h}`} className="pp-svg md-chart-svg" role="img" aria-label="Evolución de producción">
         {[0, 0.5, 1].map((r) => {
           const y = h - py - r * (h - py * 2);
           return <g key={r}><line x1={px} y1={y} x2={w - px} y2={y} stroke="#e2e8f0" /><text x={px - 6} y={y + 4} textAnchor="end" className="pp-axis">{Math.round(maxV * r)}</text></g>;
@@ -438,7 +439,7 @@ function DonutChart({ items, total }) {
 
   return (
     <div className="pp-donut-box">
-      <svg viewBox="0 0 160 160" className="pp-donut-svg" role="img" aria-label="Distribución por tipo">
+      <svg viewBox="0 0 160 160" className="pp-donut-svg md-donut" role="img" aria-label="Distribución por tipo">
         <circle cx="80" cy="80" r={r} fill="none" stroke="#f1f5f9" strokeWidth="20" />
         {items.map((it, idx) => {
           const len = (it.jobs / total) * c;
@@ -474,14 +475,14 @@ function BarRanking({ items, emptyTitle }) {
 
 export default function Analytics({ view = 'stats', printers = [], generatedCertificates = [], canViewCosts = false }) {
   const initial = useMemo(() => getPresetDates('30d'), []);
-  const [from, setFrom] = useState(initial.from);
-  const [to, setTo] = useState(initial.to);
-  const [preset, setPreset] = useState('30d');
-  const [printerId, setPrinterId] = useState('');
-  const [type, setType] = useState('');
-  const [groupId, setGroupId] = useState('');
-  const [comparePrev, setComparePrev] = useState(true);
-  const [reportId, setReportId] = useState('monthly');
+  const [from, setFrom] = useViewState('analytics', 'from', initial.from);
+  const [to, setTo] = useViewState('analytics', 'to', initial.to);
+  const [preset, setPreset] = useViewState('analytics', 'preset', '30d');
+  const [printerId, setPrinterId] = useViewState('analytics', 'printer', '');
+  const [type, setType] = useViewState('analytics', 'type', '');
+  const [groupId, setGroupId] = useViewState('analytics', 'group', '');
+  const [comparePrev, setComparePrev] = useViewState('analytics', 'compare', true);
+  const [reportId, setReportId] = useViewState('analytics', 'report', 'monthly');
   const [notes, setNotes] = useState('');
   const [state, setState] = useState({ loading: true, error: '', currJobs: [], prevJobs: [], truncated: false, truncReason: '', prevTruncated: false });
   const [exportErr, setExportErr] = useState('');
