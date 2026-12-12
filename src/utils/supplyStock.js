@@ -125,6 +125,26 @@ export function getSupplyMinimumMarker(supply) {
   return Math.min(Math.max(percentage, 0), 100);
 }
 
+// Escala proporcional compartida por el stock actual y los marcadores de mínimo e ideal.
+// Devuelve null cuando no hay niveles que permitan representar el stock sin engañar.
+export function getSupplyStockScale(supply) {
+  const { currentStock, minStock, idealStock, hasMinimum, hasIdeal } = getSupplyStockStatus(supply);
+  if (!hasMinimum && !hasIdeal) return null;
+
+  const max = Math.max(currentStock, hasMinimum ? minStock : 0, hasIdeal ? idealStock : 0);
+  if (!(max > 0)) return null;
+
+  const toPercentage = (value) => Math.min(Math.max((value / max) * 100, 0), 100);
+
+  return {
+    max,
+    current: toPercentage(currentStock),
+    minimum: hasMinimum ? toPercentage(minStock) : null,
+    ideal: hasIdeal ? toPercentage(idealStock) : null,
+    aboveIdeal: hasIdeal && currentStock > idealStock,
+  };
+}
+
 export function matchesSupplyAttentionFilter(supply, filter) {
   const status = getSupplyStockStatus(supply);
 

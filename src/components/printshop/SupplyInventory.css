@@ -1,7 +1,7 @@
 .module-dashboard .supply-management,
 .supply-management-list,
-.supply-management-workspace,
-.supply-management-stack {
+.supply-workspace-inventory,
+.supply-workspace-detail {
   display: grid;
   gap: var(--md-gap);
   min-width: 0;
@@ -21,11 +21,6 @@
   align-content: start;
   min-width: 0;
   padding-block-start: 10px;
-}
-
-.supply-management-workspace {
-  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
-  align-items: start;
 }
 
 .supply-management-toolbar,
@@ -236,12 +231,6 @@ html[data-theme="dark"] #root .main-content .supply-management-actions .supply-d
   align-items: center;
 }
 
-@container module-dashboard (width < 830px) {
-  .supply-management-workspace {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
 @container module-dashboard (width < 615px) {
   .supply-management .compact-scan-controls,
   .supply-management .supply-quick-scan-fields,
@@ -282,5 +271,601 @@ html[data-theme="dark"] #root .main-content .supply-management-actions .supply-d
   .module-dashboard:has(> .supply-management) .md-actions .md-button svg {
     width: 14px;
     height: 14px;
+  }
+}
+
+/* Espacio de trabajo: inventario 58 % / detalle 42 % */
+.supply-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 58fr) minmax(0, 42fr);
+  gap: var(--md-gap);
+  align-items: start;
+  min-width: 0;
+}
+
+@container module-dashboard (width < 980px) {
+  .supply-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Colores semánticos de fila, basados en los tokens del tema (claro y oscuro) */
+.printshop-page .supply-management .supply-stock-row {
+  --supply-state-color: var(--md-accent);
+  --supply-state-soft: var(--md-surface);
+  --rm-row-background: var(--supply-state-soft);
+}
+
+.printshop-page .supply-management .supply-stock-row.critical,
+.printshop-page .supply-management .supply-stock-row.out {
+  --supply-state-color: var(--md-red);
+  --supply-state-soft: var(--md-red-soft);
+}
+
+.printshop-page .supply-management .supply-stock-row.low {
+  --supply-state-color: var(--md-orange);
+  --supply-state-soft: var(--md-orange-soft);
+}
+
+.printshop-page .supply-management .supply-stock-row.optimal {
+  --supply-state-color: var(--md-green);
+  --supply-state-soft: var(--md-green-soft);
+}
+
+.printshop-page .supply-management .supply-stock-row.unconfigured {
+  --supply-state-color: var(--md-muted);
+  --supply-state-soft: var(--md-surface-muted);
+}
+
+.printshop-page .supply-management .supply-stock-row.inactive {
+  --supply-state-soft: var(--md-surface-muted);
+  opacity: 0.72;
+}
+
+.printshop-page .supply-management .supply-stock-row:is(:hover, :focus-within, [data-selected="true"]) {
+  --rm-row-background: var(--supply-state-soft);
+}
+
+.printshop-page .supply-management .supply-stock-row:hover td {
+  filter: brightness(0.97);
+}
+
+.printshop-page .supply-management .supply-stock-row:focus-visible {
+  outline: none;
+}
+
+/* Contorno azul de la fila seleccionada, sin perder el color del estado */
+.printshop-page .supply-management .supply-stock-row[data-selected="true"] td {
+  box-shadow: inset 0 2px var(--md-accent), inset 0 -2px var(--md-accent);
+}
+
+.printshop-page .supply-management .supply-stock-row[data-selected="true"] td:first-child {
+  box-shadow: inset 2px 2px var(--md-accent), inset 0 -2px var(--md-accent);
+}
+
+.printshop-page .supply-management .supply-stock-row[data-selected="true"] td:last-child {
+  box-shadow: inset -2px 2px var(--md-accent), inset 0 -2px var(--md-accent);
+}
+
+.printshop-page .supply-management .supply-stock-row:focus-visible td:first-child {
+  box-shadow: inset 4px 0 var(--md-accent);
+}
+
+.printshop-page .supply-management .supply-stock-row td {
+  color: var(--md-text);
+}
+
+.printshop-page .supply-management .supply-stock-row :is(.supply-status-cell > small, .supply-operational-cell :is(small, span, b), .supply-update-cell :is(small, span)) {
+  color: var(--md-muted);
+}
+
+.printshop-page .supply-management .supply-stock-row:is(.critical, .out) .supply-status-cell > small {
+  color: var(--md-red);
+}
+
+.printshop-page .supply-management .supply-name-layout strong {
+  color: var(--md-text);
+}
+
+.printshop-page .supply-management .supply-name-layout small {
+  color: var(--md-muted);
+}
+
+.printshop-page .supply-management .supply-category-label {
+  background: var(--md-blue-soft);
+  color: var(--md-accent);
+}
+
+.printshop-page .supply-management .supply-image-thumbnail {
+  border-color: var(--md-border);
+  background: var(--md-surface-raised);
+}
+
+.printshop-page .supply-management .supply-image-thumbnail.detail {
+  width: 72px;
+  height: 72px;
+  border-radius: var(--md-radius-control);
+}
+
+.printshop-page .supply-management .supply-image-fallback {
+  background: var(--md-surface-muted);
+  color: var(--md-muted);
+}
+
+/* Barra de stock proporcional */
+.printshop-page .supply-management .supply-stock-meter {
+  --supply-state-color: var(--md-accent);
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.printshop-page .supply-management .supply-stock-meter[data-status="critical"] { --supply-state-color: var(--md-red); }
+.printshop-page .supply-management .supply-stock-meter[data-status="low"] { --supply-state-color: var(--md-orange); }
+.printshop-page .supply-management .supply-stock-meter[data-status="optimal"] { --supply-state-color: var(--md-green); }
+.printshop-page .supply-management .supply-stock-meter[data-status="unconfigured"] { --supply-state-color: var(--md-muted); }
+
+.printshop-page .supply-management .supply-stock-meter .supply-current-stock {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: start;
+  gap: 4px 8px;
+}
+
+.printshop-page .supply-management .supply-stock-meter .supply-current-stock > strong {
+  color: var(--supply-state-color) !important;
+  font-size: 20px !important;
+}
+
+.printshop-page .supply-management .supply-stock-meter .supply-current-stock > strong small {
+  color: var(--md-muted);
+}
+
+.printshop-page .supply-management .supply-out-label {
+  color: var(--md-red);
+  font-size: var(--md-font-xs);
+  font-weight: 800;
+}
+
+.printshop-page .supply-management .supply-stock-track {
+  position: relative;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--md-border);
+}
+
+.printshop-page .supply-management .supply-stock-fill {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  border-radius: inherit;
+  background: var(--supply-state-color);
+}
+
+.printshop-page .supply-management .supply-stock-marker {
+  position: absolute;
+  top: -3px;
+  width: 2px;
+  height: 14px;
+  border-radius: 1px;
+  background: var(--md-text);
+  box-shadow: 0 0 0 1px var(--md-surface);
+  transform: translateX(-1px);
+}
+
+.printshop-page .supply-management .supply-stock-marker.ideal {
+  background: var(--md-green);
+}
+
+.printshop-page .supply-management .supply-stock-marker.minimum {
+  background: var(--md-red);
+}
+
+.printshop-page .supply-management .supply-stock-unconfigured {
+  color: var(--md-muted);
+  font-size: var(--md-font-xs);
+}
+
+.printshop-page .supply-management .supply-stock-references > span {
+  border-color: var(--md-border);
+  background: var(--md-surface-raised);
+  color: var(--md-muted);
+}
+
+.printshop-page .supply-management .supply-stock-references strong {
+  color: var(--md-text) !important;
+}
+
+/* Acciones: fila compacta en tabla y dos filas en el detalle */
+.supply-management-table .supply-management-actions {
+  flex-wrap: nowrap;
+  min-width: 0;
+  max-width: none;
+}
+
+.supply-detail-actions {
+  display: grid;
+  gap: 6px;
+}
+
+.supply-detail-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.supply-detail-actions-row .md-button {
+  flex: 1 1 96px;
+  min-height: 30px;
+  justify-content: center;
+  font-size: var(--md-font-xs);
+}
+
+.supply-detail-actions-row .md-button.supply-danger {
+  border-color: color-mix(in srgb, var(--md-red) 30%, var(--md-border));
+  background: var(--md-red-soft);
+  color: var(--md-red);
+}
+
+/* Panel de detalle */
+.supply-workspace-detail .supply-detail-toggle {
+  display: none;
+}
+
+.supply-detail-body[hidden] {
+  display: none;
+}
+
+.supply-detail-body,
+.supply-detail-content {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.supply-detail-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.supply-detail-header > div {
+  display: grid;
+  justify-items: start;
+  gap: 5px;
+  min-width: 0;
+}
+
+.supply-detail-header h3 {
+  margin: 0;
+  color: var(--md-text);
+  font-size: var(--md-font-lg, 16px);
+  overflow-wrap: anywhere;
+}
+
+.supply-detail-section {
+  display: grid;
+  gap: 8px;
+  padding-block-start: 10px;
+  border-top: 1px solid var(--md-border);
+}
+
+.supply-detail-section h4,
+.supply-detail-note h4 {
+  margin: 0;
+  color: var(--md-text);
+  font-size: var(--md-font-sm);
+}
+
+.supply-detail-stock-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  color: var(--md-muted);
+  font-size: var(--md-font-sm);
+  font-weight: 700;
+}
+
+.supply-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.supply-detail-note {
+  --supply-note-color: var(--md-muted);
+  --supply-note-soft: var(--md-surface-muted);
+  display: grid;
+  gap: 4px;
+  padding: 9px 11px;
+  border: 1px solid color-mix(in srgb, var(--supply-note-color) 35%, var(--md-border));
+  border-radius: var(--md-radius-control);
+  background: var(--supply-note-soft);
+}
+
+.supply-detail-note[data-tone="red"] { --supply-note-color: var(--md-red); --supply-note-soft: var(--md-red-soft); }
+.supply-detail-note[data-tone="orange"] { --supply-note-color: var(--md-orange); --supply-note-soft: var(--md-orange-soft); }
+.supply-detail-note[data-tone="green"] { --supply-note-color: var(--md-green); --supply-note-soft: var(--md-green-soft); }
+
+.supply-detail-note p {
+  margin: 0;
+  color: var(--supply-note-color);
+  font-size: var(--md-font-sm);
+  font-weight: 700;
+}
+
+.supply-detail-note .supply-detail-observation {
+  color: var(--md-text);
+  font-weight: 500;
+}
+
+.supply-detail-empty,
+.supply-detail-muted {
+  margin: 0;
+  color: var(--md-muted);
+  font-size: var(--md-font-sm);
+}
+
+.supply-detail-empty {
+  display: grid;
+  gap: 4px;
+  padding: 18px 8px;
+  text-align: center;
+}
+
+.supply-detail-empty p {
+  margin: 0;
+}
+
+/* Movimientos recientes */
+.supply-movement-list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.supply-movement-item {
+  --supply-movement-color: var(--md-accent);
+  --supply-movement-soft: var(--md-blue-soft);
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--md-border);
+  border-radius: var(--md-radius-control);
+  background: var(--md-surface-raised);
+}
+
+.supply-movement-item[data-tone="green"] { --supply-movement-color: var(--md-green); --supply-movement-soft: var(--md-green-soft); }
+.supply-movement-item[data-tone="red"] { --supply-movement-color: var(--md-red); --supply-movement-soft: var(--md-red-soft); }
+.supply-movement-item[data-tone="orange"] { --supply-movement-color: var(--md-orange); --supply-movement-soft: var(--md-orange-soft); }
+
+.supply-movement-glyph {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--supply-movement-soft);
+  color: var(--supply-movement-color);
+  font-weight: 800;
+}
+
+.supply-movement-copy,
+.supply-movement-quantity {
+  display: grid;
+  min-width: 0;
+  font-size: var(--md-font-xs);
+}
+
+.supply-movement-quantity {
+  justify-items: end;
+}
+
+.supply-movement-copy strong,
+.supply-movement-quantity strong {
+  color: var(--md-text);
+  overflow-wrap: anywhere;
+}
+
+.supply-movement-copy small,
+.supply-movement-quantity small {
+  color: var(--md-muted);
+}
+
+/* Diálogos secundarios (escaneo, resumen, historial) */
+.supply-dialog {
+  display: grid;
+  gap: 12px;
+  align-content: start;
+  max-height: calc(100dvh - 48px);
+  overflow: auto;
+}
+
+.supply-dialog.wide {
+  width: min(960px, calc(100vw - 32px));
+}
+
+.supply-dialog-footer,
+.supply-dialog-section-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--md-muted);
+  font-size: var(--md-font-sm);
+}
+
+.supply-dialog .supply-barcode-scanner,
+.supply-dialog .supply-quick-scan-card {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.supply-dialog :is(input:not([type="checkbox"]), select) {
+  width: 100%;
+  min-width: 0;
+  min-height: var(--md-control-height);
+  padding: 6px 9px;
+  border: 1px solid var(--md-border-strong);
+  border-radius: var(--md-radius-control);
+  background: var(--md-surface-raised);
+  color: var(--md-text);
+}
+
+/* Pantallas reducidas: el detalle se puede contraer */
+@container module-dashboard (width < 980px) {
+  .supply-workspace-detail .supply-detail-toggle {
+    display: inline-flex;
+  }
+}
+
+@container module-dashboard (width < 615px) {
+  .supply-detail-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container module-dashboard (width >= 980px) {
+  @media (min-height: 740px) {
+    .supply-workspace-detail {
+      position: sticky;
+      top: var(--md-gap);
+    }
+  }
+}
+
+.supply-management-table .supply-management-actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  min-width: 0;
+}
+
+.supply-management-table .supply-management-actions .md-button {
+  justify-content: center;
+  min-width: 0;
+  padding-inline: 3px;
+}
+
+.supply-stock-row {
+  cursor: pointer;
+}
+
+.supply-detail-body[hidden] {
+  display: none;
+}
+
+.printshop-page .supply-management table.supply-management-table {
+  table-layout: fixed;
+  min-width: 690px;
+}
+
+.supply-management-table th:nth-child(1) { width: 19%; }
+.supply-management-table th:nth-child(2) { width: 8%; }
+.supply-management-table th:nth-child(3) { width: 9%; }
+.supply-management-table th:nth-child(4) { width: 12%; }
+.supply-management-table th:nth-child(5) { width: 15%; }
+.supply-management-table th:nth-child(6) { width: 11%; }
+.supply-management-table th:nth-child(7) { width: 26%; }
+
+.printshop-page .supply-management-table :is(th, td) {
+  padding-inline: 6px;
+}
+
+.printshop-page .supply-management-table .supply-status-cell .md-badge {
+  overflow-wrap: normal;
+  word-break: normal;
+  white-space: normal;
+}
+
+.supply-management-table .supply-row-stock {
+  display: grid;
+  color: var(--md-text);
+}
+
+.supply-management-table .supply-row-stock strong {
+  font-size: 1.15rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.supply-management-table .supply-row-stock small {
+  color: var(--md-muted);
+}
+
+.supply-detail-grid .md-detail-item {
+  padding: 5px 8px;
+}
+
+
+.printshop-page .supply-management table.supply-management-table th {
+  white-space: normal;
+  overflow-wrap: normal;
+}
+
+.printshop-page .supply-management-table .supply-status-cell .md-badge {
+  flex-wrap: wrap;
+  text-align: center;
+}
+
+@media (max-width: 820px) {
+  .printshop-page .supply-management table.supply-management-table,
+  .printshop-page .supply-management-table tbody {
+    display: block;
+    min-width: 0;
+    width: 100%;
+  }
+
+  .printshop-page .supply-management-table thead {
+    display: none;
+  }
+
+  .printshop-page .supply-management table.supply-management-table .supply-stock-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 12px;
+    align-items: start;
+    padding: 10px;
+    background: var(--supply-state-soft) !important;
+    border-block-end: 1px solid var(--md-border);
+  }
+
+  .printshop-page .supply-management table.supply-management-table .supply-stock-row[data-selected="true"] {
+    outline: 2px solid var(--md-accent);
+    outline-offset: -2px;
+  }
+
+  .printshop-page .supply-management table.supply-management-table .supply-stock-row > td {
+    --rm-row-background: transparent;
+    display: block !important;
+    position: static !important;
+    width: auto !important;
+    min-width: 0 !important;
+    min-height: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+  }
+
+  .printshop-page .supply-management table.supply-management-table .supply-stock-row > td::before {
+    content: none;
+  }
+
+  .supply-management-table .supply-stock-row > :is(:first-child, .supply-operational-cell, .supply-actions-cell) {
+    grid-column: 1 / -1;
+  }
+
+  .supply-management-table .supply-management-actions .md-button {
+    min-height: 32px;
   }
 }
