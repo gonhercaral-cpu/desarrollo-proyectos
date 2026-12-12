@@ -62,10 +62,11 @@ import { filterCredentialManagement } from "../services/printCredentialManagemen
 import { filterRequestManagement, getRequestCommitment, REQUEST_MANAGEMENT_DEFAULTS, sortManagedRequests } from "../services/printRequestManagement";
 import { usePrintRequestActivity } from "../services/printRequestActivity";
 import { ActivityTimeline, DashboardError, DashboardPanel, EmptyState, KpiStrip, LoadingSkeleton, PanelHeader, SegmentedTabs, StatusBadge as DashboardStatusBadge } from "../components/module-dashboard/ModuleDashboard";
-import { ManagementFilter, ManagementTable, QuickFilterChips } from "../components/module-dashboard/RecordManagement";
+import { ManagementFilter, ManagementTable, QuickFilterChips, RecordPagination } from "../components/module-dashboard/RecordManagement";
 import "../components/printshop/FinishedInventory.css";
 import "../components/printshop/ProductionBatches.css";
 import "../components/printshop/SupplyInventory.css";
+import "../components/printshop/ProductCatalog.css";
 import { RecordDetailActions, RecordDetailCrossLink, RecordDetailHeader, RecordDetailMetrics, RecordDetailTile } from "../components/module-dashboard/RecordDetail";
 import { readPrintshopLocation, writePrintshopLocation } from "../utils/printshopRequestNavigation";
 import {
@@ -5270,31 +5271,6 @@ export default function PrintShop({ operationalNotifications = [] }) {
     };
   }, [productionBatches, batchSummaryFrom, batchSummaryTo]);
 
-  const filteredProducts = useMemo(() => {
-    const normalizedSearch = productSearch.trim().toLowerCase();
-
-    return products.filter((product) => {
-      const matchesSearch =
-        !normalizedSearch ||
-        `${product.name || ""} ${product.category || ""} ${product.level || ""}`
-          .toLowerCase()
-          .includes(normalizedSearch);
-
-      const matchesCategory =
-        categoryFilter === "Todas" || product.category === categoryFilter;
-
-      const matchesType =
-        typeFilter === "Todos" || product.productionType === typeFilter;
-
-      const matchesStatus =
-        statusFilter === "Todos" ||
-        (statusFilter === "Activos" && product.active !== false) ||
-        (statusFilter === "Inactivos" && product.active === false);
-
-      return matchesSearch && matchesCategory && matchesType && matchesStatus;
-    });
-  }, [products, productSearch, categoryFilter, typeFilter, statusFilter]);
-
   const selectedProduct = useMemo(
     () => products.find((product) => product.id === selectedProductId) || null,
     [products, selectedProductId]
@@ -10314,6 +10290,34 @@ export default function PrintShop({ operationalNotifications = [] }) {
     });
   }
 
+  // Borrador de alta: copia solo datos configurables; no hereda id, imagen almacenada ni relaciones operativas.
+  function duplicateProduct(product) {
+    setSelectedProductId(null);
+    setFormMessage("");
+    setProductForm({
+      ...productFormInitialState,
+      name: `${product.name || "Producto"} (copia)`,
+      description: product.description || "",
+      category: product.category || "Libro",
+      productionType: product.productionType || "Producto terminado",
+      level: product.level || "No aplica",
+      unit: product.unit || "Pieza",
+      minStock: Number(product.minStock || 0),
+      idealStock: Number(product.idealStock || 0),
+      requiresPrinting: product.requiresPrinting !== false,
+      requiresBinding: product.requiresBinding === true,
+      requiresCutting: product.requiresCutting === true,
+      requiresQualityCheck: product.requiresQualityCheck !== false,
+      requiresSignature: product.requiresSignature === true,
+      requiresValidationQr: product.requiresValidationQr === true,
+      productionRecipe: normalizeProductRecipe(product.productionRecipe).map((item) => ({
+        ...item,
+        id: buildRecipeItemId(),
+      })),
+      notes: product.notes || "",
+    });
+  }
+
   async function saveProduct(event) {
     event.preventDefault();
     setFormMessage("");
@@ -11974,7 +11978,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
 
   return (
     <div className="printshop-page">
-      {!["dashboard", "requests", "credentials", "inventory", "batches", "supplies"].includes(activeSection) && <>
+      {!["dashboard", "requests", "credentials", "inventory", "batches", "supplies", "catalog"].includes(activeSection) && <>
       <section className="printshop-topbar">
         <div className="printshop-topbar-main">
           <span className="printshop-topbar-module-icon">
@@ -12093,8 +12097,9 @@ export default function PrintShop({ operationalNotifications = [] }) {
         />
       ) : activeSection === "catalog" ? (
         <ProductCatalogView
+          tabs={moduleTabs}
+          onNavigate={navigateFromDashboard}
           products={products}
-          filteredProducts={filteredProducts}
           loadingProducts={loadingProducts}
           productsError={productsError}
           productStats={productStats}
@@ -12122,6 +12127,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
           onRemoveRecipeItem={removeProductRecipeItem}
           onSaveProduct={saveProduct}
           onSelectProduct={selectProduct}
+          onDuplicateProduct={duplicateProduct}
           onResetForm={resetProductForm}
           onToggleStatus={toggleProductStatus}
           onSeedBaseProducts={seedBaseProducts}
@@ -25270,9 +25276,166 @@ function CertificateSignersView({
   );
 }
 
+const PRODUCT_PAGE_SIZE = 10;
+const PRODUCT_RECIPE_PREVIEW = 3;
+const PRODUCT_FILTER_DEFAULTS = {
+  category: "Todas",
+  type: "Todos",
+  status: "Activos",
+  level: "Todos",
+  recipe: "Todos",
+};
+const PRODUCT_UNSAVED_MESSAGE = "Hay cambios sin guardar en el producto. ¿Deseas descartarlos?";
+
+function getProductRequirementLabels(product) {
+  return [
+    product.requiresPrinting !== false ? "Impresión" : null,
+    product.requiresBinding ? "Encuadernado" : null,
+    product.requiresCutting ? "Corte" : null,
+    product.requiresQualityCheck !== false ? "Calidad" : null,
+    product.requiresSignature ? "Firma" : null,
+    product.requiresValidationQr ? "QR" : null,
+  ].filter(Boolean);
+}
+
+function getProductCatalogSearchText(product) {
+  const ingredients = Array.isArray(product.productionRecipe)
+    ? product.productionRecipe.map((item) => item?.supplyName).filter(Boolean)
+    : [];
+  return normalizeSupplySearchText([product.name, product.category, product.level, ...ingredients].join(" "));
+}
+
+function getProductIconName(product) {
+  if (product.category === "Libro") return "catalog";
+  if (["Certificado", "Diploma"].includes(product.category)) return "certificates";
+  if (["Volante", "Vinil", "Hoja de canciones", "Hoja de actividades"].includes(product.category)) return "templates";
+  return "products";
+}
+
+function formatRecipeConsumption(item, product) {
+  return `${item.quantityPerUnit} ${item.unit} por ${String(product?.unit || "unidad").toLowerCase()}`;
+}
+
+function getRecipeSupplyDetails(item, supplyItems) {
+  const supply = supplyItems.find((candidate) => candidate.id === item.supplyId);
+  const presentations = (supply?.barcodePresentations || [])
+    .map((presentation) => `${presentation.name} (${presentation.quantity} ${presentation.unit})`)
+    .join(", ");
+  const equivalence = Number(supply?.contentQuantity || 0) > 0
+    ? `${supply.contentQuantity} ${supply.contentUnit} por ${String(supply.stockUnit || "unidad").toLowerCase()}`
+    : "";
+
+  return { presentations, equivalence };
+}
+
+function ProductRequirementBadges({ product }) {
+  const labels = getProductRequirementLabels(product);
+
+  if (!labels.length) return <span className="printshop-muted-text">Sin requisitos</span>;
+
+  return (
+    <div className="product-catalog-requirements">
+      {labels.map((label) => (
+        <DashboardStatusBadge key={label} tone="blue">{label}</DashboardStatusBadge>
+      ))}
+    </div>
+  );
+}
+
+function ProductRecipeTable({ product, supplyItems, canEdit, onEdit }) {
+  const recipe = normalizeProductRecipe(product?.productionRecipe);
+
+  if (recipe.length === 0) {
+    return <EmptyState>Este producto no tiene receta configurada.</EmptyState>;
+  }
+
+  return (
+    <div className="rm-table-scroll" role="region" aria-label="Insumos de la receta" tabIndex={0}>
+      <table className="rm-table product-catalog-recipe-table">
+        <thead>
+          <tr>
+            <th scope="col">Insumo</th>
+            <th scope="col">Cantidad por producto</th>
+            <th scope="col">Unidad de medida</th>
+            <th scope="col">Presentación</th>
+            <th scope="col">Equivalencia</th>
+            <th scope="col">Acciones</th>
+          </tr>
+        </thead>
+        <tbody>
+          {recipe.map((item) => {
+            const { presentations, equivalence } = getRecipeSupplyDetails(item, supplyItems);
+
+            return (
+              <tr key={item.id}>
+                <td>
+                  <strong>{item.supplyName || "Insumo"}</strong>
+                  {item.notes && <small className="rm-record-meta">{item.notes}</small>}
+                </td>
+                <td>{item.quantityPerUnit} <small>por {String(product.unit || "unidad").toLowerCase()}</small></td>
+                <td>{item.unit}</td>
+                <td>{presentations || "—"}</td>
+                <td>{equivalence || "—"}</td>
+                <td>
+                  {canEdit ? (
+                    <button type="button" className="md-button" onClick={() => onEdit(product)}>
+                      <RequestsIcon name="edit" />
+                      Editar receta
+                    </button>
+                  ) : "—"}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function ProductRecipeDialog({ products, productId, selectable, supplyItems, canEdit, onSelectProduct, onEdit, onClose }) {
+  const product = products.find((item) => item.id === productId) || null;
+
+  return (
+    <SupplyDialog
+      wide
+      title={selectable ? "Gestión de recetas" : `Receta de ${product?.name || "producto"}`}
+      titleId="product-recipe-title"
+      onClose={onClose}
+    >
+      <div className="product-catalog-recipe-dialog">
+        {selectable && (
+          <label className="product-catalog-recipe-picker">
+            <span>Producto</span>
+            <select value={productId} onChange={(event) => onSelectProduct(event.target.value)}>
+              <option value="">Selecciona un producto</option>
+              {products.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.name}{item.active === false ? " (inactivo)" : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {product ? (
+          <>
+            <p className="product-catalog-recipe-summary">
+              {normalizeProductRecipe(product.productionRecipe).length} insumo(s) por {String(product.unit || "unidad").toLowerCase()} de {product.name}. Consulta de solo lectura: no genera movimientos de inventario.
+            </p>
+            <ProductRecipeTable product={product} supplyItems={supplyItems} canEdit={canEdit} onEdit={onEdit} />
+          </>
+        ) : (
+          <EmptyState>Selecciona un producto para consultar su receta.</EmptyState>
+        )}
+      </div>
+    </SupplyDialog>
+  );
+}
+
 function ProductCatalogView({
+  tabs,
+  onNavigate,
   products,
-  filteredProducts,
   loadingProducts,
   productsError,
   productStats,
@@ -25300,532 +25463,857 @@ function ProductCatalogView({
   onRemoveRecipeItem,
   onSaveProduct,
   onSelectProduct,
+  onDuplicateProduct,
   onResetForm,
   onToggleStatus,
   onSeedBaseProducts,
   onSoftDeleteProduct,
 }) {
-  const [productFocusOpen, setProductFocusOpen] = useState(false);
+  const [detailProductId, setDetailProductId] = useState(null);
+  const [formOpen, setFormOpen] = useState(false);
+  const [levelFilter, setLevelFilter] = useState(PRODUCT_FILTER_DEFAULTS.level);
+  const [recipeFilter, setRecipeFilter] = useState(PRODUCT_FILTER_DEFAULTS.recipe);
+  const [page, setPage] = useState(1);
+  const [recipeDialog, setRecipeDialog] = useState(null);
+  const [exportMessage, setExportMessage] = useState("");
+  const [formBaseline, setFormBaseline] = useState(null);
+  const [wasSaving, setWasSaving] = useState(false);
+  const focusPanel = useRef(null);
   const canEditProductForm = selectedProductId ? canManageCatalog : canCreateCatalog;
 
-  function openProductFocus(product = null) {
-    if (product) {
-      onSelectProduct(product);
-    } else {
-      onResetForm();
+  // La línea base del formulario se toma al abrirlo y se renueva tras un guardado correcto.
+  if (formOpen && formBaseline === null) setFormBaseline(JSON.stringify(productForm));
+  if (!formOpen && formBaseline !== null) setFormBaseline(null);
+  if (savingProduct !== wasSaving) {
+    setWasSaving(savingProduct);
+    if (wasSaving && !savingProduct && /correctamente/.test(formMessage)) {
+      setFormBaseline(JSON.stringify(productForm));
     }
-    setProductFocusOpen(true);
+  }
+  const isDirty = formOpen && formBaseline !== null && JSON.stringify(productForm) !== formBaseline;
+
+  useEffect(() => {
+    if (!isDirty) return undefined;
+    const warnBeforeUnload = (event) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warnBeforeUnload);
+    return () => window.removeEventListener("beforeunload", warnBeforeUnload);
+  }, [isDirty]);
+
+  useEffect(() => {
+    if (formOpen) focusPanel.current?.focus();
+  }, [formOpen]);
+
+  const normalizedSearch = normalizeSupplySearchText(productSearch);
+
+  function matchesProduct(product, { skipCategory = false } = {}) {
+    if (normalizedSearch
+      && !getProductCatalogSearchText(product).includes(normalizedSearch)) {
+      return false;
+    }
+    if (!skipCategory && categoryFilter !== "Todas" && product.category !== categoryFilter) return false;
+    if (typeFilter !== "Todos" && product.productionType !== typeFilter) return false;
+    if (levelFilter !== "Todos" && (product.level || "No aplica") !== levelFilter) return false;
+    if (recipeFilter === "Con receta" && normalizeProductRecipe(product.productionRecipe).length === 0) return false;
+    if (statusFilter === "Activos" && product.active === false) return false;
+    if (statusFilter === "Inactivos" && product.active !== false) return false;
+    return true;
   }
 
-  function closeProductFocus() {
-    onResetForm();
-    setProductFocusOpen(false);
+  // Los contadores de categoría respetan el resto de filtros, de modo que coinciden con la tabla al elegirlos.
+  const { filteredProducts, categoryCounts, scopedTotal } = useMemo(() => {
+    const scoped = products.filter((product) => matchesProduct(product, { skipCategory: true }));
+    const counts = new Map();
+    scoped.forEach((product) => counts.set(product.category, (counts.get(product.category) || 0) + 1));
+
+    return {
+      filteredProducts: categoryFilter === "Todas" ? scoped : scoped.filter((product) => product.category === categoryFilter),
+      categoryCounts: counts,
+      scopedTotal: scoped.length,
+    };
+    // matchesProduct depende únicamente de los valores listados.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [products, normalizedSearch, categoryFilter, typeFilter, levelFilter, recipeFilter, statusFilter]);
+
+  const presentCategories = useMemo(() => {
+    const present = new Set(products.map((product) => product.category).filter(Boolean));
+    if (categoryFilter !== "Todas") present.add(categoryFilter);
+    const known = productCategories.filter((category) => present.has(category));
+    const extra = [...present].filter((category) => !productCategories.includes(category));
+    return [...known, ...extra];
+  }, [products, categoryFilter]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredProducts.length / PRODUCT_PAGE_SIZE));
+  const currentPage = Math.min(page, totalPages);
+  const pageStart = (currentPage - 1) * PRODUCT_PAGE_SIZE;
+  const pageProducts = filteredProducts.slice(pageStart, pageStart + PRODUCT_PAGE_SIZE);
+
+  const detailProduct = products.find((product) => product.id === detailProductId) || null;
+  const detailRecipe = detailProduct ? normalizeProductRecipe(detailProduct.productionRecipe) : [];
+  const detailUpdatedAt = detailProduct ? formatSupplyUpdatedAt(detailProduct.updatedAt || detailProduct.createdAt) : null;
+  const formRecipe = normalizeProductRecipe(productForm.productionRecipe);
+  const hasFilters = Boolean(productSearch.trim())
+    || categoryFilter !== PRODUCT_FILTER_DEFAULTS.category
+    || typeFilter !== PRODUCT_FILTER_DEFAULTS.type
+    || statusFilter !== PRODUCT_FILTER_DEFAULTS.status
+    || levelFilter !== PRODUCT_FILTER_DEFAULTS.level
+    || recipeFilter !== PRODUCT_FILTER_DEFAULTS.recipe;
+
+  function confirmDiscard() {
+    return !isDirty || window.confirm(PRODUCT_UNSAVED_MESSAGE);
   }
+
+  function leaveForm() {
+    if (!formOpen) return;
+    onResetForm();
+    setFormOpen(false);
+  }
+
+  function closeForm() {
+    if (!confirmDiscard()) return;
+    leaveForm();
+  }
+
+  function handleNavigate(section, options) {
+    if (!confirmDiscard()) return;
+    leaveForm();
+    onNavigate(section, options);
+  }
+
+  function openNewProduct() {
+    if (!confirmDiscard()) return;
+    onResetForm();
+    setFormOpen(true);
+  }
+
+  function openEditProduct(product) {
+    if (!confirmDiscard()) return;
+    setDetailProductId(product.id);
+    setRecipeDialog(null);
+    onSelectProduct(product);
+    setFormOpen(true);
+  }
+
+  function openDuplicateProduct(product) {
+    if (!confirmDiscard()) return;
+    onDuplicateProduct(product);
+    setFormOpen(true);
+  }
+
+  function changeFilter(setter) {
+    return (value) => {
+      setPage(1);
+      setter(value);
+    };
+  }
+
+  function resetFilters() {
+    setPage(1);
+    onSearchChange("");
+    onCategoryFilterChange(PRODUCT_FILTER_DEFAULTS.category);
+    onTypeFilterChange(PRODUCT_FILTER_DEFAULTS.type);
+    onStatusFilterChange(PRODUCT_FILTER_DEFAULTS.status);
+    setLevelFilter(PRODUCT_FILTER_DEFAULTS.level);
+    setRecipeFilter(PRODUCT_FILTER_DEFAULTS.recipe);
+  }
+
+  function applySummaryFilter(kind) {
+    resetFilters();
+    if (kind === "total") onStatusFilterChange("Todos");
+    if (kind === "inactive") onStatusFilterChange("Inactivos");
+    if (kind === "books") onCategoryFilterChange("Libro");
+  }
+
+  function focusProduct(product) {
+    if (!confirmDiscard()) return;
+    leaveForm();
+    resetFilters();
+    onSearchChange(product.name || "");
+    onStatusFilterChange(product.active === false ? "Inactivos" : "Activos");
+    setDetailProductId(product.id);
+  }
+
+  function searchProducts(value) {
+    const queryText = normalizeSupplySearchText(value);
+    if (!queryText) return [];
+
+    return products
+      .filter((product) => getProductCatalogSearchText(product).includes(queryText))
+      .slice(0, 6)
+      .map((product) => ({
+        id: product.id,
+        label: product.name,
+        detail: [
+          product.category,
+          product.level && product.level !== "No aplica" ? product.level : "",
+          product.active === false ? "Inactivo" : "Activo",
+        ].filter(Boolean).join(" · "),
+        onClick: () => focusProduct(product),
+      }));
+  }
+
+  async function exportCatalog() {
+    if (filteredProducts.length === 0) {
+      setExportMessage("No hay productos para exportar con los filtros actuales.");
+      return;
+    }
+
+    try {
+      const { exportReportCSV } = await import("../print-production/reportExport.js");
+      exportReportCSV({
+        id: "catalogo_productos",
+        columns: [
+          { key: "name", label: "Producto" },
+          { key: "category", label: "Categoría" },
+          { key: "productionType", label: "Tipo" },
+          { key: "level", label: "Nivel" },
+          { key: "unit", label: "Unidad base" },
+          { key: "minStock", label: "Stock mínimo", numeric: true },
+          { key: "idealStock", label: "Stock ideal", numeric: true },
+          { key: "requirements", label: "Requisitos" },
+          { key: "recipe", label: "Receta de insumos" },
+          { key: "status", label: "Estado" },
+          { key: "notes", label: "Observaciones" },
+        ],
+        rows: filteredProducts.map((product) => ({
+          name: product.name || "",
+          category: product.category || "",
+          productionType: product.productionType || "",
+          level: product.level || "No aplica",
+          unit: product.unit || "Pieza",
+          minStock: Number(product.minStock || 0),
+          idealStock: Number(product.idealStock || 0),
+          requirements: getProductRequirementLabels(product).join(", "),
+          recipe: normalizeProductRecipe(product.productionRecipe)
+            .map((item) => `${item.supplyName}: ${formatRecipeConsumption(item, product)}`)
+            .join("; "),
+          status: product.active === false ? "Inactivo" : "Activo",
+          notes: product.notes || "",
+        })),
+      });
+      setExportMessage(`Se exportaron ${filteredProducts.length} producto(s) con los filtros aplicados.`);
+    } catch (error) {
+      console.error("No se pudo exportar el catálogo de productos:", error);
+      setExportMessage("No se pudo exportar el catálogo. Intenta nuevamente.");
+    }
+  }
+
+  function openRecipeDialog(product = null) {
+    setRecipeDialog({
+      productId: product?.id || detailProduct?.id || "",
+      selectable: !product,
+    });
+  }
+
+  function handleRowClick(event, product) {
+    if (event.target.closest("button, a, input, select, label")) return;
+    setDetailProductId(product.id);
+  }
+
+  function handleRowKeyDown(event, product) {
+    if (event.target !== event.currentTarget) return;
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      setDetailProductId(product.id);
+    }
+  }
+
+  const headerActions = formOpen
+    ? [{ icon: "chevronLeft", label: "Regresar al catálogo", onClick: closeForm }]
+    : [
+      { icon: "list", label: "Gestión de recetas", onClick: () => openRecipeDialog() },
+      { icon: "export", label: "Exportar", onClick: exportCatalog },
+      ...(canCreateCatalog ? [{ icon: "plus", label: "Nuevo producto", primary: true, onClick: openNewProduct }] : []),
+    ];
+
+  const showMetrics = !loadingProducts && !productsError;
+  const metrics = [
+    { tone: "blue", icon: "catalog", label: "Total productos", value: showMetrics ? productStats.total : null, onClick: () => applySummaryFilter("total") },
+    { tone: "green", icon: "active", label: "Activos", value: showMetrics ? productStats.active : null, onClick: () => applySummaryFilter("active") },
+    { tone: "orange", icon: "catalog", label: "Libros", value: showMetrics ? productStats.books : null, onClick: () => applySummaryFilter("books") },
+    { tone: "red", icon: "inactive", label: "Inactivos", value: showMetrics ? productStats.inactive : null, onClick: () => applySummaryFilter("inactive") },
+  ];
+
+  const filterFields = [
+    {
+      key: "search", label: "Buscar producto por nombre", type: "search", value: productSearch,
+      placeholder: "Buscar producto por nombre…", onChange: changeFilter(onSearchChange),
+    },
+    {
+      key: "category", label: "Categoría", value: categoryFilter, onChange: changeFilter(onCategoryFilterChange),
+      options: [{ value: "Todas", label: "Todas" }, ...[...new Set([...productCategories, ...presentCategories])].map((category) => ({ value: category, label: category }))],
+    },
+    {
+      key: "type", label: "Tipo", value: typeFilter, onChange: changeFilter(onTypeFilterChange),
+      options: [{ value: "Todos", label: "Todos" }, ...productionTypes.map((type) => ({ value: type, label: type }))],
+    },
+    {
+      key: "status", label: "Estado", value: statusFilter, onChange: changeFilter(onStatusFilterChange),
+      options: ["Activos", "Inactivos", "Todos"].map((status) => ({ value: status, label: status })),
+    },
+    {
+      key: "level", label: "Nivel", value: levelFilter, onChange: changeFilter(setLevelFilter),
+      options: [{ value: "Todos", label: "Todos" }, ...levels.map((level) => ({ value: level, label: level }))],
+    },
+  ];
+
+  const categoryLabels = { Libro: "Libros", Certificado: "Certificados", Diploma: "Diplomas" };
+  const categoryChips = [
+    {
+      key: "all",
+      label: <>Todos <b>{scopedTotal}</b></>,
+      active: categoryFilter === "Todas",
+      onToggle: () => changeFilter(onCategoryFilterChange)("Todas"),
+    },
+    ...presentCategories.map((category) => ({
+      key: category,
+      label: <>{categoryLabels[category] || category} <b>{categoryCounts.get(category) || 0}</b></>,
+      active: categoryFilter === category,
+      onToggle: () => changeFilter(onCategoryFilterChange)(categoryFilter === category ? "Todas" : category),
+    })),
+  ];
+
+  const recipeDialogProduct = recipeDialog
+    ? products.find((product) => product.id === recipeDialog.productId) || null
+    : null;
 
   return (
-    <section className="printshop-catalog-page printshop-tab-redesign product-catalog-redesign">
-      <div className="printshop-catalog-hero">
-        <div>
-          <p className="section-kicker printshop-kicker">Catálogo</p>
-          <h2>Catálogo de productos</h2>
-          <p>
-            Registra libros, certificados, diplomas, volantes, viniles y
-            materiales internos. Este catálogo será la base de lotes,
-            solicitudes, inventario terminado y certificados automáticos.
-          </p>
-        </div>
+    <PrintshopRequestsShell
+      Icon={PrintshopIcon}
+      tabs={tabs}
+      activeSection="catalog"
+      onNavigate={handleNavigate}
+      headerActions={headerActions}
+      onSearch={searchProducts}
+      searchPlaceholder="Buscar producto, receta, nivel o categoría…"
+    >
+      <section className="product-catalog" aria-label="Catálogo de productos">
+        {productsError && <div className="form-error" role="alert">{productsError}</div>}
+        {exportMessage && <p role="status" className="rm-report-message">{exportMessage}</p>}
 
-        {products.length === 0 && isAdmin && (
-          <button
-            type="button"
-            className="visual-primary-button"
-            onClick={onSeedBaseProducts}
-            disabled={seedingProducts}
-          >
-            {seedingProducts ? "Cargando..." : "Cargar productos base"}
-          </button>
-        )}
-      </div>
+        <div className="product-catalog-list-view" hidden={formOpen}>
+          <KpiStrip Icon={RequestsIcon} metrics={metrics} label="Indicadores del catálogo de productos" />
 
-      <div className="printshop-catalog-metrics">
-        <CatalogMetric tone="blue" icon="▤" label="Total" value={productStats.total} />
-        <CatalogMetric tone="green" icon="✓" label="Activos" value={productStats.active} />
-        <CatalogMetric tone="orange" icon="▣" label="Libros" value={productStats.books} />
-        <CatalogMetric
-          tone="purple"
-          icon="◎"
-          label="Docs. generados"
-          value={productStats.generatedDocuments}
-        />
-        <CatalogMetric tone="red" icon="○" label="Inactivos" value={productStats.inactive} />
-      </div>
+          <div className="product-catalog-workspace">
+            <div className="product-catalog-list">
+              <DashboardPanel
+                Icon={RequestsIcon}
+                title="Productos registrados"
+                icon="catalog"
+                description={null}
+                action={
+                  <div className="product-catalog-panel-actions">
+                    {showMetrics && (
+                      <DashboardStatusBadge tone="blue">
+                        {filteredProducts.length} {filteredProducts.length === 1 ? "producto" : "productos"}
+                      </DashboardStatusBadge>
+                    )}
+                    {products.length === 0 && isAdmin && !loadingProducts && (
+                      <button type="button" className="md-button md-primary" onClick={onSeedBaseProducts} disabled={seedingProducts}>
+                        {seedingProducts ? "Cargando..." : "Cargar productos base"}
+                      </button>
+                    )}
+                  </div>
+                }
+              >
+                <div className="product-catalog-filters">
+                  <div className="rm-filter-grid" data-row="primary">
+                    {filterFields.slice(0, 3).map((field) => <ManagementFilter Icon={RequestsIcon} key={field.key} field={field} />)}
+                  </div>
+                  <div className="rm-filter-grid" data-row="secondary">
+                    {filterFields.slice(3).map((field) => <ManagementFilter Icon={RequestsIcon} key={field.key} field={field} />)}
+                    <label className="product-catalog-recipe-filter">
+                      <input
+                        type="checkbox"
+                        checked={recipeFilter === "Con receta"}
+                        onChange={(event) => changeFilter(setRecipeFilter)(event.target.checked ? "Con receta" : "Todos")}
+                      />
+                      Requiere receta
+                    </label>
+                    <button type="button" className="md-button" onClick={resetFilters} disabled={!hasFilters}>
+                      <RequestsIcon name="refresh" />
+                      Limpiar filtros
+                    </button>
+                  </div>
+                  <QuickFilterChips Icon={RequestsIcon} filters={categoryChips} />
+                </div>
 
-      {productsError && <div className="form-error">{productsError}</div>}
+                {loadingProducts ? (
+                  <LoadingSkeleton>Cargando catálogo…</LoadingSkeleton>
+                ) : products.length === 0 ? (
+                  <EmptyState>Aún no hay productos registrados en el catálogo.</EmptyState>
+                ) : filteredProducts.length === 0 ? (
+                  <EmptyState>No hay productos con estos filtros.</EmptyState>
+                ) : (
+                  <div className="rm-table-scroll" role="region" aria-label="Productos registrados" tabIndex={0}>
+                    <table className="rm-table product-catalog-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">Producto</th>
+                          <th scope="col">Categoría</th>
+                          <th scope="col">Tipo</th>
+                          <th scope="col">Nivel</th>
+                          <th scope="col">Stock objetivo</th>
+                          <th scope="col">Requisitos</th>
+                          <th scope="col">Estado</th>
+                          <th scope="col">Acciones</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {pageProducts.map((product) => {
+                          const isSelected = detailProduct?.id === product.id;
+                          const recipeCount = normalizeProductRecipe(product.productionRecipe).length;
+                          const inactive = product.active === false;
 
-      <div className={`printshop-catalog-layout ${productFocusOpen ? "printshop-focused-layout" : ""}`}>
-        <div className="printshop-catalog-main">
-          <Panel title="Productos registrados" icon="▤" actionLabel={`${filteredProducts.length} visibles`}>
-            <div className="printshop-catalog-toolbar">
-              <label className="printshop-catalog-search">
-                <span>Buscar</span>
-                <input
-                  type="search"
-                  placeholder="Nombre, categoría o nivel"
-                  value={productSearch}
-                  onChange={(event) => onSearchChange(event.target.value)}
-                />
-              </label>
+                          return (
+                            <tr
+                              key={product.id}
+                              data-selected={isSelected}
+                              aria-current={isSelected ? "true" : undefined}
+                              tabIndex={0}
+                              onClick={(event) => handleRowClick(event, product)}
+                              onKeyDown={(event) => handleRowKeyDown(event, product)}
+                            >
+                              <td data-label="Producto">
+                                <div className="product-catalog-name">
+                                  <span className="product-catalog-icon" aria-hidden="true">
+                                    <RequestsIcon name={getProductIconName(product)} />
+                                  </span>
+                                  <div>
+                                    <strong title={product.name}>{product.name}</strong>
+                                    <small>{product.unit || "Pieza"}</small>
+                                  </div>
+                                </div>
+                              </td>
+                              <td data-label="Categoría">{product.category || "—"}</td>
+                              <td data-label="Tipo">{product.productionType || "—"}</td>
+                              <td data-label="Nivel">{product.level || "No aplica"}</td>
+                              <td data-label="Stock objetivo">
+                                <span>Mín. <strong>{Number(product.minStock || 0)}</strong></span>
+                                <small>Ideal {Number(product.idealStock || 0)}</small>
+                              </td>
+                              <td data-label="Requisitos">
+                                <ProductRequirementBadges product={product} />
+                                {recipeCount > 0 && <small className="rm-record-meta">Receta: {recipeCount} insumo(s)</small>}
+                              </td>
+                              <td data-label="Estado">
+                                <DashboardStatusBadge tone={inactive ? "red" : "green"}>
+                                  {inactive ? "Inactivo" : "Activo"}
+                                </DashboardStatusBadge>
+                              </td>
+                              <td data-label="Acciones">
+                                <div className="rm-row-actions">
+                                  {canManageCatalog && (
+                                    <button
+                                      type="button"
+                                      className="rm-icon-button"
+                                      title="Editar producto"
+                                      aria-label={`Editar ${product.name}`}
+                                      onClick={() => openEditProduct(product)}
+                                    >
+                                      <RequestsIcon name="edit" />
+                                    </button>
+                                  )}
+                                  {isAdmin && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        className="rm-icon-button"
+                                        title={inactive ? "Reactivar producto" : "Desactivar producto"}
+                                        aria-label={`${inactive ? "Reactivar" : "Desactivar"} ${product.name}`}
+                                        onClick={() => onToggleStatus(product)}
+                                      >
+                                        <RequestsIcon name={inactive ? "active" : "inactive"} />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="rm-icon-button rm-delete"
+                                        data-tone="red"
+                                        title="Eliminar producto"
+                                        aria-label={`Eliminar ${product.name}`}
+                                        onClick={() => onSoftDeleteProduct(product)}
+                                      >
+                                        <RequestsIcon name="trash" />
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
 
-              <label>
-                <span>Categoría</span>
-                <select
-                  value={categoryFilter}
-                  onChange={(event) => onCategoryFilterChange(event.target.value)}
-                >
-                  <option>Todas</option>
-                  {productCategories.map((category) => (
-                    <option key={category}>{category}</option>
-                  ))}
-                </select>
-              </label>
-
-              <label>
-                <span>Tipo</span>
-                <select
-                  value={typeFilter}
-                  onChange={(event) => onTypeFilterChange(event.target.value)}
-                >
-                  <option>Todos</option>
-                  {productionTypes.map((type) => (
-                    <option key={type}>{type}</option>
-                  ))}
-                </select>
-              </label>
-
-              <label>
-                <span>Estado</span>
-                <select
-                  value={statusFilter}
-                  onChange={(event) => onStatusFilterChange(event.target.value)}
-                >
-                  <option>Activos</option>
-                  <option>Inactivos</option>
-                  <option>Todos</option>
-                </select>
-              </label>
-
-              {canCreateCatalog && (
-                <button
-                  type="button"
-                  className="visual-primary-button printshop-toolbar-action"
-                  onClick={() => openProductFocus()}
-                >
-                  + Nuevo producto
-                </button>
-              )}
+                {!loadingProducts && totalPages > 1 && (
+                  <RecordPagination
+                    Icon={RequestsIcon}
+                    recordLabel="productos"
+                    pagination={{
+                      start: pageStart + 1,
+                      end: pageStart + pageProducts.length,
+                      total: filteredProducts.length,
+                      page: currentPage,
+                      pages: totalPages,
+                      onPage: setPage,
+                    }}
+                  />
+                )}
+              </DashboardPanel>
             </div>
 
-            {loadingProducts ? (
-              <div className="printshop-empty-catalog">
-                <div><PrintshopIcon name="requests" /></div>
-                <h3>Cargando catálogo...</h3>
-                <p>Estamos consultando los productos registrados en Firestore.</p>
-              </div>
-            ) : filteredProducts.length === 0 ? (
-              <div className="printshop-empty-catalog">
-                <div><PrintshopIcon name="requests" /></div>
-                <h3>No hay productos para mostrar</h3>
-                <p>
-                  Ajusta los filtros o registra el primer producto del catálogo
-                  de imprenta.
-                </p>
-              </div>
-            ) : (
-              <div className="printshop-table-wrap">
-                <table className="printshop-table printshop-products-table">
-                  <thead>
-                    <tr>
-                      <th>Producto</th>
-                      <th>Categoría</th>
-                      <th>Tipo</th>
-                      <th>Nivel</th>
-                      <th>Stock</th>
-                      <th>Requisitos</th>
-                      <th>Estado</th>
-                      <th>Acciones</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredProducts.map((product) => (
-                      <tr
-                        key={product.id}
-                        className={selectedProductId === product.id ? "selected-product-row" : ""}
-                      >
-                        <td>
-                          <strong>{product.name}</strong>
-                          <span>{product.unit || "Pieza"}</span>
-                        </td>
-                        <td>{product.category}</td>
-                        <td>{product.productionType}</td>
-                        <td>{product.level || "No aplica"}</td>
-                        <td>
-                          <span>Mín. {Number(product.minStock || 0)}</span>
-                          <span>Ideal {Number(product.idealStock || 0)}</span>
-                        </td>
-                        <td>
-                          <RequirementChips product={product} />
-                          {normalizeProductRecipe(product.productionRecipe).length > 0 && (
-                            <small className="product-recipe-count">
-                              Receta: {normalizeProductRecipe(product.productionRecipe).length} insumo(s)
-                            </small>
+            <aside className="product-catalog-detail" aria-label="Detalle del producto">
+              <DashboardPanel Icon={RequestsIcon} title="Detalle del producto" icon="catalog" description={null}>
+                {!detailProduct ? (
+                  <EmptyState>Selecciona un producto para ver su detalle.</EmptyState>
+                ) : (
+                  <div className="product-catalog-detail-content" key={detailProduct.id}>
+                    <header className="product-catalog-detail-header">
+                      <span className="product-catalog-icon" aria-hidden="true">
+                        <RequestsIcon name={getProductIconName(detailProduct)} />
+                      </span>
+                      <div>
+                        <h3 title={detailProduct.name}>{detailProduct.name}</h3>
+                        <span>{[detailProduct.category, detailProduct.productionType].filter(Boolean).join(" · ")}</span>
+                        <DashboardStatusBadge tone={detailProduct.active === false ? "red" : "green"}>
+                          {detailProduct.active === false ? "Inactivo" : "Activo"}
+                        </DashboardStatusBadge>
+                      </div>
+                    </header>
+
+                    {detailProduct.description && <p className="product-catalog-description">{detailProduct.description}</p>}
+
+                    <section aria-label="Información general">
+                      <h4>Información general</h4>
+                      <div className="product-catalog-detail-grid">
+                        <DetailItem label="Categoría" value={detailProduct.category || "—"} />
+                        <DetailItem label="Tipo" value={detailProduct.productionType || "—"} />
+                        <DetailItem label="Nivel" value={detailProduct.level || "No aplica"} />
+                        <DetailItem label="Stock mínimo" value={Number(detailProduct.minStock || 0)} />
+                        <DetailItem label="Stock ideal" value={Number(detailProduct.idealStock || 0)} />
+                        {detailProduct.presentation && <DetailItem label="Presentación" value={detailProduct.presentation} />}
+                        <DetailItem label="Unidad base" value={detailProduct.unit || "Pieza"} />
+                        {detailUpdatedAt && (
+                          <DetailItem label="Última actualización" value={detailUpdatedAt.date} helper={detailUpdatedAt.time} />
+                        )}
+                      </div>
+                    </section>
+
+                    <section aria-label="Proceso y requisitos">
+                      <h4>Proceso / requisitos</h4>
+                      <ProductRequirementBadges product={detailProduct} />
+                    </section>
+
+                    <section className="product-catalog-recipe" aria-label="Receta de insumos">
+                      <div className="product-catalog-recipe-header">
+                        <h4>Receta de insumos</h4>
+                        <DashboardStatusBadge tone={detailRecipe.length > 0 ? "green" : "orange"}>
+                          {detailRecipe.length} {detailRecipe.length === 1 ? "insumo" : "insumos"}
+                        </DashboardStatusBadge>
+                        {detailRecipe.length > 0 && (
+                          <button type="button" className="md-button" onClick={() => openRecipeDialog(detailProduct)}>
+                            Ver receta completa
+                          </button>
+                        )}
+                      </div>
+                      {detailRecipe.length === 0 ? (
+                        <p className="product-catalog-muted">Sin receta configurada. El cálculo del lote usará el rendimiento general del insumo como respaldo.</p>
+                      ) : (
+                        <ul className="product-catalog-recipe-list">
+                          {detailRecipe.slice(0, PRODUCT_RECIPE_PREVIEW).map((item) => (
+                            <li key={item.id}>
+                              <span className="product-catalog-icon" aria-hidden="true"><RequestsIcon name="inventory" /></span>
+                              <div>
+                                <strong title={item.supplyName}>{item.supplyName || "Insumo"}</strong>
+                                <small>{formatRecipeConsumption(item, detailProduct)}</small>
+                              </div>
+                              <DashboardStatusBadge tone="blue">{item.quantityPerUnit} {item.unit}</DashboardStatusBadge>
+                            </li>
+                          ))}
+                          {detailRecipe.length > PRODUCT_RECIPE_PREVIEW && (
+                            <li className="product-catalog-recipe-more">
+                              +{detailRecipe.length - PRODUCT_RECIPE_PREVIEW} {detailRecipe.length - PRODUCT_RECIPE_PREVIEW === 1 ? "insumo más" : "insumos más"}
+                            </li>
                           )}
-                        </td>
-                        <td>
-                          <StatusBadge tone={product.active === false ? "red" : "green"}>
-                            {product.active === false ? "Inactivo" : "Activo"}
-                          </StatusBadge>
-                        </td>
-                        <td>
-                          <div className="printshop-product-actions">
-                            {canManageCatalog && (
-                              <button type="button" onClick={() => openProductFocus(product)}>
-                                Editar
-                              </button>
-                            )}
-                            {isAdmin && (
-                              <>
-                                <button type="button" onClick={() => onToggleStatus(product)}>
-                                  {product.active === false ? "Activar" : "Desactivar"}
-                                </button>
-                              <button
-                                type="button"
-                                className="danger-table-button"
-                                onClick={() => onSoftDeleteProduct(product)}
-                              >
-                                Eliminar
-                              </button>
-                              </>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </Panel>
+                        </ul>
+                      )}
+                    </section>
+
+                    <section aria-label="Observaciones">
+                      <h4>Observaciones</h4>
+                      {detailProduct.notes ? (
+                        <p className="product-catalog-notes">{detailProduct.notes}</p>
+                      ) : (
+                        <p className="product-catalog-muted">Sin observaciones registradas.</p>
+                      )}
+                    </section>
+
+                    <div className="product-catalog-detail-actions">
+                      {canManageCatalog && (
+                        <button type="button" className="md-button md-primary" onClick={() => openEditProduct(detailProduct)}>
+                          <RequestsIcon name="edit" />
+                          Editar producto
+                        </button>
+                      )}
+                      {canCreateCatalog && (
+                        <button type="button" className="md-button" onClick={() => openDuplicateProduct(detailProduct)}>
+                          Duplicar
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="md-button"
+                        onClick={() => openRecipeDialog(detailProduct)}
+                        disabled={detailRecipe.length === 0}
+                      >
+                        Ver receta completa
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </DashboardPanel>
+            </aside>
+          </div>
         </div>
 
-        <aside className="printshop-catalog-side">
-          <Panel
-            title={selectedProduct ? "Editar producto" : "Nuevo producto"}
-            icon={selectedProduct ? "✎" : "＋"}
-            actionLabel={selectedProduct ? "Editando" : "Alta"}
-          >
-            {productFocusOpen && (
-              <div className="printshop-focused-header">
-                <button type="button" className="visual-outline-button" onClick={closeProductFocus}>
-                  ← Regresar al catálogo
-                </button>
-                <span>{selectedProduct ? "Vista enfocada de edición" : "Vista enfocada de alta"}</span>
-              </div>
-            )}
+        {recipeDialog && (
+          <ProductRecipeDialog
+            products={products}
+            productId={recipeDialogProduct?.id || ""}
+            selectable={recipeDialog.selectable}
+            supplyItems={supplyItems}
+            canEdit={canManageCatalog}
+            onSelectProduct={(productId) => setRecipeDialog((current) => ({ ...current, productId }))}
+            onEdit={openEditProduct}
+            onClose={() => setRecipeDialog(null)}
+          />
+        )}
 
-            <form className="printshop-product-form" onSubmit={onSaveProduct}>
-              <label className="full">
-                <span>Nombre del producto</span>
-                <input
-                  name="name"
-                  value={productForm.name}
-                  onChange={onInputChange}
-                  placeholder="Ej. Journey A1"
-                />
-              </label>
-
-              <label className="full">
-                <span>Descripción</span>
-                <textarea
-                  name="description"
-                  value={productForm.description}
-                  onChange={onInputChange}
-                  placeholder="Uso, presentación y características del producto."
-                />
-              </label>
-
-              <label className="full">
-                <span>Imagen del producto (URL)</span>
-                <input
-                  type="url"
-                  name="imageUrl"
-                  value={productForm.imageUrl}
-                  onChange={onInputChange}
-                  placeholder="https://..."
-                />
-              </label>
-
-              <label>
-                <span>Categoría</span>
-                <select
-                  name="category"
-                  value={productForm.category}
-                  onChange={onInputChange}
-                >
-                  {productCategories.map((category) => (
-                    <option key={category}>{category}</option>
-                  ))}
-                </select>
-              </label>
-
-              <label>
-                <span>Tipo de producción</span>
-                <select
-                  name="productionType"
-                  value={productForm.productionType}
-                  onChange={onInputChange}
-                >
-                  {productionTypes.map((type) => (
-                    <option key={type}>{type}</option>
-                  ))}
-                </select>
-              </label>
-
-              <label>
-                <span>Nivel</span>
-                <select name="level" value={productForm.level} onChange={onInputChange}>
-                  {levels.map((level) => (
-                    <option key={level}>{level}</option>
-                  ))}
-                </select>
-              </label>
-
-              <label>
-                <span>Unidad</span>
-                <select name="unit" value={productForm.unit} onChange={onInputChange}>
-                  {units.map((unit) => (
-                    <option key={unit}>{unit}</option>
-                  ))}
-                </select>
-              </label>
-
-              <label>
-                <span>Stock mínimo</span>
-                <input
-                  type="number"
-                  name="minStock"
-                  min="0"
-                  value={productForm.minStock}
-                  onChange={onNumberInputChange}
-                />
-              </label>
-
-              <label>
-                <span>Stock ideal</span>
-                <input
-                  type="number"
-                  name="idealStock"
-                  min="0"
-                  value={productForm.idealStock}
-                  onChange={onNumberInputChange}
-                />
-              </label>
-
-              <div className="printshop-product-checks full">
-                <span>Requisitos del producto</span>
-                <ProductCheckbox
-                  name="requiresPrinting"
-                  label="Requiere impresión"
-                  checked={productForm.requiresPrinting}
-                  onChange={onInputChange}
-                />
-                <ProductCheckbox
-                  name="requiresBinding"
-                  label="Requiere encuadernado"
-                  checked={productForm.requiresBinding}
-                  onChange={onInputChange}
-                />
-                <ProductCheckbox
-                  name="requiresCutting"
-                  label="Requiere corte"
-                  checked={productForm.requiresCutting}
-                  onChange={onInputChange}
-                />
-                <ProductCheckbox
-                  name="requiresQualityCheck"
-                  label="Requiere revisión de calidad"
-                  checked={productForm.requiresQualityCheck}
-                  onChange={onInputChange}
-                />
-                <ProductCheckbox
-                  name="requiresSignature"
-                  label="Requiere firma"
-                  checked={productForm.requiresSignature}
-                  onChange={onInputChange}
-                />
-                <ProductCheckbox
-                  name="requiresValidationQr"
-                  label="Requiere folio / QR de validación"
-                  checked={productForm.requiresValidationQr}
-                  onChange={onInputChange}
-                />
-                <ProductCheckbox
-                  name="active"
-                  label="Producto activo"
-                  checked={productForm.active}
-                  onChange={onInputChange}
-                  disabled={!isAdmin}
-                />
-              </div>
-
-              <div className="product-recipe-box full">
-                <div className="product-recipe-header">
-                  <div>
-                    <strong>Receta de producción</strong>
-                    <p>
-                      Define cuánto insumo se usa por cada unidad producida. Para laminado, usa metros;
-                      por ejemplo, 0.35 metros por libro. Para papel, usa hojas por libro.
-                    </p>
+        {formOpen && (
+          <div className="product-catalog-focus" ref={focusPanel} tabIndex={-1}>
+            <DashboardPanel
+              Icon={RequestsIcon}
+              title={selectedProduct ? "Editar producto" : "Nuevo producto"}
+              icon={selectedProduct ? "edit" : "plus"}
+              description={null}
+              action={isDirty ? <DashboardStatusBadge tone="orange">Cambios sin guardar</DashboardStatusBadge> : null}
+            >
+              <form className="product-catalog-form" onSubmit={onSaveProduct}>
+                <fieldset className="product-catalog-form-section">
+                  <legend>Información general</legend>
+                  <div className="product-catalog-form-grid">
+                    <label className="span-2">
+                      <span>Nombre del producto</span>
+                      <input name="name" value={productForm.name} onChange={onInputChange} placeholder="Ej. Journey A1" />
+                    </label>
+                    <label>
+                      <span>Categoría</span>
+                      <select name="category" value={productForm.category} onChange={onInputChange}>
+                        {productCategories.map((category) => <option key={category}>{category}</option>)}
+                      </select>
+                    </label>
+                    <label>
+                      <span>Tipo de producción</span>
+                      <select name="productionType" value={productForm.productionType} onChange={onInputChange}>
+                        {productionTypes.map((type) => <option key={type}>{type}</option>)}
+                      </select>
+                    </label>
+                    <label>
+                      <span>Nivel</span>
+                      <select name="level" value={productForm.level} onChange={onInputChange}>
+                        {levels.map((level) => <option key={level}>{level}</option>)}
+                      </select>
+                    </label>
+                    <label>
+                      <span>Unidad base</span>
+                      <select name="unit" value={productForm.unit} onChange={onInputChange}>
+                        {units.map((unit) => <option key={unit}>{unit}</option>)}
+                      </select>
+                    </label>
+                    <label className="span-2">
+                      <span>Imagen del producto (URL)</span>
+                      <input type="url" name="imageUrl" value={productForm.imageUrl} onChange={onInputChange} placeholder="https://..." />
+                    </label>
+                    <label className="span-full">
+                      <span>Descripción</span>
+                      <textarea
+                        name="description"
+                        value={productForm.description}
+                        onChange={onInputChange}
+                        placeholder="Uso, presentación y características del producto."
+                      />
+                    </label>
                   </div>
-                  <StatusBadge tone={normalizeProductRecipe(productForm.productionRecipe).length > 0 ? "green" : "orange"}>
-                    {normalizeProductRecipe(productForm.productionRecipe).length} insumo(s)
-                  </StatusBadge>
-                </div>
+                </fieldset>
 
-                <div className="product-recipe-inputs">
-                  <label>
-                    <span>Insumo</span>
-                    <select
-                      name="recipeSupplyId"
-                      value={productForm.recipeSupplyId}
+                <fieldset className="product-catalog-form-section">
+                  <legend>Configuración de inventario</legend>
+                  <div className="product-catalog-form-grid">
+                    <label>
+                      <span>Stock mínimo</span>
+                      <input type="number" name="minStock" min="0" value={productForm.minStock} onChange={onNumberInputChange} />
+                    </label>
+                    <label>
+                      <span>Stock ideal</span>
+                      <input type="number" name="idealStock" min="0" value={productForm.idealStock} onChange={onNumberInputChange} />
+                    </label>
+                    <ProductCheckbox
+                      name="active"
+                      label="Producto activo"
+                      checked={productForm.active}
                       onChange={onInputChange}
+                      disabled={!isAdmin}
+                    />
+                  </div>
+                </fieldset>
+
+                <fieldset className="product-catalog-form-section">
+                  <legend>Requisitos de producción</legend>
+                  <div className="product-catalog-form-checks">
+                    <ProductCheckbox name="requiresPrinting" label="Requiere impresión" checked={productForm.requiresPrinting} onChange={onInputChange} />
+                    <ProductCheckbox name="requiresBinding" label="Requiere encuadernado" checked={productForm.requiresBinding} onChange={onInputChange} />
+                    <ProductCheckbox name="requiresCutting" label="Requiere corte" checked={productForm.requiresCutting} onChange={onInputChange} />
+                    <ProductCheckbox name="requiresQualityCheck" label="Requiere revisión de calidad" checked={productForm.requiresQualityCheck} onChange={onInputChange} />
+                    <ProductCheckbox name="requiresSignature" label="Requiere firma" checked={productForm.requiresSignature} onChange={onInputChange} />
+                    <ProductCheckbox name="requiresValidationQr" label="Requiere folio / QR de validación" checked={productForm.requiresValidationQr} onChange={onInputChange} />
+                  </div>
+                </fieldset>
+
+                <fieldset className="product-catalog-form-section product-catalog-form-recipe">
+                  <legend>Receta de insumos</legend>
+                  <p className="product-catalog-muted">
+                    Define cuánto insumo se usa por cada {String(productForm.unit || "unidad").toLowerCase()} producida. Para laminado, usa metros
+                    (por ejemplo, 0.35 metros por libro); para papel, hojas por libro.
+                  </p>
+                  <div className="product-catalog-form-grid product-catalog-recipe-inputs">
+                    <label className="span-2">
+                      <span>Insumo</span>
+                      <select name="recipeSupplyId" value={productForm.recipeSupplyId} onChange={onInputChange}>
+                        <option value="">Seleccionar insumo</option>
+                        {supplyItems.filter(isVisibleSupplyItem).map((item) => (
+                          <option key={item.id} value={item.id}>{item.name} - {item.stockUnit}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      <span>Cantidad por {productForm.unit || "unidad"}</span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        name="recipeQuantityPerUnit"
+                        value={productForm.recipeQuantityPerUnit}
+                        onChange={onNumberInputChange}
+                        placeholder="Ej. 40"
+                      />
+                    </label>
+                    <label>
+                      <span>Unidad de consumo</span>
+                      <select name="recipeUnit" value={productForm.recipeUnit} onChange={onInputChange}>
+                        {recipeUnits.map((unit) => <option key={unit}>{unit}</option>)}
+                      </select>
+                    </label>
+                    <label className="span-2">
+                      <span>Notas</span>
+                      <input
+                        name="recipeNotes"
+                        value={productForm.recipeNotes}
+                        onChange={onInputChange}
+                        placeholder="Ej. interiores, portada, laminado"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      className="md-button"
+                      onClick={onAddRecipeItem}
+                      disabled={!canEditProductForm || !productForm.recipeSupplyId}
                     >
-                      <option value="">Seleccionar insumo</option>
-                      {supplyItems.filter(isVisibleSupplyItem).map((item) => (
-                        <option key={item.id} value={item.id}>
-                          {item.name} - {item.stockUnit}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                      <RequestsIcon name="plus" />
+                      Agregar insumo
+                    </button>
+                  </div>
 
-                  <label>
-                    <span>Cantidad por {productForm.unit || "unidad"}</span>
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      name="recipeQuantityPerUnit"
-                      value={productForm.recipeQuantityPerUnit}
-                      onChange={onNumberInputChange}
-                      placeholder="Ej. 40"
-                    />
-                  </label>
+                  {formRecipe.length === 0 ? (
+                    <EmptyState>Sin receta configurada. El cálculo del lote usará el rendimiento general del insumo como respaldo.</EmptyState>
+                  ) : (
+                    <div className="rm-table-scroll" role="region" aria-label="Insumos de la receta" tabIndex={0}>
+                      <table className="rm-table product-catalog-recipe-table">
+                        <thead>
+                          <tr>
+                            <th scope="col">Insumo</th>
+                            <th scope="col">Cantidad</th>
+                            <th scope="col">Unidad de medida</th>
+                            <th scope="col">Equivalencia</th>
+                            <th scope="col">Acción</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {formRecipe.map((item) => (
+                            <tr key={item.id}>
+                              <td>
+                                <strong>{item.supplyName}</strong>
+                                {item.notes && <small className="rm-record-meta">{item.notes}</small>}
+                              </td>
+                              <td>{item.quantityPerUnit} <small>por {String(productForm.unit || "unidad").toLowerCase()}</small></td>
+                              <td>{item.unit}</td>
+                              <td>{getRecipeSupplyDetails(item, supplyItems).equivalence || "—"}</td>
+                              <td>
+                                <button
+                                  type="button"
+                                  className="rm-icon-button rm-delete"
+                                  data-tone="red"
+                                  title="Quitar insumo"
+                                  aria-label={`Quitar ${item.supplyName} de la receta`}
+                                  onClick={() => onRemoveRecipeItem(item.id)}
+                                  disabled={!canEditProductForm}
+                                >
+                                  <RequestsIcon name="trash" />
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                  <p className="product-catalog-muted">
+                    Tip: para rollos de laminado, configura el insumo con unidad base “Metro”. La presentación puede ser “Rollo de 50 metros” y equivaler a 50 metros.
+                  </p>
+                </fieldset>
 
-                  <label>
-                    <span>Unidad de consumo</span>
-                    <select name="recipeUnit" value={productForm.recipeUnit} onChange={onInputChange}>
-                      {recipeUnits.map((unit) => (
-                        <option key={unit}>{unit}</option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <label>
-                    <span>Notas</span>
-                    <input
-                      name="recipeNotes"
-                      value={productForm.recipeNotes}
+                <fieldset className="product-catalog-form-section">
+                  <legend>Observaciones</legend>
+                  <label className="span-full">
+                    <span>Notas internas</span>
+                    <textarea
+                      name="notes"
+                      value={productForm.notes}
                       onChange={onInputChange}
-                      placeholder="Ej. interiores, portada, laminado"
+                      placeholder="Notas internas sobre uso, producción, plantillas o calidad."
                     />
                   </label>
-                </div>
+                </fieldset>
 
-                <div className="product-recipe-actions">
-                  <button
-                    type="button"
-                    className="visual-outline-button"
-                    onClick={onAddRecipeItem}
-                    disabled={!canEditProductForm || !productForm.recipeSupplyId}
-                  >
-                    Agregar a receta
+                {formMessage && <div className="message-box" role="status">{formMessage}</div>}
+
+                <div className="product-catalog-form-actions">
+                  <button type="button" className="md-button" onClick={closeForm} disabled={savingProduct}>
+                    Cancelar
+                  </button>
+                  <button type="submit" className="md-button md-primary" disabled={savingProduct || !canEditProductForm}>
+                    {savingProduct ? "Guardando..." : "Guardar producto"}
                   </button>
                 </div>
-
-                {normalizeProductRecipe(productForm.productionRecipe).length === 0 ? (
-                  <div className="product-recipe-empty">
-                    Sin receta configurada. El cálculo del lote usará el rendimiento general del insumo como respaldo.
-                  </div>
-                ) : (
-                  <div className="product-recipe-list">
-                    {normalizeProductRecipe(productForm.productionRecipe).map((item) => (
-                      <article key={item.id} className="product-recipe-item">
-                        <div>
-                          <strong>{item.supplyName}</strong>
-                          <span>
-                            {item.quantityPerUnit} {item.unit} por {productForm.unit || "unidad"}
-                          </span>
-                          {item.notes && <small>{item.notes}</small>}
-                        </div>
-                        <button
-                          type="button"
-                          className="danger-table-button"
-                          onClick={() => onRemoveRecipeItem(item.id)}
-                          disabled={!canEditProductForm}
-                        >
-                          Quitar
-                        </button>
-                      </article>
-                    ))}
-                  </div>
-                )}
-
-                <p className="product-recipe-tip">
-                  Tip: para rollos de laminado, configura el insumo con unidad base “Metro”.
-                  La presentación puede ser “Rollo de 50 metros” y equivaler a 50 metros.
-                </p>
-              </div>
-
-              <label className="full">
-                <span>Observaciones</span>
-                <textarea
-                  name="notes"
-                  value={productForm.notes}
-                  onChange={onInputChange}
-                  placeholder="Notas internas sobre uso, producción, plantillas o calidad."
-                />
-              </label>
-
-              {formMessage && <div className="message-box">{formMessage}</div>}
-
-              <div className="printshop-form-actions full">
-                {selectedProductId && (
-                  <button
-                    type="button"
-                    className="visual-outline-button"
-                    onClick={onResetForm}
-                  >
-                    Nuevo producto
-                  </button>
-                )}
-
-                <button
-                  type="submit"
-                  className="visual-primary-button"
-                  disabled={savingProduct || !canEditProductForm}
-                >
-                  {savingProduct
-                    ? "Guardando..."
-                    : selectedProductId
-                      ? "Guardar cambios"
-                      : "Agregar producto"}
-                </button>
-              </div>
-            </form>
-          </Panel>
-        </aside>
-      </div>
-    </section>
+              </form>
+            </DashboardPanel>
+          </div>
+        )}
+      </section>
+    </PrintshopRequestsShell>
   );
 }
 
@@ -26240,29 +26728,6 @@ function ProductCheckbox({ name, label, checked, onChange, disabled = false }) {
       />
       <span>{label}</span>
     </label>
-  );
-}
-
-function RequirementChips({ product }) {
-  const requirements = [
-    product.requiresPrinting !== false ? "Impresión" : null,
-    product.requiresBinding ? "Encuadernado" : null,
-    product.requiresCutting ? "Corte" : null,
-    product.requiresQualityCheck !== false ? "Calidad" : null,
-    product.requiresSignature ? "Firma" : null,
-    product.requiresValidationQr ? "QR" : null,
-  ].filter(Boolean);
-
-  if (!requirements.length) {
-    return <span className="printshop-muted-text">Sin requisitos</span>;
-  }
-
-  return (
-    <div className="requirement-chip-list">
-      {requirements.map((requirement) => (
-        <span key={requirement}>{requirement}</span>
-      ))}
-    </div>
   );
 }
 
