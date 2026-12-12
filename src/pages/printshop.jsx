@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useDeferredValue, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
@@ -62,12 +62,13 @@ import { filterCredentialManagement } from "../services/printCredentialManagemen
 import { filterRequestManagement, getRequestCommitment, REQUEST_MANAGEMENT_DEFAULTS, sortManagedRequests } from "../services/printRequestManagement";
 import { usePrintRequestActivity } from "../services/printRequestActivity";
 import { ActivityTimeline, DashboardError, DashboardPanel, EmptyState, KpiStrip, LoadingSkeleton, PanelHeader, SegmentedTabs, StatusBadge as DashboardStatusBadge } from "../components/module-dashboard/ModuleDashboard";
-import { ManagementFilter, ManagementTable, QuickFilterChips, RecordPagination } from "../components/module-dashboard/RecordManagement";
+import { ManagementFilter, ManagementTable, QuickFilterChips, RecordPageSize, RecordPagination } from "../components/module-dashboard/RecordManagement";
 import "../components/printshop/FinishedInventory.css";
 import "../components/printshop/ProductionBatches.css";
 import "../components/printshop/SupplyInventory.css";
 import "../components/printshop/ProductCatalog.css";
 import "../components/printshop/TemplateLibrary.css";
+import "../components/printshop/SignerLibrary.css";
 import { RecordDetailActions, RecordDetailCrossLink, RecordDetailHeader, RecordDetailMetrics, RecordDetailTile } from "../components/module-dashboard/RecordDetail";
 import { readPrintshopLocation, writePrintshopLocation } from "../utils/printshopRequestNavigation";
 import {
@@ -129,6 +130,7 @@ import {
 import {
   CERTIFICATE_SIGNER_CAMPUS_OPTIONS,
   getCertificateSignerCampusFormState,
+  PREDEFINED_CERTIFICATE_SIGNER_CAMPUSES,
   resolveCertificateSignerCampus,
 } from "../utils/certificateSignerCampus";
 import { formatPrintRequestCreatedAt } from "../utils/printRequestDateTime";
@@ -1722,13 +1724,13 @@ function getSignerTypeFolder(type) {
   return type === "Principal" ? "principals" : "teachers";
 }
 
+const SIGNATURE_FILE_TYPES = ["image/png", "image/jpeg", "image/webp"];
+const SIGNATURE_FILE_MAX_BYTES = 5 * 1024 * 1024;
+
 function isValidSignatureFile(file) {
   if (!file) return false;
 
-  const allowedTypes = ["image/png", "image/jpeg", "image/webp"];
-  const maxSize = 5 * 1024 * 1024;
-
-  return allowedTypes.includes(file.type) && file.size <= maxSize;
+  return SIGNATURE_FILE_TYPES.includes(file.type) && file.size <= SIGNATURE_FILE_MAX_BYTES;
 }
 
 function getImageAspectRatio(width, height) {
@@ -7559,14 +7561,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
     if (!confirmed) return;
 
     try {
-      if (signer.storagePath) {
-        try {
-          await deleteObject(storageRef(storage, signer.storagePath));
-        } catch (storageError) {
-          console.warn("No se pudo eliminar el archivo de firma en Storage:", storageError);
-        }
-      }
-
+      // Los documentos emitidos pueden conservar la URL de la imagen original.
       await deleteDoc(doc(db, "certificateSigners", signer.id));
 
       setCertificateSigners((current) => current.filter((item) => item.id !== signer.id));
@@ -11979,7 +11974,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
 
   return (
     <div className="printshop-page">
-      {!["dashboard", "requests", "credentials", "inventory", "batches", "supplies", "catalog", "templates"].includes(activeSection) && <>
+      {!["dashboard", "requests", "credentials", "inventory", "batches", "supplies", "catalog", "templates", "signers"].includes(activeSection) && <>
       <section className="printshop-topbar">
         <div className="printshop-topbar-main">
           <span className="printshop-topbar-module-icon">
@@ -12549,6 +12544,8 @@ export default function PrintShop({ operationalNotifications = [] }) {
         />
       ) : activeSection === "signers" && isAdmin ? (
         <CertificateSignersView
+          tabs={moduleTabs}
+          onNavigate={navigateFromDashboard}
           signers={certificateSigners}
           loadingSigners={loadingSigners}
           signersError={signersError}
@@ -25664,7 +25661,140 @@ function EditorCustomTextLayer({
   );
 }
 
+const SIGNER_PAGE_SIZES = [10, 20, 50];
+const SIGNER_FILTER_DEFAULTS = { search: "", type: "Todos", campus: "Todos", status: "Todos", image: "Todas", sort: "name" };
+const SIGNER_SORT_OPTIONS = [
+  { value: "name", label: "Nombre (A-Z)" },
+  { value: "updated", label: "Actualización reciente" },
+  { value: "campus", label: "Plantel" },
+];
+const SIGNER_NAME_STOPWORDS = new Set(["del", "las", "los"]);
+const SIGNER_UNSAVED_MESSAGE = "Hay cambios sin guardar en el firmante. ¿Deseas descartarlos?";
+
+function getSignerSearchText(signer) {
+  return normalizeSupplySearchText([signer.name, signer.role, signer.type, signer.campus].filter(Boolean).join(" "));
+}
+
+function getSignerNameTokens(value) {
+  return normalizeSupplySearchText(value)
+    .split(" ")
+    .filter((token) => token.length > 2 && !SIGNER_NAME_STOPWORDS.has(token));
+}
+
+// Coincidencia orientativa: mismo nombre normalizado o al menos dos palabras significativas en común.
+function findSimilarSigners(signers, name, excludeId) {
+  const target = normalizeSupplySearchText(name);
+  if (target.length < 3) return [];
+  const targetTokens = new Set(getSignerNameTokens(target));
+
+  return signers.filter((signer) => {
+    if (signer.id === excludeId) return false;
+    const candidate = normalizeSupplySearchText(signer.name);
+    if (!candidate) return false;
+    if (candidate === target) return true;
+    return getSignerNameTokens(candidate).filter((token) => targetTokens.has(token)).length >= 2;
+  });
+}
+
+function compareSigners(sort) {
+  const byName = (a, b) => a.name.localeCompare(b.name, "es", { sensitivity: "base" });
+  if (sort === "updated") {
+    return (a, b) => getSupplyDateMs(b.updatedAt || b.createdAt) - getSupplyDateMs(a.updatedAt || a.createdAt) || byName(a, b);
+  }
+  if (sort === "campus") {
+    return (a, b) => (a.campus || "").localeCompare(b.campus || "", "es", { sensitivity: "base" }) || byName(a, b);
+  }
+  return byName;
+}
+
+function getSignatureFileError(file) {
+  if (!file) return "";
+  if (!SIGNATURE_FILE_TYPES.includes(file.type)) return "Formato no permitido. Usa PNG, JPG o WEBP.";
+  if (file.size > SIGNATURE_FILE_MAX_BYTES) return "La imagen supera el límite de 5 MB.";
+  return "";
+}
+
+function formatSignatureFileSize(bytes) {
+  const size = Number(bytes || 0);
+  if (size >= 1024 * 1024) return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(size / 1024))} KB`;
+}
+
+function formatSignatureDimensions(width, height) {
+  return width > 0 && height > 0 ? `${width} × ${height} px` : "";
+}
+
+function getSignerSignatureSource(signer) {
+  return signer?.signatureUrl || signer?.signatureDataUrl || "";
+}
+
+function SignerSignatureImage({ src, alt }) {
+  return src
+    ? <img src={src} alt={alt} decoding="async" />
+    : <span className="signer-library-preview-empty"><RequestsIcon name="signers" />Sin imagen de firma</span>;
+}
+
+function SignerDetail({ signer, onEdit, onZoom, onClose }) {
+  const updated = formatSupplyUpdatedAt(signer.updatedAt || signer.createdAt);
+  const dimensions = formatSignatureDimensions(signer.naturalWidth, signer.naturalHeight);
+
+  return (
+    <DashboardPanel
+      Icon={RequestsIcon}
+      title="Detalle del firmante"
+      icon="signers"
+      description={null}
+      action={
+        <button type="button" className="rm-icon-button" title="Cerrar detalle" aria-label="Cerrar detalle" onClick={onClose}>
+          <RequestsIcon name="chevronRight" />
+        </button>
+      }
+    >
+      <div className="signer-library-detail-content">
+        <button
+          type="button"
+          className="signer-library-preview"
+          onClick={() => onZoom(signer)}
+          disabled={!getSignerSignatureSource(signer)}
+          aria-label={`Ampliar firma de ${signer.name}`}
+        >
+          <SignerSignatureImage src={getSignerSignatureSource(signer)} alt={`Firma de ${signer.name}`} />
+        </button>
+        <header className="signer-library-detail-header">
+          <div>
+            <h3 title={signer.name}>{signer.name}</h3>
+            <span>{signer.role}</span>
+          </div>
+          <DashboardStatusBadge tone={signer.active ? "green" : "red"}>{signer.active ? "Activo" : "Inactivo"}</DashboardStatusBadge>
+        </header>
+        <div className="signer-library-detail-grid">
+          <DetailItem label="Tipo de firmante" value={signer.type} />
+          <DetailItem label="Plantel" value={signer.campus || "Sin plantel"} />
+          <DetailItem label="Imagen" value={getSignerSignatureSource(signer) ? "Almacenada" : "Sin imagen"} helper={dimensions} />
+          {updated && <DetailItem label="Última actualización" value={updated.date} helper={updated.time} />}
+        </div>
+        {signer.notes && (
+          <section aria-label="Notas internas">
+            <h4>Notas internas</h4>
+            <p>{signer.notes}</p>
+          </section>
+        )}
+        {onEdit && (
+          <div className="signer-library-actions">
+            <button type="button" className="md-button md-primary" onClick={() => onEdit(signer)}>
+              <RequestsIcon name="edit" />
+              Editar firmante
+            </button>
+          </div>
+        )}
+      </div>
+    </DashboardPanel>
+  );
+}
+
 function CertificateSignersView({
+  tabs,
+  onNavigate,
   signers,
   loadingSigners,
   signersError,
@@ -25683,224 +25813,699 @@ function CertificateSignersView({
   onToggleSignerStatus,
   onSoftDeleteSigner,
 }) {
-  const principalCount = signers.filter((signer) => signer.type === "Principal" && signer.active !== false).length;
-  const teacherCount = signers.filter((signer) => signer.type === "Teacher" && signer.active !== false).length;
-  const [signerFocusOpen, setSignerFocusOpen] = useState(false);
-  const [recentlySavedSignerId, setRecentlySavedSignerId] = useState("");
+  const [filters, setFilters] = useState(SIGNER_FILTER_DEFAULTS);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(SIGNER_PAGE_SIZES[0]);
+  const [detailId, setDetailId] = useState(null);
+  const [formOpen, setFormOpen] = useState(false);
+  const [formBaseline, setFormBaseline] = useState(null);
+  const [zoomSigner, setZoomSigner] = useState(null);
+  const [fileInputKey, setFileInputKey] = useState(0);
+  const [fileDimensions, setFileDimensions] = useState(null);
+  const [filePreview, setFilePreview] = useState(null);
+  const savingRef = useRef(false);
+  const focusPanel = useRef(null);
+  const zoomTitleId = useId();
+  const deferredSearch = useDeferredValue(filters.search);
+  const deferredName = useDeferredValue(signerForm.name);
 
-  function openSignerFocus(signer = null) {
-    if (signer) {
-      onSelectSigner(signer);
-    } else {
-      onResetSignerForm();
-    }
-    setSignerFocusOpen(true);
+  // La línea base se toma al abrir el formulario; la imagen seleccionada también cuenta como cambio.
+  const formSnapshot = JSON.stringify(signerForm);
+  if (formOpen && formBaseline === null) setFormBaseline(formSnapshot);
+  if (!formOpen && formBaseline !== null) setFormBaseline(null);
+  const isDirty = formOpen && formBaseline !== null && (formSnapshot !== formBaseline || Boolean(signatureFile));
+
+  useEffect(() => {
+    if (!isDirty) return undefined;
+    const warnBeforeUnload = (event) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warnBeforeUnload);
+    return () => window.removeEventListener("beforeunload", warnBeforeUnload);
+  }, [isDirty]);
+
+  useEffect(() => {
+    if (formOpen) focusPanel.current?.focus();
+  }, [formOpen]);
+
+  // La vista previa local no se sube ni modifica el registro; la URL temporal se libera al cambiar de archivo.
+  const fileError = getSignatureFileError(signatureFile);
+  const filePreviewUrl = filePreview && filePreview.file === signatureFile ? filePreview.url : "";
+  useEffect(() => () => {
+    if (filePreviewUrl) URL.revokeObjectURL(filePreviewUrl);
+  }, [filePreviewUrl]);
+  const newFileDimensions = fileDimensions?.url === filePreviewUrl ? fileDimensions : null;
+
+  const searchIndex = useMemo(
+    () => new Map(signers.map((signer) => [signer.id, getSignerSearchText(signer)])),
+    [signers]
+  );
+  const searchText = normalizeSupplySearchText(deferredSearch);
+
+  const visibleSigners = useMemo(() => signers
+    .filter((signer) => {
+      if (searchText && !searchIndex.get(signer.id)?.includes(searchText)) return false;
+      if (filters.type !== "Todos" && signer.type !== filters.type) return false;
+      if (filters.campus !== "Todos" && signer.campus !== filters.campus) return false;
+      if (filters.status === "Activos" && !signer.active) return false;
+      if (filters.status === "Inactivos" && signer.active) return false;
+      if (filters.image === "Con imagen" && !getSignerSignatureSource(signer)) return false;
+      if (filters.image === "Sin imagen" && getSignerSignatureSource(signer)) return false;
+      return true;
+    })
+    .sort(compareSigners(filters.sort)), [signers, searchIndex, searchText, filters]);
+
+  const stats = useMemo(() => {
+    const active = signers.filter((signer) => signer.active).length;
+    return {
+      total: signers.length,
+      active,
+      inactive: signers.length - active,
+      campuses: new Set(signers.map((signer) => signer.campus).filter(Boolean)).size,
+      principals: signers.filter((signer) => signer.active && signer.type === "Principal").length,
+      teachers: signers.filter((signer) => signer.active && signer.type === "Teacher").length,
+    };
+  }, [signers]);
+
+  const campusOptions = useMemo(() => {
+    const present = new Set(signers.map((signer) => signer.campus).filter(Boolean));
+    const known = PREDEFINED_CERTIFICATE_SIGNER_CAMPUSES.filter((campus) => present.has(campus));
+    const extra = [...present]
+      .filter((campus) => !known.includes(campus))
+      .sort((a, b) => a.localeCompare(b, "es", { sensitivity: "base" }));
+    return [...known, ...extra];
+  }, [signers]);
+  const typeOptions = [...new Set([...certificateSignerTypes, ...signers.map((signer) => signer.type).filter(Boolean)])];
+
+  const checkDuplicates = formOpen
+    && (!selectedSignerId || normalizeSupplySearchText(deferredName) !== normalizeSupplySearchText(selectedSigner?.name));
+  const similarSigners = useMemo(
+    () => (checkDuplicates ? findSimilarSigners(signers, deferredName, selectedSignerId) : []),
+    [checkDuplicates, signers, deferredName, selectedSignerId]
+  );
+
+  const totalPages = Math.max(1, Math.ceil(visibleSigners.length / pageSize));
+  const currentPage = Math.min(page, totalPages);
+  const pageStart = (currentPage - 1) * pageSize;
+  const pageSigners = visibleSigners.slice(pageStart, pageStart + pageSize);
+  const detailSigner = signers.find((signer) => signer.id === detailId) || null;
+  const hasFilters = Object.keys(SIGNER_FILTER_DEFAULTS).some((key) => filters[key] !== SIGNER_FILTER_DEFAULTS[key]);
+  const showMetrics = !loadingSigners && !signersError;
+
+  function confirmDiscard() {
+    return !isDirty || window.confirm(SIGNER_UNSAVED_MESSAGE);
   }
 
-  function closeSignerFocus() {
+  function leaveForm() {
+    if (!formOpen) return;
     onResetSignerForm();
-    setSignerFocusOpen(false);
+    setFormOpen(false);
+    setFileInputKey((key) => key + 1);
   }
 
-  async function handleSaveSignerSubmit(event) {
-    const result = await onSaveSigner(event);
+  function closeForm() {
+    if (!confirmDiscard()) return;
+    leaveForm();
+  }
 
-    if (result?.success) {
-      setSignerFocusOpen(false);
+  function handleNavigate(section, options) {
+    if (!confirmDiscard()) return;
+    leaveForm();
+    onNavigate(section, options);
+  }
 
-      if (result.signerId) {
-        setRecentlySavedSignerId(result.signerId);
-        setTimeout(() => setRecentlySavedSignerId(""), 3000);
+  function openNewSigner() {
+    if (!confirmDiscard()) return;
+    onResetSignerForm();
+    setFormBaseline(null);
+    setFileInputKey((key) => key + 1);
+    setFormOpen(true);
+  }
+
+  function openEditSigner(signer) {
+    if (!confirmDiscard()) return;
+    onSelectSigner(signer);
+    setFormBaseline(null);
+    setFileInputKey((key) => key + 1);
+    setFormOpen(true);
+  }
+
+  async function handleSaveSigner(event) {
+    if (savingRef.current) {
+      event.preventDefault();
+      return;
+    }
+    savingRef.current = true;
+    try {
+      const result = await onSaveSigner(event);
+      if (result?.success) {
+        setFormOpen(false);
+        setFileInputKey((key) => key + 1);
+        if (result.signerId && detailId) setDetailId(result.signerId);
       }
+    } finally {
+      savingRef.current = false;
     }
   }
 
+  function selectSignatureFile(file) {
+    setFilePreview(file && !getSignatureFileError(file) ? { file, url: URL.createObjectURL(file) } : null);
+    onSignatureFileChange(file);
+  }
+
+  function clearSignatureFile() {
+    selectSignatureFile(null);
+    setFileInputKey((key) => key + 1);
+  }
+
+  function changeFilter(key) {
+    return (value) => {
+      setPage(1);
+      setFilters((current) => ({ ...current, [key]: value }));
+    };
+  }
+
+  function applyFilters(patch) {
+    setPage(1);
+    setFilters({ ...SIGNER_FILTER_DEFAULTS, ...patch });
+  }
+
+  function focusSigner(signer) {
+    if (!confirmDiscard()) return;
+    leaveForm();
+    applyFilters({ search: signer.name });
+    setDetailId(signer.id);
+  }
+
+  function searchSigners(value) {
+    const queryText = normalizeSupplySearchText(value);
+    if (!queryText) return [];
+
+    return signers
+      .filter((signer) => searchIndex.get(signer.id)?.includes(queryText))
+      .slice(0, 6)
+      .map((signer) => ({
+        id: signer.id,
+        label: signer.name,
+        detail: [signer.type, signer.campus, signer.active ? "Activo" : "Inactivo"].filter(Boolean).join(" · "),
+        onClick: () => focusSigner(signer),
+      }));
+  }
+
+  function handleRowClick(event, signer) {
+    if (event.target.closest("button, a, input, select, label")) return;
+    setDetailId(signer.id);
+  }
+
+  function handleRowKeyDown(event, signer) {
+    if (event.target !== event.currentTarget) return;
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      setDetailId(signer.id);
+    }
+  }
+
+  // No existe importación ni exportación de firmantes; además, exportar expondría URLs de firmas privadas.
+  const headerActions = formOpen
+    ? [{ icon: "chevronLeft", label: "Regresar a Firmas", onClick: closeForm }]
+    : isAdmin ? [{ icon: "plus", label: "Nuevo firmante", primary: true, onClick: openNewSigner }] : [];
+
+  const metrics = [
+    { tone: "blue", icon: "signers", label: "Firmantes registrados", value: showMetrics ? stats.total : null, onClick: () => applyFilters({}) },
+    { tone: "green", icon: "active", label: "Activos", value: showMetrics ? stats.active : null, onClick: () => applyFilters({ status: "Activos" }) },
+    { tone: "red", icon: "inactive", label: "Inactivos", value: showMetrics ? stats.inactive : null, onClick: () => applyFilters({ status: "Inactivos" }) },
+    { tone: "purple", icon: "users", label: "Planteles", value: showMetrics ? stats.campuses : null, onClick: () => applyFilters({ sort: "campus" }) },
+  ];
+
+  const filterFields = [
+    { key: "search", label: "Buscar firmante", type: "search", value: filters.search, placeholder: "Buscar por nombre, cargo, tipo o plantel…", onChange: changeFilter("search") },
+    { key: "type", label: "Tipo de firmante", value: filters.type, onChange: changeFilter("type"),
+      options: [{ value: "Todos", label: "Todos" }, ...typeOptions.map((type) => ({ value: type, label: type }))] },
+    { key: "campus", label: "Plantel", value: filters.campus, onChange: changeFilter("campus"),
+      options: [{ value: "Todos", label: "Todos" }, ...campusOptions.map((campus) => ({ value: campus, label: campus }))] },
+    { key: "status", label: "Estado", value: filters.status, onChange: changeFilter("status"),
+      options: ["Todos", "Activos", "Inactivos"].map((status) => ({ value: status, label: status })) },
+    { key: "image", label: "Imagen de firma", value: filters.image, onChange: changeFilter("image"),
+      options: ["Todas", "Con imagen", "Sin imagen"].map((image) => ({ value: image, label: image })) },
+    { key: "sort", label: "Ordenar por", value: filters.sort, onChange: changeFilter("sort"), options: SIGNER_SORT_OPTIONS },
+  ];
+
+  const typeChips = [
+    {
+      key: "all",
+      label: <>Todos <b>({stats.total})</b></>,
+      active: filters.type === "Todos" && filters.status === "Todos",
+      onToggle: () => {
+        setPage(1);
+        setFilters((current) => ({ ...current, type: "Todos", status: "Todos" }));
+      },
+    },
+    ...[["Principal", "Principales activos", stats.principals], ["Teacher", "Teachers activos", stats.teachers]].map(([type, label, count]) => {
+      const active = filters.type === type && filters.status === "Activos";
+      return {
+        key: type,
+        label: <>{label} <b>({count})</b></>,
+        active,
+        onToggle: () => {
+          setPage(1);
+          setFilters((current) => ({ ...current, type: active ? "Todos" : type, status: active ? "Todos" : "Activos" }));
+        },
+      };
+    }),
+  ];
+
+  const formTitle = selectedSignerId ? "Editar firmante" : "Nuevo firmante";
+  const storedImage = selectedSignerId ? getSignerSignatureSource(signerForm) : "";
+  const previewImage = filePreviewUrl || storedImage;
+  const summaryCampus = resolveCertificateSignerCampus(signerForm.campus, signerForm.customCampus);
+  const summaryDimensions = filePreviewUrl
+    ? formatSignatureDimensions(newFileDimensions?.width, newFileDimensions?.height)
+    : formatSignatureDimensions(signerForm.naturalWidth, signerForm.naturalHeight);
+  const summaryImage = signatureFile
+    ? `${signatureFile.name} · ${formatSignatureFileSize(signatureFile.size)}`
+    : storedImage ? "Firma actual conservada" : "Sin imagen seleccionada";
 
   return (
-    <section className="printshop-signers-section printshop-tab-redesign signers-redesign-page">
-      <div className="printshop-section-heading">
-        <div>
-          <p className="section-kicker printshop-kicker">Certificados</p>
-          <h2>Catálogo de firmas</h2>
-          <p>
-            Administra directores, principales y teachers con su firma digital para que los certificados se generen con datos reales.
-          </p>
-        </div>
+    <PrintshopRequestsShell
+      Icon={PrintshopIcon}
+      tabs={tabs}
+      activeSection="signers"
+      onNavigate={handleNavigate}
+      headerActions={headerActions}
+      onSearch={searchSigners}
+      searchPlaceholder="Buscar firmante, cargo, tipo o plantel…"
+    >
+      <section className="signer-library" aria-label="Firmas">
+        {signersError && <div className="form-error" role="alert">{signersError}</div>}
 
-        {isAdmin && (
-          <button type="button" className="visual-primary-button" onClick={() => openSignerFocus()}>
-            + Nuevo firmante
-          </button>
-        )}
-      </div>
+        {!formOpen ? (
+          <>
+            {signerMessage && <p role="status" className="rm-report-message">{signerMessage}</p>}
 
-      <div className="catalog-metrics-grid signers-metrics-grid">
-        <CatalogMetric tone="blue" icon="✒" label="Firmantes" value={signers.length} />
-        <CatalogMetric tone="green" icon="●" label="Principales activos" value={principalCount} />
-        <CatalogMetric tone="teal" icon="◎" label="Teachers activos" value={teacherCount} />
-      </div>
+            <KpiStrip Icon={RequestsIcon} metrics={metrics} label="Indicadores de firmantes" />
 
-      <div className={`printshop-signers-layout ${signerFocusOpen ? "printshop-focused-layout" : ""}`}>
-        <Panel title="Firmantes registrados" icon="✒" actionLabel={`${signers.length} registros`}>
-          {loadingSigners ? (
-            <div className="empty-state small"><div><PrintshopIcon name="target" /></div><p>Cargando firmas...</p></div>
-          ) : signersError ? (
-            <div className="message-box error">{signersError}</div>
-          ) : signers.length === 0 ? (
-            <div className="empty-state small"><div><PrintshopIcon name="signers" /></div><p>No hay firmantes registrados todavía.</p></div>
-          ) : (
-            <div className="signers-grid">
-              {signers.map((signer) => (
-                <article
-                  key={signer.id}
-                  className={`signer-card ${signer.active === false ? "inactive" : ""} ${signer.id === recentlySavedSignerId ? "signer-card-recently-saved" : ""}`}
+            <div className="signer-library-workspace" data-detail={Boolean(detailSigner)}>
+              <div className="signer-library-list">
+                <DashboardPanel
+                  Icon={RequestsIcon}
+                  title="Firmantes registrados"
+                  icon="signers"
+                  description={null}
+                  action={showMetrics && (
+                    <DashboardStatusBadge tone="blue">
+                      {visibleSigners.length} {visibleSigners.length === 1 ? "firmante" : "firmantes"}
+                    </DashboardStatusBadge>
+                  )}
                 >
-                  <div className="signer-card-header">
-                    <div>
-                      <strong>{signer.name}</strong>
-                      <p>{signer.role} - {signer.campus || "Sin plantel"}</p>
+                  <div className="signer-library-filters">
+                    <div className="rm-filter-grid" data-row="primary">
+                      {filterFields.slice(0, 4).map((field) => <ManagementFilter Icon={RequestsIcon} key={field.key} field={field} />)}
                     </div>
-                    <StatusBadge tone={signer.type === "Principal" ? "blue" : "teal"}>{signer.type}</StatusBadge>
+                    <div className="rm-filter-grid" data-row="secondary">
+                      <details className="md-overflow signer-library-more-filters">
+                        <summary className="md-button"><RequestsIcon name="filter" />Más filtros</summary>
+                        <div className="md-popover">
+                          {filterFields.slice(4).map((field) => <ManagementFilter Icon={RequestsIcon} key={field.key} field={field} />)}
+                        </div>
+                      </details>
+                      <button type="button" className="md-button" onClick={() => applyFilters({})} disabled={!hasFilters}>
+                        <RequestsIcon name="refresh" />
+                        Limpiar filtros
+                      </button>
+                    </div>
+                    <QuickFilterChips Icon={RequestsIcon} filters={typeChips} />
                   </div>
 
-                  <div className="signer-signature-preview">
-                    {signer.signatureUrl ? (
-                      <img src={signer.signatureUrl} alt={`Firma de ${signer.name}`} />
+                  {loadingSigners ? (
+                    <LoadingSkeleton>Cargando firmantes…</LoadingSkeleton>
+                  ) : signersError ? null : signers.length === 0 ? (
+                    <EmptyState>No hay firmantes registrados todavía.</EmptyState>
+                  ) : visibleSigners.length === 0 ? (
+                    <EmptyState>No hay firmantes con esta búsqueda o filtros.</EmptyState>
+                  ) : (
+                    <div className="rm-table-scroll" role="region" aria-label="Firmantes registrados" tabIndex={0}>
+                      <table className="rm-table signer-library-table">
+                        <thead>
+                          <tr>
+                            <th scope="col">Firma</th>
+                            <th scope="col">Nombre del firmante</th>
+                            <th scope="col">Cargo</th>
+                              <th scope="col">Plantel</th>
+                            <th scope="col">Estado</th>
+                            <th scope="col">Última actualización</th>
+                            <th scope="col">Acciones</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {pageSigners.map((signer) => {
+                            const isSelected = detailSigner?.id === signer.id;
+                            const updated = formatSupplyUpdatedAt(signer.updatedAt || signer.createdAt);
+                            return (
+                              <tr
+                                key={signer.id}
+                                data-selected={isSelected}
+                                data-inactive={!signer.active}
+                                aria-current={isSelected ? "true" : undefined}
+                                tabIndex={0}
+                                onClick={(event) => handleRowClick(event, signer)}
+                                onKeyDown={(event) => handleRowKeyDown(event, signer)}
+                              >
+                                <td data-label="Firma">
+                                  <button
+                                    type="button"
+                                    className="signer-library-thumb"
+                                    title={getSignerSignatureSource(signer) ? "Ampliar firma" : "Sin imagen de firma"}
+                                    aria-label={getSignerSignatureSource(signer) ? `Ampliar firma de ${signer.name}` : `${signer.name} no tiene imagen de firma`}
+                                    disabled={!getSignerSignatureSource(signer)}
+                                    onClick={() => setZoomSigner(signer)}
+                                  >
+                                    {getSignerSignatureSource(signer)
+                                      ? <img src={getSignerSignatureSource(signer)} alt="" loading="lazy" decoding="async" />
+                                      : <RequestsIcon name="signers" />}
+                                  </button>
+                                </td>
+                                <td data-label="Nombre del firmante">
+                                  <div className="signer-library-name">
+                                    <strong title={signer.name}>{signer.name || "Sin nombre"}</strong>
+                                    <small>{signer.type}</small>
+                                  </div>
+                                </td>
+                                <td data-label="Cargo">{signer.role || "—"}</td>
+                                <td data-label="Plantel">{signer.campus || "—"}</td>
+                                <td data-label="Estado">
+                                  <DashboardStatusBadge tone={signer.active ? "green" : "red"}>{signer.active ? "Activo" : "Inactivo"}</DashboardStatusBadge>
+                                </td>
+                                <td data-label="Última actualización">
+                                  {updated ? <><span>{updated.date}</span><small>{updated.time}</small></> : "—"}
+                                </td>
+                                <td data-label="Acciones">
+                                  {isAdmin && (
+                                    <div className="rm-row-actions">
+                                      <button type="button" className="rm-icon-button" title="Editar firmante" aria-label={`Editar ${signer.name}`} onClick={() => openEditSigner(signer)}>
+                                        <RequestsIcon name="edit" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="rm-icon-button"
+                                        title={signer.active ? "Desactivar firmante" : "Activar firmante"}
+                                        aria-label={`${signer.active ? "Desactivar" : "Activar"} ${signer.name}`}
+                                        onClick={() => onToggleSignerStatus(signer)}
+                                      >
+                                        <RequestsIcon name={signer.active ? "inactive" : "active"} />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="rm-icon-button rm-delete"
+                                        data-tone="red"
+                                        title="Eliminar firmante"
+                                        aria-label={`Eliminar ${signer.name}`}
+                                        onClick={() => onSoftDeleteSigner(signer)}
+                                      >
+                                        <RequestsIcon name="trash" />
+                                      </button>
+                                    </div>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {!loadingSigners && visibleSigners.length > SIGNER_PAGE_SIZES[0] && (
+                    <div className="signer-library-pagination">
+                      <RecordPageSize
+                        pagination={{
+                          pageSize,
+                          pageSizes: SIGNER_PAGE_SIZES,
+                          onPageSize: (size) => {
+                            setPage(1);
+                            setPageSize(size);
+                          },
+                        }}
+                      />
+                      <RecordPagination
+                        Icon={RequestsIcon}
+                        recordLabel="firmantes"
+                        pagination={{
+                          start: pageStart + 1,
+                          end: pageStart + pageSigners.length,
+                          total: visibleSigners.length,
+                          page: currentPage,
+                          pages: totalPages,
+                          onPage: setPage,
+                        }}
+                      />
+                    </div>
+                  )}
+                </DashboardPanel>
+              </div>
+
+              {detailSigner && (
+                <aside className="signer-library-detail" aria-label="Detalle del firmante">
+                  <SignerDetail
+                    key={detailSigner.id}
+                    signer={detailSigner}
+                    onEdit={isAdmin ? openEditSigner : null}
+                    onZoom={setZoomSigner}
+                    onClose={() => setDetailId(null)}
+                  />
+                </aside>
+              )}
+            </div>
+          </>
+        ) : (
+          <form className="signer-library-form" onSubmit={handleSaveSigner} ref={focusPanel} tabIndex={-1} aria-busy={savingSigner}>
+            <header className="signer-library-form-header">
+              <nav className="signer-library-breadcrumb" aria-label="Ruta de navegación">
+                <ol>
+                  <li>Imprenta</li>
+                  <li><button type="button" onClick={closeForm}>Firmas</button></li>
+                  <li aria-current="page">{formTitle}</li>
+                </ol>
+              </nav>
+              <div className="signer-library-form-title">
+                <h2>{formTitle}</h2>
+                {isDirty && <DashboardStatusBadge tone="orange">Cambios sin guardar</DashboardStatusBadge>}
+              </div>
+            </header>
+
+            {signerMessage && <div className="message-box" role="status">{signerMessage}</div>}
+
+            <div className="signer-library-form-grid">
+              <div className="signer-library-form-fields">
+                <DashboardPanel Icon={RequestsIcon} title="Información del firmante" icon="signers" description={null}>
+                  <fieldset className="signer-library-form-section">
+                    <legend>Información general</legend>
+                    <div className="signer-library-form-row">
+                      <label>
+                        <span>Tipo de firmante</span>
+                        <select name="type" value={signerForm.type} onChange={onSignerInputChange} disabled={!isAdmin}>
+                          {certificateSignerTypes.map((type) => <option key={type}>{type}</option>)}
+                        </select>
+                      </label>
+                      <label>
+                        <span>Plantel</span>
+                        <select name="campus" value={signerForm.campus} onChange={onSignerInputChange} disabled={!isAdmin}>
+                          {CERTIFICATE_SIGNER_CAMPUS_OPTIONS.map((campus) => <option key={campus}>{campus}</option>)}
+                        </select>
+                      </label>
+                      {signerForm.campus === "Otro" && (
+                        <label className="span-2">
+                          <span>Nombre del plantel</span>
+                          <input
+                            name="customCampus"
+                            value={signerForm.customCampus}
+                            onChange={onSignerInputChange}
+                            placeholder="Escribe el nombre del plantel"
+                            maxLength={120}
+                            required
+                            disabled={!isAdmin}
+                          />
+                        </label>
+                      )}
+                      <label>
+                        <span>Nombre completo</span>
+                        <input
+                          name="name"
+                          value={signerForm.name}
+                          onChange={onSignerInputChange}
+                          placeholder="Nombre que aparecerá en el certificado"
+                          autoComplete="off"
+                          required
+                          disabled={!isAdmin}
+                        />
+                      </label>
+                      <label>
+                        <span>Cargo / texto debajo del nombre</span>
+                        <input
+                          name="role"
+                          value={signerForm.role}
+                          onChange={onSignerInputChange}
+                          placeholder="Principal, Director, Teacher..."
+                          disabled={!isAdmin}
+                        />
+                      </label>
+                      <ProductCheckbox
+                        name="active"
+                        label="Firmante activo"
+                        checked={signerForm.active}
+                        onChange={onSignerInputChange}
+                        disabled={!isAdmin}
+                      />
+                    </div>
+
+                    {similarSigners.length > 0 && (
+                      <div className="signer-library-duplicates" role="status">
+                        <p>
+                          <RequestsIcon name="warning" />
+                          {similarSigners.length === 1
+                            ? "Existe un firmante registrado con un nombre similar. Verifica que no se trate de la misma persona."
+                            : `Existen ${similarSigners.length} firmantes registrados con nombres similares. Verifica que no se trate de la misma persona.`}
+                        </p>
+                        <ul>
+                          {similarSigners.slice(0, 5).map((signer) => (
+                            <li key={signer.id}>
+                              <span className="signer-library-thumb" aria-hidden="true">
+                                {getSignerSignatureSource(signer) ? <img src={getSignerSignatureSource(signer)} alt="" loading="lazy" decoding="async" /> : <RequestsIcon name="signers" />}
+                              </span>
+                              <div>
+                                <strong>{signer.name}</strong>
+                                <small>{[signer.type, signer.campus].filter(Boolean).join(" · ")}</small>
+                              </div>
+                              <DashboardStatusBadge tone={signer.active ? "green" : "red"}>{signer.active ? "Activo" : "Inactivo"}</DashboardStatusBadge>
+                              <button type="button" className="md-button" onClick={() => focusSigner(signer)}>
+                                Ver en el listado
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </fieldset>
+
+                  <fieldset className="signer-library-form-section">
+                    <legend>Imagen de firma</legend>
+                    <div className="signer-library-upload" data-error={Boolean(fileError)}>
+                      <span className="signer-library-thumb" aria-hidden="true">
+                        {previewImage ? <img src={previewImage} alt="" decoding="async" /> : <RequestsIcon name="signers" />}
+                      </span>
+                      <div>
+                        <label className="signer-library-file">
+                          <span>{signatureFile || storedImage ? "Reemplazar imagen" : "Cargar imagen"}</span>
+                          <input
+                            key={fileInputKey}
+                            type="file"
+                            accept={SIGNATURE_FILE_TYPES.join(",")}
+                            onChange={(event) => selectSignatureFile(event.target.files?.[0] || null)}
+                            disabled={!isAdmin || savingSigner}
+                          />
+                        </label>
+                        {signatureFile && (
+                          <p className="signer-library-file-name">
+                            <strong title={signatureFile.name}>{signatureFile.name}</strong>
+                            <small>{formatSignatureFileSize(signatureFile.size)}</small>
+                            <button type="button" className="md-button" onClick={clearSignatureFile} disabled={savingSigner}>
+                              Quitar selección
+                            </button>
+                          </p>
+                        )}
+                        <small>
+                          PNG, JPG o WEBP · máximo 5 MB. Se recomienda PNG con fondo transparente.
+                          {selectedSignerId && " Si no seleccionas una nueva imagen, se conserva la firma actual."}
+                        </small>
+                        {fileError && <p className="form-error" role="alert">{fileError}</p>}
+                        {savingSigner && signatureFile && <p role="status">Subiendo imagen de firma…</p>}
+                      </div>
+                    </div>
+                  </fieldset>
+
+                  <fieldset className="signer-library-form-section">
+                    <legend>Notas internas</legend>
+                    <label>
+                      <span>Observaciones</span>
+                      <textarea name="notes" value={signerForm.notes} onChange={onSignerInputChange} placeholder="Observaciones internas" rows={3} disabled={!isAdmin} />
+                    </label>
+                  </fieldset>
+                </DashboardPanel>
+              </div>
+
+              <aside className="signer-library-form-preview" aria-label="Vista previa y resumen">
+                <DashboardPanel
+                  Icon={RequestsIcon}
+                  title="Vista previa de la firma"
+                  icon="view"
+                  description={null}
+                  action={previewImage && (
+                    <button
+                      type="button"
+                      className="rm-icon-button"
+                      title="Ampliar firma"
+                      aria-label="Ampliar firma"
+                      onClick={() => setZoomSigner({ name: signerForm.name || formTitle, signatureUrl: previewImage })}
+                    >
+                      <RequestsIcon name="view" />
+                    </button>
+                  )}
+                >
+                  <div className="signer-library-preview" data-empty={!previewImage}>
+                    {previewImage ? (
+                      <img
+                        src={previewImage}
+                        alt={signatureFile ? "Vista previa de la nueva firma" : "Firma actual"}
+                        decoding="async"
+                        onLoad={(event) => {
+                          if (!filePreviewUrl) return;
+                          setFileDimensions({ url: filePreviewUrl, width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight });
+                        }}
+                      />
                     ) : (
-                      <span>Sin firma</span>
+                      <span className="signer-library-preview-empty">
+                        <RequestsIcon name="signers" />
+                        {fileError ? "La imagen seleccionada no se puede previsualizar." : "Selecciona una imagen para ver la vista previa."}
+                      </span>
                     )}
                   </div>
+                  {signatureFile && !fileError && storedImage && (
+                    <small>La nueva imagen se guardará al confirmar los cambios; la firma actual no se modifica antes.</small>
+                  )}
+                </DashboardPanel>
 
-                  <div className="signer-card-footer">
-                    <StatusBadge tone={signer.active === false ? "red" : "green"}>
-                      {signer.active === false ? "Inactivo" : "Activo"}
-                    </StatusBadge>
-                    <div className="table-actions">
-                      <button type="button" onClick={() => openSignerFocus(signer)}>Editar</button>
-                      {isAdmin && (
-                        <>
-                          <button type="button" onClick={() => onToggleSignerStatus(signer)}>
-                            {signer.active === false ? "Activar" : "Desactivar"}
-                          </button>
-                          <button
-                            type="button"
-                            className="danger-table-button"
-                            onClick={() => onSoftDeleteSigner(signer)}
-                          >
-                            Eliminar
-                          </button>
-                        </>
-                      )}
-                    </div>
+                <DashboardPanel Icon={RequestsIcon} title="Resumen del firmante" icon="info" description={null}>
+                  <div className="signer-library-summary">
+                    <DetailItem label="Nombre" value={signerForm.name.trim() || "Sin nombre"} />
+                    <DetailItem label="Tipo de firmante" value={signerForm.type} />
+                    <DetailItem label="Cargo" value={signerForm.role.trim() || "—"} />
+                    <DetailItem label="Plantel" value={summaryCampus || "Sin plantel"} />
+                    <DetailItem label="Estado" value={signerForm.active ? "Activo" : "Inactivo"} badgeTone={signerForm.active ? "green" : "red"} />
+                    <DetailItem label="Imagen" value={summaryImage} helper={summaryDimensions} />
                   </div>
-                </article>
-              ))}
+                </DashboardPanel>
+              </aside>
             </div>
-          )}
-        </Panel>
-
-        {signerFocusOpen && (
-          <div className="printshop-focused-header">
-            <button type="button" className="visual-outline-button" onClick={closeSignerFocus}>
-              ← Regresar a firmas
-            </button>
-            <span>{selectedSigner ? "Vista enfocada de edición" : "Vista enfocada de alta"}</span>
-          </div>
+              <div className="signer-library-actions">
+                <button type="button" className="md-button" onClick={closeForm} disabled={savingSigner}>
+                  Cancelar
+                </button>
+                <button type="submit" className="md-button md-primary" disabled={!isAdmin || savingSigner}>
+                  {savingSigner ? "Guardando…" : selectedSignerId ? "Guardar cambios" : "Crear firmante"}
+                </button>
+              </div>
+          </form>
         )}
 
-        <Panel
-          title={selectedSigner ? "Editar firmante" : "Nuevo firmante"}
-          icon={selectedSigner ? "✎" : "＋"}
-          actionLabel={selectedSigner ? "Edición" : "Alta"}
-        >
-          <form className="printshop-product-form signer-form" onSubmit={handleSaveSignerSubmit}>
-            <label>
-              <span>Tipo de firmante</span>
-              <select name="type" value={signerForm.type} onChange={onSignerInputChange} disabled={!isAdmin}>
-                {certificateSignerTypes.map((type) => <option key={type}>{type}</option>)}
-              </select>
-            </label>
-
-            <label>
-              <span>Plantel</span>
-              <select name="campus" value={signerForm.campus} onChange={onSignerInputChange} disabled={!isAdmin}>
-                {CERTIFICATE_SIGNER_CAMPUS_OPTIONS.map((campus) => <option key={campus}>{campus}</option>)}
-              </select>
-            </label>
-
-            {signerForm.campus === "Otro" && (
-              <label>
-                <span>Nombre del plantel</span>
-                <input
-                  name="customCampus"
-                  value={signerForm.customCampus}
-                  onChange={onSignerInputChange}
-                  placeholder="Escribe el nombre del plantel"
-                  maxLength={120}
-                  required
-                  disabled={!isAdmin}
-                />
-              </label>
-            )}
-
-            <label className="full">
-              <span>Nombre</span>
-              <input name="name" value={signerForm.name} onChange={onSignerInputChange} placeholder="Nombre que aparecerá en el certificado" disabled={!isAdmin} />
-            </label>
-
-            <label className="full">
-              <span>Cargo / texto debajo del nombre</span>
-              <input name="role" value={signerForm.role} onChange={onSignerInputChange} placeholder="Principal, Director, Teacher..." disabled={!isAdmin} />
-            </label>
-
-            <label className="full">
-              <span>Imagen de firma</span>
-              <input
-                type="file"
-                accept="image/png,image/jpeg,image/webp"
-                onChange={(event) => onSignatureFileChange(event.target.files?.[0] || null)}
-                disabled={!isAdmin || savingSigner}
-              />
-              <small>Usa PNG transparente si es posible. Máximo 5 MB.</small>
-            </label>
-
-            {(signatureFile || signerForm.signatureUrl) && (
-              <div className="signer-form-preview full">
-                <span>Vista previa de firma</span>
-                {signatureFile ? (
-                  <strong>{signatureFile.name}</strong>
-                ) : (
-                  <img src={signerForm.signatureUrl} alt="Firma actual" />
-                )}
-              </div>
-            )}
-
-            <label className="full">
-              <span>Notas</span>
-              <textarea name="notes" value={signerForm.notes} onChange={onSignerInputChange} placeholder="Observaciones internas" disabled={!isAdmin} />
-            </label>
-
-            <label className="product-check active-check full">
-              <input type="checkbox" name="active" checked={signerForm.active} onChange={onSignerInputChange} disabled={!isAdmin} />
-              <span>Firmante activo</span>
-            </label>
-
-            {signerMessage && <div className="message-box full">{signerMessage}</div>}
-
-            <div className="printshop-form-actions full">
-              {selectedSignerId && (
-                <button type="button" className="visual-outline-button" onClick={onResetSignerForm} disabled={savingSigner}>
-                  Nuevo firmante
-                </button>
-              )}
-              <button type="submit" className="visual-primary-button" disabled={!isAdmin || savingSigner}>
-                {savingSigner ? "Guardando..." : selectedSignerId ? "Guardar cambios" : "Crear firmante"}
-              </button>
+        {zoomSigner && (
+          <SupplyDialog wide title={`Firma de ${zoomSigner.name || "firmante"}`} titleId={zoomTitleId} onClose={() => setZoomSigner(null)}>
+            <div className="signer-library-preview" data-size="large">
+              <img src={getSignerSignatureSource(zoomSigner)} alt={`Firma de ${zoomSigner.name || "firmante"}`} decoding="async" />
             </div>
-          </form>
-        </Panel>
-      </div>
-    </section>
+          </SupplyDialog>
+        )}
+      </section>
+    </PrintshopRequestsShell>
   );
 }
 
