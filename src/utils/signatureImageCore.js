@@ -95,6 +95,42 @@ function readJpegSize(b) {
   return null;
 }
 
+// Orientación EXIF (1-8) de un JPEG; 1 si no hay o el APP1 es inválido. Solo lee los primeros 64 KB.
+export function readJpegOrientation(b) {
+  const limit = Math.min(b.length, 65536);
+  let i = 2;
+  while (i + 4 < limit) {
+    if (b[i] !== 0xff) return 1;
+    const marker = b[i + 1];
+    if (marker === 0xda || marker === 0xd9) return 1;
+    const length = readU16BE(b, i + 2);
+    if (length < 2) return 1;
+    if (marker === 0xe1 && String.fromCharCode(b[i + 4], b[i + 5], b[i + 6], b[i + 7]) === "Exif") {
+      const tiff = i + 10;
+      const little = b[tiff] === 0x49;
+      const u16 = (o) => (little ? b[o] | (b[o + 1] << 8) : (b[o] << 8) | b[o + 1]);
+      const u32 = (o) => (little
+        ? (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16)) + b[o + 3] * 0x1000000
+        : b[o] * 0x1000000 + ((b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]));
+      if (tiff + 8 >= limit || u16(tiff + 2) !== 42) return 1;
+      const ifd = tiff + u32(tiff + 4);
+      if (ifd + 2 >= limit) return 1;
+      const entries = Math.min(u16(ifd), 64);
+      for (let n = 0; n < entries; n += 1) {
+        const entry = ifd + 2 + n * 12;
+        if (entry + 12 > limit) return 1;
+        if (u16(entry) === 0x0112) {
+          const value = u16(entry + 8);
+          return value >= 1 && value <= 8 ? value : 1;
+        }
+      }
+      return 1;
+    }
+    i += 2 + length;
+  }
+  return 1;
+}
+
 function readWebpSize(b) {
   if (b.length < 30) return null;
   const kind = String.fromCharCode(b[12], b[13], b[14], b[15]);
@@ -127,7 +163,14 @@ export function inspectSignatureBytes(bytes, { maxBytes = SIGNATURE_MAX_BYTES } 
   if (size.width > SIGNATURE_MAX_SIDE || size.height > SIGNATURE_MAX_SIDE || size.width * size.height > SIGNATURE_MAX_PIXELS) {
     throw new SignatureImageError("dimensions", "La imagen es demasiado grande. Usa una de hasta 24 megapíxeles.");
   }
-  return { format, width: size.width, height: size.height, bytes: bytes.length };
+  // Con EXIF 5-8 la imagen se muestra girada 90/270: el tamaño orientado intercambia ancho y alto.
+  const swapped = format === "jpeg" && readJpegOrientation(bytes) >= 5;
+  return {
+    format,
+    width: swapped ? size.height : size.width,
+    height: swapped ? size.width : size.height,
+    bytes: bytes.length,
+  };
 }
 
 // ---------------------------------------------------------------------------
