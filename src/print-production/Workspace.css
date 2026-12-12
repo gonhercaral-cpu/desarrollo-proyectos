@@ -707,3 +707,37 @@
     grid-template-columns: minmax(120px, 0.8fr) minmax(195px, 1.6fr) minmax(230px, 1.7fr) minmax(120px, 0.85fr);
   }
 }
+
+.pp-shell .pp-queue .pp-metric--action {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.125rem 0.5rem;
+  align-items: center;
+}
+
+.pp-shell .pp-queue .pp-metric--action .pp-metric-head {
+  flex-direction: row-reverse;
+  justify-content: flex-end;
+}
+
+.pp-shell .pp-queue .pp-metric--action .pp-metric-detail {
+  grid-column: 1 / -1;
+}
+
+@container module-dashboard (width >= 1050px) {
+  .pp-shell .pp-kpi-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+
+  .pp-shell .pp-library-layout {
+    grid-template-columns: minmax(0, 72fr) minmax(235px, 28fr);
+  }
+
+  .pp-shell .pp-library-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+
+  .pp-shell .pp-library .pp-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+  }
+
+  .pp-shell .pp-library .pp-toolbar input { flex: 4 1 220px; }
+  .pp-shell .pp-library .pp-toolbar select { flex: 1 1 160px; width: auto; }
+}

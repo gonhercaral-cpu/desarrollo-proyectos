@@ -411,7 +411,7 @@ function TrendChart({ current, previous, showPrev }) {
   }).join(' ');
   return (
     <div className="pp-chart-wrap">
-      <svg viewBox={`0 0 ${w} ${h}`} className="pp-svg" role="img" aria-label="Evolución de producción">
+      <svg viewBox={`0 0 ${w} ${h}`} className="pp-svg md-chart-svg" role="img" aria-label="Evolución de producción">
         {[0, 0.5, 1].map((r) => {
           const y = h - py - r * (h - py * 2);
           return <g key={r}><line x1={px} y1={y} x2={w - px} y2={y} stroke="#e2e8f0" /><text x={px - 6} y={y + 4} textAnchor="end" className="pp-axis">{Math.round(maxV * r)}</text></g>;
@@ -439,7 +439,7 @@ function DonutChart({ items, total }) {
 
   return (
     <div className="pp-donut-box">
-      <svg viewBox="0 0 160 160" className="pp-donut-svg" role="img" aria-label="Distribución por tipo">
+      <svg viewBox="0 0 160 160" className="pp-donut-svg md-donut" role="img" aria-label="Distribución por tipo">
         <circle cx="80" cy="80" r={r} fill="none" stroke="#f1f5f9" strokeWidth="20" />
         {items.map((it, idx) => {
           const len = (it.jobs / total) * c;
