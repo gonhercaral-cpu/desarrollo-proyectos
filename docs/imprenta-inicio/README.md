@@ -61,3 +61,5 @@ Las capturas se generaron con datos ficticios en Firebase emulado. [Escritorio c
 ## Gestión de registros
 
 La pestaña Solicitudes usa los mismos tokens y componentes de Imprenta. El patrón de gestión incorpora encabezado operativo, filtros combinables, tabla y tarjetas, paginación, paneles plegables, progreso y actividad por registro. Consulta el [contrato y la referencia aprobada](../imprenta-solicitudes/README.md).
+
+La [Bitácora de Imprenta](../imprenta-bitacora/README.md) reutiliza el encabezado, la navegación y los componentes compactos del módulo. Su documentación incluye las reglas de agrupación, el tratamiento del historial y los estados de carga parcial.

@@ -58,6 +58,7 @@ import { confirmLegacyCertificatePrint, useIssuedPrintOptions } from "../service
 import PrintshopHome from "../components/printshop/PrintshopHome";
 import PrintshopRequests, { PrintshopRequestsShell, RequestsIcon } from "../components/printshop/PrintshopRequests";
 import PrintshopCredentials from "../components/printshop/PrintshopCredentials";
+import PrintshopActivityLog from "../components/printshop/PrintshopActivityLog";
 import { filterCredentialManagement } from "../services/printCredentialManagement";
 import { filterRequestManagement, getRequestCommitment, REQUEST_MANAGEMENT_DEFAULTS, sortManagedRequests } from "../services/printRequestManagement";
 import { usePrintRequestActivity } from "../services/printRequestActivity";
@@ -433,41 +434,6 @@ const studentDeliveryTypes = ["Impreso", "Digital", "Ambos"];
 const studentStatuses = ["Pendiente", "Listo para generar", "Folio generado", "Generado", "Entregado", "Cancelado"];
 
 const generatedCertificateStatuses = ["Generado", "Entregado", "Cancelado"];
-
-const printshopLogModules = [
-  "Todos",
-  "Solicitudes",
-  "Certificados",
-  "Plantillas",
-  "Firmas",
-  "Lotes",
-  "Inventario",
-  "Insumos",
-];
-
-const printshopLogTypes = [
-  "Todos",
-  "REQUEST_CREATED",
-  "REQUEST_UPDATED",
-  "CERTIFICATE_GENERATED",
-  "CERTIFICATE_DELIVERED",
-  "CERTIFICATE_CANCELLED",
-  "CERTIFICATE_REPRINT_OPENED",
-  "CERTIFICATE_BULK_PDFS_SAVED",
-  "CERTIFICATE_ZIP_DOWNLOADED",
-  "STUDENTS_ADDED_AFTER_CLOSURE",
-  "TEMPLATE_CREATED",
-  "TEMPLATE_UPDATED",
-  "SIGNER_CREATED",
-  "SIGNER_UPDATED",
-  "BATCH_CREATED",
-  "BATCH_UPDATED",
-  "BATCH_INVENTORY_APPLIED",
-  "INVENTORY_MOVEMENT_CREATED",
-  "SUPPLY_CREATED",
-  "SUPPLY_UPDATED",
-  "SUPPLY_MOVEMENT_CREATED",
-];
 
 const printCampuses = [
   "Plaza Estrella",
@@ -2548,14 +2514,6 @@ function getPrintshopLogTypeLabel(type) {
   return labels[type] || type || "Acción registrada";
 }
 
-function getPrintshopLogTone(type) {
-  if (String(type || "").includes("CANCEL")) return "red";
-  if (String(type || "").includes("DELIVER") || String(type || "").includes("INVENTORY")) return "green";
-  if (String(type || "").includes("ZIP") || String(type || "").includes("BULK")) return "teal";
-  if (String(type || "").includes("UPDATED")) return "orange";
-  return "blue";
-}
-
 const REQUEST_FIELD_CHANGE_LABELS = {
   status: "Estado",
   priority: "Prioridad",
@@ -4404,8 +4362,6 @@ export default function PrintShop({ operationalNotifications = [] }) {
   const [loadingPrintshopLogs, setLoadingPrintshopLogs] = useState(true);
   const [printshopLogsError, setPrintshopLogsError] = useState("");
   const [printshopLogSearch, setPrintshopLogSearch] = useState("");
-  const [printshopLogModuleFilter, setPrintshopLogModuleFilter] = useState("Todos");
-  const [printshopLogTypeFilter, setPrintshopLogTypeFilter] = useState("Todos");
 
   const linkedBatchId = activeSection === "batches" ? new URLSearchParams(location.search).get("batchId") : "";
   const selectLinkedBatch = useEffectEvent(() => {
@@ -4950,7 +4906,9 @@ export default function PrintShop({ operationalNotifications = [] }) {
     return () => unsubscribe();
   }, [needsGeneratedCredentials, credentialRecordsRetry]);
 
-  const logView = ["dashboard", "logs"].includes(activeSection) ? activeSection : "";
+  // Solo el Inicio escucha la bitácora (12 más recientes). La pestaña Bitácora
+  // consulta por periodo con lecturas puntuales; no hay listener histórico.
+  const logView = activeSection === "dashboard" ? activeSection : "";
   useEffect(() => {
     if (!logView) return undefined;
     setLoadingPrintshopLogs(true);
@@ -4959,7 +4917,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
     const logsQuery = query(
       collection(db, "printshopLogs"),
       orderBy("createdAt", "desc"),
-      ...(logView === "dashboard" ? [limit(12)] : [])
+      limit(12)
     );
 
     const unsubscribe = onSnapshot(
@@ -5476,30 +5434,24 @@ export default function PrintShop({ operationalNotifications = [] }) {
     [printRequests]
   );
 
-  const filteredPrintshopLogs = useMemo(() => {
-    const normalizedSearch = printshopLogSearch.trim().toLowerCase();
-
-    return printshopLogs.filter((log) => {
-      const moduleLabel = getPrintshopLogModuleLabel(log.module);
-      const typeLabel = getPrintshopLogTypeLabel(log.type);
-
-      const matchesSearch =
-        !normalizedSearch ||
-        `${log.title} ${log.description} ${log.requestFolio} ${log.certificateFolio} ${log.validationCode} ${log.studentName} ${log.batchFolio} ${log.productName} ${log.campus} ${log.performedByName} ${log.performedByEmail} ${moduleLabel} ${typeLabel}`
-          .toLowerCase()
-          .includes(normalizedSearch);
-
-      const matchesModule =
-        printshopLogModuleFilter === "Todos" ||
-        moduleLabel === printshopLogModuleFilter;
-
-      const matchesType =
-        printshopLogTypeFilter === "Todos" ||
-        log.type === printshopLogTypeFilter;
-
-      return matchesSearch && matchesModule && matchesType;
-    });
-  }, [printshopLogs, printshopLogSearch, printshopLogModuleFilter, printshopLogTypeFilter]);
+  // Accesos de la Bitácora a entidades relacionadas: reutiliza las rutas y
+  // pantallas existentes. Si la entidad no está cargada, abre la pestaña.
+  function openActivityEntity(target) {
+    if (target.section === "requests") {
+      openRequestRoute(target.id);
+      return;
+    }
+    if (target.section === "batches") {
+      const batch = productionBatches.find((item) => item.id === target.id);
+      navigateFromDashboard("batches", batch ? { dashboard: true, record: batch } : {});
+      return;
+    }
+    if (target.section === "supplies" && target.name) {
+      navigateFromDashboard("supplies", { dashboard: true, record: { name: target.name } });
+      return;
+    }
+    navigateFromDashboard(target.section);
+  }
 
   const listedRouteRequest = detailRequestId
     ? printRequests.find((request) => request.id === detailRequestId) : null;
@@ -11908,10 +11860,8 @@ export default function PrintShop({ operationalNotifications = [] }) {
       setCategoryFilter("Todas");
       setTypeFilter("Todos");
       setStatusFilter("Activos");
-    } else if (section === "logs" && options.dashboard) {
-      setPrintshopLogSearch(options.reference || "");
-      setPrintshopLogModuleFilter("Todos");
-      setPrintshopLogTypeFilter("Todos");
+    } else if (section === "logs") {
+      setPrintshopLogSearch(options.dashboard ? options.reference || "" : "");
     }
     moveWithinPrintshop({ section });
   }
@@ -11974,7 +11924,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
 
   return (
     <div className="printshop-page">
-      {!["dashboard", "requests", "credentials", "inventory", "batches", "supplies", "catalog", "templates", "signers"].includes(activeSection) && <>
+      {!["dashboard", "requests", "credentials", "inventory", "batches", "supplies", "catalog", "templates", "signers", "logs"].includes(activeSection) && <>
       <section className="printshop-topbar">
         <div className="printshop-topbar-main">
           <span className="printshop-topbar-module-icon">
@@ -11994,15 +11944,9 @@ export default function PrintShop({ operationalNotifications = [] }) {
           <input
             type="search"
             placeholder="Buscar folio, producto, insumo o certificado"
-            value={activeSection === "logs" ? printshopLogSearch : productSearch}
-            onChange={(event) => {
-              if (activeSection === "logs") {
-                setPrintshopLogSearch(event.target.value);
-              } else {
-                setProductSearch(event.target.value);
-              }
-            }}
-            onFocus={() => setActiveSection(activeSection === "logs" ? "logs" : "catalog")}
+            value={productSearch}
+            onChange={(event) => setProductSearch(event.target.value)}
+            onFocus={() => setActiveSection("catalog")}
           />
         </label>
       </section>
@@ -12428,17 +12372,14 @@ export default function PrintShop({ operationalNotifications = [] }) {
           })}
         />
       ) : activeSection === "logs" ? (
-        <PrintshopLogsView
-          logs={printshopLogs}
-          filteredLogs={filteredPrintshopLogs}
-          loadingLogs={loadingPrintshopLogs}
-          logsError={printshopLogsError}
-          search={printshopLogSearch}
-          moduleFilter={printshopLogModuleFilter}
-          typeFilter={printshopLogTypeFilter}
-          onSearchChange={setPrintshopLogSearch}
-          onModuleFilterChange={setPrintshopLogModuleFilter}
-          onTypeFilterChange={setPrintshopLogTypeFilter}
+        <PrintshopActivityLog
+          Icon={PrintshopIcon}
+          tabs={moduleTabs}
+          onNavigate={navigateFromDashboard}
+          onOpenEntity={openActivityEntity}
+          scope={user?.uid || ""}
+          isAdmin={isAdmin}
+          initialSearch={printshopLogSearch}
         />
       ) : activeSection === "templates" && isAdmin ? (
         <PrintshopTemplatesView
@@ -12628,151 +12569,6 @@ export default function PrintShop({ operationalNotifications = [] }) {
   );
 }
 
-
-function PrintshopLogsView({
-  logs,
-  filteredLogs,
-  loadingLogs,
-  logsError,
-  search,
-  moduleFilter,
-  typeFilter,
-  onSearchChange,
-  onModuleFilterChange,
-  onTypeFilterChange,
-}) {
-  const stats = useMemo(() => {
-    const todayKey = new Date().toISOString().slice(0, 10);
-    const today = filteredLogs.filter((log) => {
-      const date = typeof log.createdAt?.toDate === "function"
-        ? log.createdAt.toDate()
-        : new Date(log.createdAt);
-
-      if (Number.isNaN(date.getTime())) return false;
-
-      return date.toISOString().slice(0, 10) === todayKey;
-    }).length;
-
-    const users = new Set(filteredLogs.map((log) => log.performedByName || log.performedByEmail).filter(Boolean));
-
-    return {
-      total: filteredLogs.length,
-      all: logs.length,
-      today,
-      users: users.size,
-    };
-  }, [logs, filteredLogs]);
-
-  const latestLogs = filteredLogs.slice(0, 250);
-
-  return (
-    <section className="printshop-logs-section printshop-tab-redesign logs-redesign-page">
-      <div className="printshop-section-heading">
-        <div>
-          <p className="section-kicker printshop-kicker">Bitácora de imprenta</p>
-          <h2>Registro de acciones importantes</h2>
-          <p>
-            Consulta quién generó certificados, descargó ZIPs, actualizó solicitudes,
-            movió lotes o registró movimientos de inventario.
-          </p>
-        </div>
-      </div>
-
-      <div className="catalog-metrics-grid printshop-logs-metrics">
-        <CatalogMetric tone="blue" icon="▨" label="Filtradas" value={stats.total} />
-        <CatalogMetric tone="teal" icon="↺" label="Total histórico" value={stats.all} />
-        <CatalogMetric tone="green" icon="◷" label="Hoy" value={stats.today} />
-        <CatalogMetric tone="orange" icon="👤" label="Usuarios" value={stats.users} />
-      </div>
-
-      <Panel title="Bitácora" icon="▨" actionLabel={`${latestLogs.length} registros`}>
-        <div className="printshop-logs-toolbar">
-          <label className="catalog-filter-search">
-            <span>Buscar</span>
-            <input
-              type="search"
-              value={search}
-              onChange={(event) => onSearchChange(event.target.value)}
-              placeholder="Acción, folio, alumno, lote, usuario..."
-            />
-          </label>
-
-          <label>
-            <span>Módulo</span>
-            <select value={moduleFilter} onChange={(event) => onModuleFilterChange(event.target.value)}>
-              {printshopLogModules.map((module) => (
-                <option key={module}>{module}</option>
-              ))}
-            </select>
-          </label>
-
-          <label>
-            <span>Acción</span>
-            <select value={typeFilter} onChange={(event) => onTypeFilterChange(event.target.value)}>
-              {printshopLogTypes.map((type) => (
-                <option key={type} value={type}>
-                  {type === "Todos" ? "Todas" : getPrintshopLogTypeLabel(type)}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-
-        {loadingLogs ? (
-          <div className="empty-state small">
-            <div>⌛</div>
-            <p>Cargando bitácora...</p>
-          </div>
-        ) : logsError ? (
-          <div className="message-box">{logsError}</div>
-        ) : latestLogs.length === 0 ? (
-          <div className="empty-state small">
-            <div><PrintshopIcon name="logs" /></div>
-            <p>No hay acciones registradas con esos filtros.</p>
-          </div>
-        ) : (
-          <div className="printshop-log-list">
-            {latestLogs.map((log) => (
-              <article className="printshop-log-card" key={log.id}>
-                <div className={`printshop-log-icon ${getPrintshopLogTone(log.type)}`}>
-                  {getPrintshopLogModuleLabel(log.module).slice(0, 1)}
-                </div>
-
-                <div className="printshop-log-content">
-                  <div className="printshop-log-title-row">
-                    <div>
-                      <strong>{log.title || getPrintshopLogTypeLabel(log.type)}</strong>
-                      <span>{getPrintshopLogTypeLabel(log.type)} - {getPrintshopLogModuleLabel(log.module)}</span>
-                    </div>
-                    <small>{formatDate(log.createdAt)}</small>
-                  </div>
-
-                  <p>{log.description || "Sin descripción registrada."}</p>
-
-                  <div className="printshop-log-tags">
-                    {log.requestFolio && <span>Solicitud: {log.requestFolio}</span>}
-                    {log.certificateFolio && <span>Certificado: {log.certificateFolio}</span>}
-                    {log.studentName && <span>Alumno: {log.studentName}</span>}
-                    {log.batchFolio && <span>Lote: {log.batchFolio}</span>}
-                    {log.productName && <span>Producto: {log.productName}</span>}
-                    {log.campus && <span>Plantel: {log.campus}</span>}
-                    {log.level && <span>Nivel: {log.level}</span>}
-                  </div>
-
-                  <div className="printshop-log-user">
-                    <span>Usuario</span>
-                    <strong>{log.performedByName || "Sin usuario"}</strong>
-                    {log.performedByEmail && <small>{log.performedByEmail}</small>}
-                  </div>
-                </div>
-              </article>
-            ))}
-          </div>
-        )}
-      </Panel>
-    </section>
-  );
-}
 
 function GeneratedCertificatesView({
   certificates,
