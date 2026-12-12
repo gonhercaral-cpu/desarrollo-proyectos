@@ -746,6 +746,7 @@ service firebase.storage {
       Firmas para certificados:
       printshop/signatures/principals/{userUid}/{fileName}
       printshop/signatures/teachers/{userUid}/{fileName}
+      printshop/signatures/reception-managers/{userUid}/{fileName}
     */
     match /printshop/signatures/{signerType}/{userUid}/{fileName} {
       allow read: if hasProfile();
@@ -753,7 +754,7 @@ service firebase.storage {
       allow create, update: if signedIn()
         && isAdmin()
         && request.auth.uid == userUid
-        && signerType in ["principals", "teachers"]
+        && signerType in ["principals", "teachers", "reception-managers"]
         && validSignatureImage();
 
       allow delete: if isAdmin();

@@ -257,3 +257,112 @@ integrationTest("el envío, la asignación de folios y la corrección del diseñ
   }), (error) => error.code === "failed-precondition" && error.details.duplicateName);
 
 });
+
+integrationTest("la categoría reception_manager filtra el slot, congela el snapshot y no frena los folios", async () => {
+  const PNG_ALTERADA = `data:image/png;base64,${Buffer.from([0x89, 0x50, 0x4e, 0x47, 9, 9, 9, 9]).toString("base64")}`;
+  const db = new Firestore({ projectId: `internal-cert-reception-${Date.now()}` });
+  const logger = { info() {}, error() {}, warn() {} };
+  const storedFiles = new Map();
+  const bucket = {
+    file: (path) => ({
+      save: async (buffer) => storedFiles.set(path, buffer),
+      exists: async () => [storedFiles.has(path)],
+      download: async () => [storedFiles.get(path)],
+      getMetadata: async () => [{ contentType: "image/png" }],
+    }),
+  };
+  const adminProfile = { uid: "admin-user", name: "Admin", email: "admin@example.com" };
+  await db.collection("users").doc("admin-user").set({ active: true, role: "admin", department: "Imprenta", email: "admin@example.com", name: "Admin" });
+  await db.collection("certificateTemplates").doc("tpl-recepcion").set({
+    name: "Recepción", level: "No aplica", programName: "Reconocimiento", audience: "Otro", certificateType: "Certificado",
+    active: true, publicAvailable: false, internalAvailable: true,
+    positions: {
+      principalSignature: { x: 24, y: 71, width: 25, height: 12.5, active: true },
+      teacherSignature: { x: 60, y: 71, width: 25, height: 12.5, active: true },
+    },
+    signatureSlotCategories: { teacherSignature: "reception_manager" },
+    templateImageDataUrl: PNG, storagePath: "", sheet: { format: "a4", orientation: "landscape" },
+  });
+  // El campo actual de Firestore es `role`; no hay `position` para comprobar que se usa primero.
+  const signers = {
+    "rec-1": { name: "Ana Recepción", role: "Encargado de recepción", type: "reception_manager", active: true, signatureDataUrl: PNG },
+    "rec-inactiva": { name: "Rosa Inactiva", role: "Encargado de recepción", type: "reception_manager", active: false, signatureDataUrl: PNG },
+    "teacher-1": { name: "Tomás Docente", role: "Teacher", type: "Teacher", active: true, signatureDataUrl: PNG },
+    "principal-1": { name: "Paula Directora", role: "Principal", type: "Principal", active: true, signatureDataUrl: PNG },
+  };
+  await Promise.all(Object.entries(signers).map(([id, data]) => db.collection("certificateSigners").doc(id).set(data)));
+
+  const handlers = internal.createInternalCertificateHandlers({
+    db, FieldValue, Timestamp, bucket, logger,
+    assertAdmin: async () => adminProfile,
+    createAssignedPrintRequest: async (database, payload, options) => {
+      const ref = database.collection("printRequests").doc(options.requestId);
+      return database.runTransaction(async (transaction) => {
+        const existing = await transaction.get(ref);
+        if (existing.exists) return { requestId: ref.id, requestData: existing.data(), duplicate: true };
+        transaction.create(ref, { ...payload, assignedUserId: "admin-user", supportUserId: "admin-user", createdAt: new Date() });
+        options.writeRelatedDocuments(transaction);
+        return { requestId: ref.id, requestData: payload };
+      });
+    },
+  });
+  const auth = { uid: "admin-user" };
+  const withSigners = (id, signatures) => draft({
+    id,
+    groups: [{ ...draft().groups[0], templateId: "tpl-recepcion", signatures }],
+  });
+
+  // Otra categoría o firmante inactivo en el slot configurado: rechazado sin crear solicitud.
+  await assert.rejects(
+    handlers.submit({ auth, data: { draft: withSigners("borrador-rechazo-docente", { teacherSignature: { mode: "registered", signerId: "teacher-1" } }) } }),
+    /exige un firmante de la categoría configurada/
+  );
+  await assert.rejects(
+    handlers.submit({ auth, data: { draft: withSigners("borrador-rechazo-principal", { teacherSignature: { mode: "registered", signerId: "principal-1" } }) } }),
+    /exige un firmante de la categoría configurada/
+  );
+  await assert.rejects(
+    handlers.submit({ auth, data: { draft: withSigners("borrador-rechazo-inactiva", { teacherSignature: { mode: "registered", signerId: "rec-inactiva" } }) } }),
+    /no existe o no está activa/
+  );
+  assert.equal((await db.collection("printRequests").where("internalCertificateRequest", "==", true).get()).size, 0);
+
+  // El slot sin categoría (principal) conserva el comportamiento histórico y el configurado acepta reception_manager.
+  const submitted = await handlers.submit({
+    auth,
+    data: {
+      draft: withSigners("borrador-recepcion", {
+        principalSignature: { mode: "registered", signerId: "principal-1" },
+        teacherSignature: { mode: "registered", signerId: "rec-1" },
+      }),
+    },
+  });
+  const groupRef = db.collection("printRequests").doc(submitted.requestId).collection("certificateGroups").doc("g1");
+  const snapshot = (await groupRef.get()).data();
+  assert.deepEqual(snapshot.template.signatureSlotCategories, { teacherSignature: "reception_manager" });
+  assert.equal(snapshot.signatures.principalSignature.name, "Paula Directora");
+  const frozen = snapshot.signatures.teacherSignature;
+  assert.equal(frozen.name, "Ana Recepción");
+  assert.equal(frozen.role, "Encargado de recepción");
+  assert.equal(frozen.signerId, "rec-1");
+  assert.ok(frozen.signatureStoragePath);
+  const frozenBytes = Buffer.from(storedFiles.get(frozen.signatureStoragePath));
+  assert.equal(frozenBytes.toString("base64"), PNG.split(",")[1]);
+
+  // Editar el firmante y el slot después no altera lo ya emitido: nombre, cargo e imagen quedan congelados.
+  await db.collection("certificateSigners").doc("rec-1").update({
+    name: "Nombre Nuevo", role: "Otro cargo", type: "Teacher", signatureDataUrl: PNG_ALTERADA,
+  });
+  await db.collection("certificateTemplates").doc("tpl-recepcion").update({ signatureSlotCategories: { teacherSignature: "Principal" } });
+  assert.deepEqual((await groupRef.get()).data().signatures.teacherSignature, frozen);
+  assert.equal(Buffer.from(storedFiles.get(frozen.signatureStoragePath)).toString("base64"), PNG.split(",")[1]);
+  const refreshed = await handlers.refreshGroupLayout({ auth, data: { requestId: submitted.requestId, groupId: "g1" } });
+  assert.ok(refreshed);
+  assert.deepEqual((await groupRef.get()).data().signatures.teacherSignature, frozen);
+
+  // Los folios se siguen asignando con firmas de la categoría nueva.
+  const folios = await handlers.generateFolios({ auth, data: { requestId: submitted.requestId } });
+  assert.equal(folios.assigned.length, 2);
+  assert.equal(new Set(folios.assigned.map((item) => item.folio)).size, 2);
+  assert.equal((await db.collection("generatedCertificates").where("requestId", "==", submitted.requestId).get()).size, 2);
+});

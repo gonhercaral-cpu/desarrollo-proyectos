@@ -1,5 +1,10 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { describeCertificateSheet } from "../../utils/certificatePage";
+import {
+  getCertificateSignerTypeLabel,
+  normalizeSignatureSlotCategories,
+  signerMatchesSlotCategory,
+} from "../../utils/certificatePeople";
 import "./internalCertificateRequest.css";
 
 const PRIORITIES = [
@@ -243,7 +248,9 @@ function getTemplateSignatureSlots(template) {
     slotMap.delete("teacherSignature");
   }
   slotMap.forEach((slot) => ordered.push(slot));
-  return ordered;
+  // Categoría exigida por la plantilla para este espacio ("" = cualquier firmante, conducta histórica).
+  const categories = normalizeSignatureSlotCategories(template.signatureSlotCategories);
+  return ordered.map((slot) => ({ ...slot, category: categories[slot.key] || "" }));
 }
 
 function createEmptySignature(mode = "default") {
@@ -1759,7 +1766,10 @@ export default function InternalCertificateRequest({
 
                             {sig.mode === "registered" && (
                               <div className="internal-cert-field internal-cert-field--wide">
-                                <label htmlFor={signatureId + "-signer"}>Firmante registrado</label>
+                                <label htmlFor={signatureId + "-signer"}>
+                                  Firmante registrado
+                                  {slot.category ? ` (${getCertificateSignerTypeLabel(slot.category)})` : ""}
+                                </label>
                                 <select
                                   id={signatureId + "-signer"}
                                   className="internal-cert-select"
@@ -1769,7 +1779,9 @@ export default function InternalCertificateRequest({
                                   }
                                 >
                                   <option value="">Selecciona un firmante...</option>
-                                  {[...signerById.values()].map((signer) => (
+                                  {[...signerById.values()]
+                                    .filter((signer) => signer.id === sig.signerId || signerMatchesSlotCategory(signer, slot.category))
+                                    .map((signer) => (
                                     <option key={signer.id} value={signer.id}>
                                       {signer.name}
                                       {signer.role || signer.title

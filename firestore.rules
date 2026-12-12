@@ -1454,7 +1454,8 @@ service cloud.firestore {
         && validOptionalNumberTriple(incomingData, "naturalWidth", "naturalHeight", "aspectRatio")
         && ((incomingData.type) in [
         "Principal",
-        "Teacher"
+        "Teacher",
+        "reception_manager"
       ])
         && validBoolField(incomingData, "active")
         && validOptionalStringField(incomingData, "signatureDataUrl")
@@ -1484,6 +1485,7 @@ service cloud.firestore {
         && validNonEmptyStringPair(incomingData, "templateImageDataUrl", "storagePath")
         && (!("publicAvailable" in incomingData) || incomingData.publicAvailable is bool)
         && (!("internalAvailable" in incomingData) || incomingData.internalAvailable is bool)
+        && (!("signatureSlotCategories" in incomingData) || incomingData.signatureSlotCategories is map)
         && validStringPair(incomingData, "bodyText", "notes")
         && validOptionalListTriple(incomingData, "bodySegments", "customTexts", "customImages")
         && validPrintRequestLevel(incomingData.level)

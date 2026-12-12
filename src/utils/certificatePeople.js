@@ -9,6 +9,16 @@ const PRINCIPAL_ALIASES = [
   "academic director",
 ];
 
+export const RECEPTION_MANAGER_TYPE = "reception_manager";
+
+const RECEPTION_MANAGER_ALIASES = [
+  "reception manager",
+  "encargado de recepcion",
+  "encargada de recepcion",
+  "encargado recepcion",
+  "encargada recepcion",
+];
+
 const TEACHER_ALIASES = [
   "teacher",
   "maestro",
@@ -36,6 +46,9 @@ export function normalizeCertificateSignerType(...values) {
     .map(normalizeCertificatePersonText)
     .filter(Boolean);
 
+  // Se evalúa primero: el cargo de recepción no debe caer en Principal/Teacher por palabras sueltas.
+  if (candidates.some((value) => RECEPTION_MANAGER_ALIASES.includes(value))) return RECEPTION_MANAGER_TYPE;
+
   if (candidates.some((value) => PRINCIPAL_ALIASES.includes(value))) return "Principal";
   if (candidates.some((value) => TEACHER_ALIASES.includes(value))) return "Teacher";
 
@@ -47,6 +60,35 @@ export function normalizeCertificateSignerType(...values) {
   }
 
   return "";
+}
+
+export const CERTIFICATE_SIGNER_TYPES = ["Principal", "Teacher", RECEPTION_MANAGER_TYPE];
+
+// Categoría de firmante exigida por espacio de firma de una plantilla (solo solicitudes internas).
+// Ausente = comportamiento histórico (sin restricción). Solo se guardan elecciones explícitas.
+export function normalizeSignatureSlotCategories(value) {
+  const source = value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  const result = {};
+  Object.entries(source).forEach(([slot, type]) => {
+    if (/^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(slot) && /Signature$/.test(slot) && CERTIFICATE_SIGNER_TYPES.includes(type)) result[slot] = type;
+  });
+  return result;
+}
+
+/** ¿Puede este firmante ocupar el espacio? Sin categoría configurada, cualquiera (conducta previa). */
+export function signerMatchesSlotCategory(signer, category) {
+  if (!category) return true;
+  return normalizeCertificateSignerType(signer?.type, signer?.category, signer?.signerType) === category;
+}
+
+export function getDefaultCertificateSignerRole(type) {
+  if (type === "Principal") return "Principal";
+  if (type === RECEPTION_MANAGER_TYPE) return "Encargado de recepción";
+  return "Teacher";
+}
+
+export function getCertificateSignerTypeLabel(type) {
+  return type === RECEPTION_MANAGER_TYPE ? "Encargado de recepción" : String(type || "");
 }
 
 export function isActiveCertificatePerson(person) {
