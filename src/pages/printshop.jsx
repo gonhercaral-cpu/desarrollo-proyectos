@@ -67,6 +67,7 @@ import "../components/printshop/FinishedInventory.css";
 import "../components/printshop/ProductionBatches.css";
 import "../components/printshop/SupplyInventory.css";
 import "../components/printshop/ProductCatalog.css";
+import "../components/printshop/TemplateLibrary.css";
 import { RecordDetailActions, RecordDetailCrossLink, RecordDetailHeader, RecordDetailMetrics, RecordDetailTile } from "../components/module-dashboard/RecordDetail";
 import { readPrintshopLocation, writePrintshopLocation } from "../utils/printshopRequestNavigation";
 import {
@@ -11978,7 +11979,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
 
   return (
     <div className="printshop-page">
-      {!["dashboard", "requests", "credentials", "inventory", "batches", "supplies", "catalog"].includes(activeSection) && <>
+      {!["dashboard", "requests", "credentials", "inventory", "batches", "supplies", "catalog", "templates"].includes(activeSection) && <>
       <section className="printshop-topbar">
         <div className="printshop-topbar-main">
           <span className="printshop-topbar-module-icon">
@@ -12446,6 +12447,8 @@ export default function PrintShop({ operationalNotifications = [] }) {
         />
       ) : activeSection === "templates" && isAdmin ? (
         <PrintshopTemplatesView
+          tabs={moduleTabs}
+          onNavigate={navigateFromDashboard}
           certificateTemplatesProps={{
             templates: certificateTemplates,
             loadingTemplates,
@@ -22634,40 +22637,697 @@ function DetailItem({ label, value, helper = "", badgeTone = "" }) {
   );
 }
 
-function PrintshopTemplatesView({ certificateTemplatesProps, credentialTemplatesProps }) {
-  const [activeTemplateType, setActiveTemplateType] = useState("certificates");
-  const certificateCount = certificateTemplatesProps?.templates?.length || 0;
-  const credentialCount = credentialTemplatesProps?.templates?.length || 0;
+const TEMPLATE_PAGE_SIZE = 10;
+const TEMPLATE_STRUCTURE_PREVIEW = 8;
+const TEMPLATE_FILTER_DEFAULTS = { search: "", type: "Todos", status: "Todos", level: "Todos", audience: "Todos" };
+const templateLibraryTypes = [
+  { value: "Certificado", label: "Certificados", icon: "certificates" },
+  { value: "Diploma", label: "Diplomas", icon: "certificates" },
+  { value: "Credencial", label: "Credenciales", icon: "credentials" },
+];
+const templateLayerKindLabels = { text: "Texto", customText: "Texto", image: "Firma", qr: "QR", customImage: "Imagen", background: "Imagen base" };
+
+let templateSampleQrPromise = null;
+
+// El QR de muestra se genera una sola vez y no corresponde a ningún folio ni validación real.
+function getTemplateSampleQr() {
+  templateSampleQrPromise ||= QRCode.toDataURL("https://example.invalid/certificado/muestra", { margin: 1 }).catch(() => "");
+  return templateSampleQrPromise;
+}
+
+function getTemplateLibraryItem(template, kind) {
+  const updatedAt = template.updatedAt || template.createdAt;
+  if (kind === "credential") {
+    const { width, height } = getCredentialCanvasSize(template.orientation);
+    return {
+      key: `credential:${template.id}`,
+      kind,
+      template,
+      name: template.name || "Plantilla sin nombre",
+      type: "Credencial",
+      program: "",
+      level: "",
+      audience: "",
+      active: template.active !== false,
+      thumb: template.frontImageDataUrl || template.frontImageUrl || "",
+      size: `${width} × ${height} px`,
+      orientation: normalizeCredentialOrientation(template.orientation) === "vertical" ? "Vertical" : "Horizontal",
+      updatedAt,
+    };
+  }
+
+  const sheet = getCertificateStudioSheet(template.sheet);
+  const page = getCertificatePage(sheet);
+  const [widthMm, heightMm] = sheet.orientation === "landscape"
+    ? [sheet.heightMm, sheet.widthMm]
+    : [sheet.widthMm, sheet.heightMm];
+  const dimensions = sheet.unit === "in"
+    ? `${page.widthIn} × ${page.heightIn} in`
+    : `${widthMm} × ${heightMm} mm`;
+  return {
+    key: `certificate:${template.id}`,
+    kind,
+    template,
+    name: template.name || "Plantilla sin nombre",
+    type: template.certificateType || "Certificado",
+    program: template.programName || "",
+    level: template.level || "",
+    audience: template.audience || "",
+    active: template.active !== false,
+    thumb: template.templateImageDataUrl || template.templateImageUrl || "",
+    size: `${CERTIFICATE_SHEET_FORMATS[sheet.format]?.label || sheet.format} (${dimensions})`,
+    orientation: sheet.orientation === "landscape" ? "Horizontal" : "Vertical",
+    updatedAt,
+  };
+}
+
+// Resume únicamente lo configurado: campos y textos activos, y capas en el orden real de la plantilla.
+function getTemplateLibraryStructure(item) {
+  const { template } = item;
+
+  if (item.kind === "credential") {
+    const sides = { front: "Frente", back: "Reverso" };
+    const positions = normalizeCredentialTemplatePositions(template.positions);
+    const fields = credentialTemplateEditorElements
+      .filter((element) => positions[element.side]?.[element.key]?.active !== false)
+      .map((element) => ({ key: `${element.side}:${element.key}`, label: element.label, detail: sides[element.side], kind: element.kind }));
+    const texts = normalizeCredentialCustomTexts(template.customTexts)
+      .map((text) => ({ key: `text:${text.id}`, label: text.label || "Texto personalizado", detail: sides[text.side], kind: "customText" }));
+    const images = normalizeCredentialCustomImages(template.customImages)
+      .map((image) => ({ key: `image:${image.id}`, label: image.label || "Imagen personalizada", detail: sides[image.side], kind: "customImage" }));
+    const bases = [
+      template.frontImageDataUrl || template.frontImageUrl ? { key: "base:front", label: "Imagen base", detail: sides.front, kind: "background" } : null,
+      template.backImageDataUrl || template.backImageUrl ? { key: "base:back", label: "Imagen base", detail: sides.back, kind: "background" } : null,
+    ].filter(Boolean);
+    return { summary: "", segments: [...fields, ...texts], layers: [...bases, ...fields, ...texts, ...images] };
+  }
+
+  const layers = getCertificateStudioLayerList(
+    template,
+    normalizeCertificateTemplatePositions(template.positions),
+    normalizeTemplateCustomTexts(template.customTexts),
+    normalizeTemplateCustomImages(template.customImages),
+  ).map((layer) => ({ key: layer.key, label: layer.label, kind: layer.kind, hidden: layer.data?.active === false }));
+  const bodyCount = normalizeCertificateBodySegments(template.bodySegments, template.bodyText).length;
+
+  return {
+    summary: `Texto principal: ${bodyCount} ${bodyCount === 1 ? "segmento" : "segmentos"}`,
+    segments: layers.filter((layer) => layer.kind !== "customImage" && !layer.hidden),
+    layers: [...layers].reverse().concat(item.thumb ? [{ key: "background", label: "Imagen base", kind: "background", hidden: template.backgroundVisible === false }] : []),
+  };
+}
+
+function TemplateLibraryBadges({ label, entries, emptyText, summary = "" }) {
+  const [expanded, setExpanded] = useState(false);
+  const visible = expanded ? entries : entries.slice(0, TEMPLATE_STRUCTURE_PREVIEW);
+  const hiddenCount = entries.length - visible.length;
 
   return (
-    <section className="printshop-template-hub">
-      <div className="printshop-template-hub-tabs" role="tablist" aria-label="Tipos de plantillas de imprenta">
-        <button
-          type="button"
-          className={activeTemplateType === "certificates" ? "active" : ""}
-          onClick={() => setActiveTemplateType("certificates")}
-        >
-          <PrintshopIcon name="certificates" />
-          Certificados
-          <span>{certificateCount}</span>
-        </button>
-        <button
-          type="button"
-          className={activeTemplateType === "credentials" ? "active" : ""}
-          onClick={() => setActiveTemplateType("credentials")}
-        >
-          <PrintshopIcon name="credentials" />
-          Credenciales
-          <span>{credentialCount}</span>
-        </button>
-      </div>
-
-      {activeTemplateType === "certificates" ? (
-        <CertificateTemplatesView {...certificateTemplatesProps} />
+    <section className="template-library-structure" aria-label={label}>
+      <h4>{label} <span className="template-library-muted">({entries.length})</span></h4>
+      {summary && <p className="template-library-muted">{summary}</p>}
+      {entries.length === 0 ? (
+        <p className="template-library-muted">{emptyText}</p>
       ) : (
-        <CredentialsView {...credentialTemplatesProps} />
+        <ul className="template-library-badges">
+          {visible.map((entry) => (
+            <li key={entry.key} data-hidden={entry.hidden || undefined}>
+              <DashboardStatusBadge tone={entry.hidden ? "gray" : entry.kind === "qr" ? "purple" : entry.kind === "image" || entry.kind === "customImage" || entry.kind === "background" ? "teal" : "blue"}>
+                {entry.label}
+                {entry.detail ? ` · ${entry.detail}` : ""}
+                {entry.hidden ? " (oculta)" : ""}
+              </DashboardStatusBadge>
+            </li>
+          ))}
+        </ul>
+      )}
+      {(hiddenCount > 0 || expanded) && entries.length > TEMPLATE_STRUCTURE_PREVIEW && (
+        <button type="button" className="md-button" aria-expanded={expanded} onClick={() => setExpanded((current) => !current)}>
+          {expanded ? "Ver menos" : `Ver ${hiddenCount} más`}
+        </button>
       )}
     </section>
+  );
+}
+
+function TemplateLibraryLayerList({ entries }) {
+  const [expanded, setExpanded] = useState(false);
+  const visible = expanded ? entries : entries.slice(0, TEMPLATE_STRUCTURE_PREVIEW);
+
+  return (
+    <section className="template-library-structure" aria-label="Capas y elementos">
+      <h4>Capas y elementos <span className="template-library-muted">({entries.length})</span></h4>
+      {entries.length === 0 ? (
+        <p className="template-library-muted">Sin elementos configurados.</p>
+      ) : (
+        <ol className="template-library-layers">
+          {visible.map((entry) => (
+            <li key={entry.key} data-hidden={entry.hidden || undefined}>
+              <span className="template-library-layer-kind">{templateLayerKindLabels[entry.kind] || "Elemento"}</span>
+              <strong title={entry.label}>{entry.label}</strong>
+              {entry.detail && <small>{entry.detail}</small>}
+              {entry.hidden && <small>Oculta</small>}
+            </li>
+          ))}
+        </ol>
+      )}
+      {entries.length > TEMPLATE_STRUCTURE_PREVIEW && (
+        <button type="button" className="md-button" aria-expanded={expanded} onClick={() => setExpanded((current) => !current)}>
+          {expanded ? "Ver menos" : `Ver ${entries.length - visible.length} más`}
+        </button>
+      )}
+    </section>
+  );
+}
+
+// Vista previa oficial de solo lectura: usa el renderizador real con datos de muestra, sin folios ni registros.
+function TemplateLibraryCertificatePreview({ item, principalSigner, teacherSigner, fill = false }) {
+  const [sampleQr, setSampleQr] = useState("");
+  const { template } = item;
+  const page = getCertificatePage(getCertificateStudioSheet(template.sheet));
+
+  useEffect(() => {
+    let active = true;
+    getTemplateSampleQr().then((url) => {
+      if (active) setSampleQr(url);
+    });
+    return () => { active = false; };
+  }, []);
+
+  if (!item.thumb) return <EmptyState>Esta plantilla todavía no tiene imagen base.</EmptyState>;
+
+  return (
+    <div
+      className="certificate-studio-catalog template-library-preview-stage"
+      style={fill ? { display: "flex", flex: 1, minHeight: 0 } : { aspectRatio: `${page.widthPx} / ${page.heightPx}`, display: "flex" }}
+    >
+      <CertificateStudioPreview
+        page={page}
+        certificateTemplate={{ ...template, templateImageDataUrl: item.thumb }}
+        request={{ level: template.level, certificateIssueDate: "2026-06-18" }}
+        student={{ name: "Nombre del alumno", certificateFolio: "CERT-MUESTRA-0001", qrDataUrl: sampleQr }}
+        principalSigner={principalSigner}
+        teacherSigner={teacherSigner}
+      />
+    </div>
+  );
+}
+
+function TemplateLibraryCredentialPreview({ item }) {
+  const [side, setSide] = useState("front");
+  const { template } = item;
+  const positions = normalizeCredentialTemplatePositions(template.positions)[side];
+  const image = side === "front"
+    ? template.frontImageDataUrl || template.frontImageUrl
+    : template.backImageDataUrl || template.backImageUrl;
+
+  return (
+    <div className="template-library-credential-preview">
+      <div className="credential-side-toggle" role="group" aria-label="Lado de la credencial">
+        {[["front", "Frente"], ["back", "Reverso"]].map(([value, label]) => (
+          <button type="button" key={value} className={side === value ? "active" : ""} aria-pressed={side === value} onClick={() => setSide(value)}>{label}</button>
+        ))}
+      </div>
+      <CredentialTemplateEditorPreview
+        side={side}
+        orientation={template.orientation}
+        templateImageUrl={image}
+        positions={positions}
+        customTexts={normalizeCredentialCustomTexts(template.customTexts).filter((text) => text.side === side)}
+        customImages={normalizeCredentialCustomImages(template.customImages).filter((entry) => entry.side === side)}
+        selectedElement=""
+        onSelectElement={() => {}}
+        onLayerMove={() => {}}
+        disabled
+      />
+    </div>
+  );
+}
+
+function TemplateLibraryDetail({ item, isAdmin, principalSigner, teacherSigner, onEdit, onDuplicate }) {
+  const [zoomed, setZoomed] = useState(false);
+  const zoomDialog = useRef(null);
+  const structure = useMemo(() => getTemplateLibraryStructure(item), [item]);
+  const { template } = item;
+  const isCertificate = item.kind === "certificate";
+  const updated = formatSupplyUpdatedAt(item.updatedAt);
+  const notes = String(template.notes || "").trim();
+
+  useEffect(() => {
+    if (zoomed) zoomDialog.current?.showModal();
+  }, [zoomed]);
+
+  return (
+    <div className="template-library-detail-content">
+      <header className="template-library-detail-header">
+        <div>
+          <h3 title={item.name}>{item.name}</h3>
+          <span>{[item.type, item.program].filter(Boolean).join(" · ")}</span>
+        </div>
+        <DashboardStatusBadge tone={item.active ? "green" : "red"}>{item.active ? "Activa" : "Inactiva"}</DashboardStatusBadge>
+      </header>
+
+      <section className="template-library-preview" aria-label="Vista previa de la plantilla">
+        {isCertificate
+          ? <TemplateLibraryCertificatePreview item={item} principalSigner={principalSigner} teacherSigner={teacherSigner} />
+          : <TemplateLibraryCredentialPreview item={item} />}
+      </section>
+
+      <section className="template-library-info" aria-label="Información general">
+        <div className="template-library-info-grid">
+          <DetailItem label="Tipo" value={item.type} />
+          {isCertificate && <DetailItem label="Público" value={item.audience || "—"} />}
+          {isCertificate && <DetailItem label="Nivel" value={item.level || "—"} />}
+          {isCertificate && <DetailItem label="Programa" value={item.program || "—"} />}
+          <DetailItem label="Tamaño" value={item.size} />
+          <DetailItem label="Orientación" value={item.orientation} />
+          {updated && <DetailItem label="Última actualización" value={updated.date} helper={updated.time} />}
+        </div>
+        {notes && <p className="template-library-notes">{notes}</p>}
+      </section>
+
+      <section className="template-library-info" aria-label="Disponibilidad">
+        <h4>Disponibilidad</h4>
+        {isCertificate ? (
+          <div className="template-library-info-grid">
+            <DetailItem label="Solicitudes internas" value={template.internalAvailable !== false ? "Disponible" : "No disponible"} badgeTone={template.internalAvailable !== false ? "green" : "gray"} />
+            <DetailItem label="Portal público" value={template.publicAvailable !== false ? "Disponible" : "No disponible"} badgeTone={template.publicAvailable !== false ? "green" : "gray"} />
+          </div>
+        ) : (
+          <p className="template-library-muted">Las plantillas de credenciales no tienen configuración de disponibilidad.</p>
+        )}
+      </section>
+
+      <TemplateLibraryBadges label="Segmentos de texto y campos" entries={structure.segments} summary={structure.summary} emptyText="Sin segmentos ni campos configurados." />
+      <TemplateLibraryLayerList entries={structure.layers} />
+
+      <div className="template-library-actions">
+        {isAdmin && (
+          <button type="button" className="md-button md-primary" onClick={() => onEdit(item)}>
+            <PrintshopIcon name="edit" />
+            Editar plantilla
+          </button>
+        )}
+        {isAdmin && isCertificate && (
+          <button type="button" className="md-button" onClick={() => onDuplicate(item)}>
+            <PrintshopIcon name="templates" />
+            Duplicar
+          </button>
+        )}
+        {isCertificate && item.thumb && (
+          <button type="button" className="md-button" onClick={() => setZoomed(true)}>
+            <PrintshopIcon name="view" />
+            Vista previa
+          </button>
+        )}
+      </div>
+
+      {zoomed && isCertificate && (
+        <div className="certificate-studio-catalog">
+          <dialog
+            ref={zoomDialog}
+            className="certificate-studio-preview-dialog"
+            onClose={() => setZoomed(false)}
+            onClick={(event) => { if (event.target === event.currentTarget) event.currentTarget.close(); }}
+          >
+            <div className="certificate-studio-panel-heading">
+              <h2>Vista previa del documento</h2>
+              <CertificateStudioIconButton label="Cerrar vista previa" icon="×" onClick={() => zoomDialog.current?.close()} />
+            </div>
+            <TemplateLibraryCertificatePreview item={item} principalSigner={principalSigner} teacherSigner={teacherSigner} fill />
+          </dialog>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PrintshopTemplatesView({ tabs, onNavigate, certificateTemplatesProps, credentialTemplatesProps }) {
+  const [editor, setEditor] = useState(null);
+  const [session, setSession] = useState(0);
+  const [selectedKey, setSelectedKey] = useState("");
+  const [filters, setFilters] = useState(TEMPLATE_FILTER_DEFAULTS);
+  const [page, setPage] = useState(1);
+  const [kpiType, setKpiType] = useState("Certificado");
+  const certificateProps = certificateTemplatesProps;
+  const credentialProps = credentialTemplatesProps;
+  const { isAdmin } = certificateProps;
+  const loading = certificateProps.loadingTemplates || credentialProps.loadingTemplates;
+  const errors = [certificateProps.templatesError, credentialProps.templatesError].filter(Boolean);
+  const messages = [certificateProps.templateMessage, credentialProps.templateMessage].filter(Boolean);
+
+  const items = useMemo(() => [
+    ...certificateProps.templates.map((template) => getTemplateLibraryItem(template, "certificate")),
+    ...credentialProps.templates.map((template) => getTemplateLibraryItem(template, "credential")),
+  ], [certificateProps.templates, credentialProps.templates]);
+
+  const searchText = normalizeCertificateHistoryText(filters.search);
+  // Los contadores por tipo respetan el resto de filtros, de modo que coinciden con el listado al elegirlos.
+  const { visibleItems, typeCounts, scopedTotal } = useMemo(() => {
+    const scoped = items.filter((item) => {
+      if (searchText && !normalizeCertificateHistoryText([item.name, item.program, item.type, item.level, item.audience].filter(Boolean).join(" ")).includes(searchText)) return false;
+      if (filters.status !== "Todos" && item.active !== (filters.status === "Activas")) return false;
+      if (filters.level !== "Todos" && item.level !== filters.level) return false;
+      if (filters.audience !== "Todos" && item.audience !== filters.audience) return false;
+      return true;
+    });
+    const counts = new Map();
+    scoped.forEach((item) => counts.set(item.type, (counts.get(item.type) || 0) + 1));
+    return {
+      visibleItems: filters.type === "Todos" ? scoped : scoped.filter((item) => item.type === filters.type),
+      typeCounts: counts,
+      scopedTotal: scoped.length,
+    };
+  }, [items, searchText, filters.status, filters.level, filters.audience, filters.type]);
+
+  const presentTypes = templateLibraryTypes.filter((type) => type.value !== "Diploma" || items.some((item) => item.type === "Diploma") || filters.type === "Diploma");
+  const levelOptions = [...new Set(items.map((item) => item.level).filter(Boolean))];
+  const audienceOptions = [...new Set(items.map((item) => item.audience).filter(Boolean))];
+  const totalPages = Math.max(1, Math.ceil(visibleItems.length / TEMPLATE_PAGE_SIZE));
+  const currentPage = Math.min(page, totalPages);
+  const pageStart = (currentPage - 1) * TEMPLATE_PAGE_SIZE;
+  const pageItems = visibleItems.slice(pageStart, pageStart + TEMPLATE_PAGE_SIZE);
+  const selected = items.find((item) => item.key === selectedKey) || null;
+  const hasFilters = Object.keys(TEMPLATE_FILTER_DEFAULTS).some((key) => filters[key] !== TEMPLATE_FILTER_DEFAULTS[key]);
+  const showMetrics = !loading && errors.length === 0;
+  const activeCount = items.filter((item) => item.active).length;
+  const kpiTypeInfo = presentTypes.find((type) => type.value === kpiType) || presentTypes[0];
+
+  function changeFilter(key) {
+    return (value) => {
+      setPage(1);
+      setFilters((current) => ({ ...current, [key]: value }));
+    };
+  }
+
+  function applyFilters(patch) {
+    setPage(1);
+    setFilters({ ...TEMPLATE_FILTER_DEFAULTS, ...patch });
+  }
+
+  function cycleKpiType() {
+    const current = filters.type === kpiTypeInfo.value
+      ? presentTypes[(presentTypes.indexOf(kpiTypeInfo) + 1) % presentTypes.length]
+      : kpiTypeInfo;
+    setKpiType(current.value);
+    applyFilters({ type: current.value });
+  }
+
+  function openCertificateEditor(template) {
+    if (!editor) window.scrollTo(0, 0);
+    if (template) certificateProps.onSelectTemplate(template);
+    else certificateProps.onResetTemplateForm();
+    setSession((current) => current + 1);
+    setEditor("certificate");
+  }
+
+  function openCredentialEditor(template) {
+    if (!editor) window.scrollTo(0, 0);
+    if (template) credentialProps.onSelectTemplate(template);
+    else credentialProps.onResetTemplateForm();
+    setSession((current) => current + 1);
+    setEditor("credential");
+  }
+
+  function closeCertificateEditor() {
+    setEditor(null);
+    certificateProps.onResetTemplateForm();
+  }
+
+  function editItem(item) {
+    if (item.kind === "credential") openCredentialEditor(item.template);
+    else openCertificateEditor(item.template);
+  }
+
+  async function duplicateItem(item) {
+    const duplicatedId = await certificateProps.onDuplicateTemplate?.(item.template);
+    if (duplicatedId) setSelectedKey(`certificate:${duplicatedId}`);
+  }
+
+  function toggleItem(item) {
+    (item.kind === "credential" ? credentialProps : certificateProps).onToggleTemplateStatus(item.template);
+  }
+
+  function deleteItem(item) {
+    (item.kind === "credential" ? credentialProps : certificateProps).onSoftDeleteTemplate(item.template);
+  }
+
+  function searchTemplates(value) {
+    const queryText = normalizeCertificateHistoryText(value);
+    if (!queryText) return [];
+    return items
+      .filter((item) => normalizeCertificateHistoryText([item.name, item.program, item.type, item.level].filter(Boolean).join(" ")).includes(queryText))
+      .slice(0, 6)
+      .map((item) => ({
+        id: item.key,
+        label: item.name,
+        detail: [item.type, item.level, item.active ? "Activa" : "Inactiva"].filter(Boolean).join(" · "),
+        onClick: () => {
+          applyFilters({ search: item.name });
+          setSelectedKey(item.key);
+        },
+      }));
+  }
+
+  function handleRowClick(event, item) {
+    if (event.target.closest("button, a, input, select, label")) return;
+    setSelectedKey(item.key);
+  }
+
+  function handleRowKeyDown(event, item) {
+    if (event.target !== event.currentTarget) return;
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      setSelectedKey(item.key);
+    }
+  }
+
+  if (editor) {
+    return (
+      <>
+        <div className="template-library-editor-header">
+          <PrintshopRequestsShell Icon={PrintshopIcon} tabs={tabs} activeSection="templates" onNavigate={onNavigate} headerActions={[]} onSearch={() => []} searchPlaceholder="Buscar en Imprenta…" />
+        </div>
+        <section className="printshop-template-hub">
+          {editor === "certificate" ? (
+            <CertificateTemplateStudio
+              key={`${session}:${certificateProps.selectedTemplateId || "new"}`}
+              {...certificateProps}
+              onOpen={openCertificateEditor}
+              onClose={closeCertificateEditor}
+            />
+          ) : (
+            <CredentialsView
+              key={session}
+              {...credentialProps}
+              initialTemplateFocus
+              onTemplateFocusClose={() => setEditor(null)}
+            />
+          )}
+        </section>
+      </>
+    );
+  }
+
+  // Importar y exportar plantillas no existen en el módulo, por lo que no se muestran controles inoperantes.
+  const headerActions = isAdmin ? [
+    { icon: "credentials", label: "Nueva credencial", onClick: () => openCredentialEditor() },
+    { icon: "plus", label: "Nueva plantilla", primary: true, onClick: () => openCertificateEditor() },
+  ] : [];
+
+  const metrics = [
+    { tone: "blue", icon: "templates", label: "Total de plantillas", value: showMetrics ? items.length : null, onClick: () => applyFilters({}) },
+    { tone: "green", icon: "active", label: "Plantillas activas", value: showMetrics ? activeCount : null, onClick: () => applyFilters({ status: "Activas" }) },
+    { tone: "red", icon: "inactive", label: "Plantillas inactivas", value: showMetrics ? items.length - activeCount : null, onClick: () => applyFilters({ status: "Inactivas" }) },
+    { tone: "orange", icon: kpiTypeInfo.icon, label: kpiTypeInfo.label, value: showMetrics ? items.filter((item) => item.type === kpiTypeInfo.value).length : null, onClick: cycleKpiType },
+  ];
+
+  const filterFields = [
+    { key: "search", label: "Buscar plantilla", type: "search", value: filters.search, placeholder: "Buscar plantilla…", onChange: changeFilter("search") },
+    { key: "type", label: "Tipo", value: filters.type, onChange: changeFilter("type"),
+      options: [{ value: "Todos", label: "Todos" }, ...presentTypes.map((type) => ({ value: type.value, label: type.value }))] },
+    { key: "status", label: "Estado", value: filters.status, onChange: changeFilter("status"),
+      options: ["Todos", "Activas", "Inactivas"].map((status) => ({ value: status, label: status })) },
+    { key: "level", label: "Nivel", value: filters.level, onChange: changeFilter("level"),
+      options: [{ value: "Todos", label: "Todos" }, ...levelOptions.map((level) => ({ value: level, label: level }))] },
+    { key: "audience", label: "Público", value: filters.audience, onChange: changeFilter("audience"),
+      options: [{ value: "Todos", label: "Todos" }, ...audienceOptions.map((audience) => ({ value: audience, label: audience }))] },
+  ];
+
+  const typeChips = [
+    { key: "all", label: <>Todas <b>({scopedTotal})</b></>, active: filters.type === "Todos", onToggle: () => changeFilter("type")("Todos") },
+    ...presentTypes.map((type) => ({
+      key: type.value,
+      label: <>{type.label} <b>({typeCounts.get(type.value) || 0})</b></>,
+      active: filters.type === type.value,
+      onToggle: () => changeFilter("type")(filters.type === type.value ? "Todos" : type.value),
+    })),
+  ];
+
+  return (
+    <PrintshopRequestsShell
+      Icon={PrintshopIcon}
+      tabs={tabs}
+      activeSection="templates"
+      onNavigate={onNavigate}
+      headerActions={headerActions}
+      onSearch={searchTemplates}
+      searchPlaceholder="Buscar plantilla, programa, nivel o tipo…"
+    >
+      <section className="template-library" aria-label="Plantillas">
+        {errors.map((message) => <div className="form-error" role="alert" key={message}>{message}</div>)}
+        {messages.map((message) => <p role="status" className="rm-report-message" key={message}>{message}</p>)}
+
+        <KpiStrip Icon={RequestsIcon} metrics={metrics} label="Indicadores de plantillas" />
+
+        <div className="template-library-workspace">
+          <div className="template-library-list">
+            <DashboardPanel
+              Icon={RequestsIcon}
+              title="Plantillas registradas"
+              icon="templates"
+              description={null}
+              action={showMetrics && (
+                <DashboardStatusBadge tone="blue">
+                  {visibleItems.length} {visibleItems.length === 1 ? "plantilla" : "plantillas"}
+                </DashboardStatusBadge>
+              )}
+            >
+              <div className="template-library-filters">
+                <div className="rm-filter-grid" data-row="primary">
+                  {filterFields.slice(0, 3).map((field) => <ManagementFilter Icon={RequestsIcon} key={field.key} field={field} />)}
+                </div>
+                <div className="rm-filter-grid" data-row="secondary">
+                  {filterFields.slice(3).map((field) => <ManagementFilter Icon={RequestsIcon} key={field.key} field={field} />)}
+                  <button type="button" className="md-button" onClick={() => applyFilters({})} disabled={!hasFilters}>
+                    <RequestsIcon name="refresh" />
+                    Limpiar filtros
+                  </button>
+                </div>
+                <QuickFilterChips Icon={RequestsIcon} filters={typeChips} />
+              </div>
+
+              {loading ? (
+                <LoadingSkeleton>Cargando plantillas…</LoadingSkeleton>
+              ) : items.length === 0 ? (
+                <EmptyState>Todavía no hay plantillas registradas.</EmptyState>
+              ) : visibleItems.length === 0 ? (
+                <EmptyState>No hay plantillas con estos filtros.</EmptyState>
+              ) : (
+                <div className="rm-table-scroll" role="region" aria-label="Plantillas registradas" tabIndex={0}>
+                  <table className="rm-table template-library-table">
+                    <thead>
+                      <tr>
+                        <th scope="col">Plantilla</th>
+                        <th scope="col">Tipo</th>
+                        <th scope="col">Nivel</th>
+                        <th scope="col">Tamaño</th>
+                        <th scope="col">Actualización</th>
+                        <th scope="col">Estado</th>
+                        <th scope="col">Acciones</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {pageItems.map((item) => {
+                        const isSelected = selected?.key === item.key;
+                        const updated = formatSupplyUpdatedAt(item.updatedAt);
+                        return (
+                          <tr
+                            key={item.key}
+                            data-selected={isSelected}
+                            aria-current={isSelected ? "true" : undefined}
+                            tabIndex={0}
+                            onClick={(event) => handleRowClick(event, item)}
+                            onKeyDown={(event) => handleRowKeyDown(event, item)}
+                          >
+                            <td data-label="Plantilla">
+                              <div className="template-library-name">
+                                <span className="template-library-thumb" aria-hidden="true">
+                                  {item.thumb && <img src={item.thumb} alt="" loading="lazy" decoding="async" />}
+                                </span>
+                                <div>
+                                  <strong title={item.name}>{item.name}</strong>
+                                  {item.program && <small>{item.program}</small>}
+                                </div>
+                              </div>
+                            </td>
+                            <td data-label="Tipo">{item.type}</td>
+                            <td data-label="Nivel">{item.level || "—"}</td>
+                            <td data-label="Tamaño">
+                              <span>{item.size}</span>
+                              <small>{item.orientation}</small>
+                            </td>
+                            <td data-label="Actualización">
+                              {updated ? <><span>{updated.date}</span><small>{updated.time}</small></> : "—"}
+                            </td>
+                            <td data-label="Estado">
+                              <DashboardStatusBadge tone={item.active ? "green" : "red"}>{item.active ? "Activa" : "Inactiva"}</DashboardStatusBadge>
+                            </td>
+                            <td data-label="Acciones">
+                              {isAdmin && (
+                                <div className="rm-row-actions">
+                                  <button type="button" className="rm-icon-button" title="Editar plantilla" aria-label={`Editar ${item.name}`} onClick={() => editItem(item)}>
+                                    <RequestsIcon name="edit" />
+                                  </button>
+                                  {item.kind === "certificate" && (
+                                    <button type="button" className="rm-icon-button" title="Duplicar plantilla" aria-label={`Duplicar ${item.name}`} onClick={() => duplicateItem(item)}>
+                                      <RequestsIcon name="templates" />
+                                    </button>
+                                  )}
+                                  <button type="button" className="rm-icon-button" title={item.active ? "Desactivar plantilla" : "Activar plantilla"} aria-label={`${item.active ? "Desactivar" : "Activar"} ${item.name}`} onClick={() => toggleItem(item)}>
+                                    <RequestsIcon name={item.active ? "inactive" : "active"} />
+                                  </button>
+                                  <button type="button" className="rm-icon-button rm-delete" data-tone="red" title="Eliminar plantilla" aria-label={`Eliminar ${item.name}`} onClick={() => deleteItem(item)}>
+                                    <RequestsIcon name="trash" />
+                                  </button>
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {!loading && totalPages > 1 && (
+                <RecordPagination
+                  Icon={RequestsIcon}
+                  recordLabel="plantillas"
+                  pagination={{
+                    start: pageStart + 1,
+                    end: pageStart + pageItems.length,
+                    total: visibleItems.length,
+                    page: currentPage,
+                    pages: totalPages,
+                    onPage: setPage,
+                  }}
+                />
+              )}
+            </DashboardPanel>
+          </div>
+
+          <aside className="template-library-detail" aria-label="Detalle de la plantilla">
+            <DashboardPanel Icon={RequestsIcon} title="Detalle de la plantilla" icon="templates" description={null}>
+              {!selected ? (
+                <EmptyState>Selecciona una plantilla para ver su detalle.</EmptyState>
+              ) : (
+                <TemplateLibraryDetail
+                  key={selected.key}
+                  item={selected}
+                  isAdmin={isAdmin}
+                  principalSigner={certificateProps.principalSigner}
+                  teacherSigner={certificateProps.teacherSigner}
+                  onEdit={editItem}
+                  onDuplicate={duplicateItem}
+                />
+              )}
+            </DashboardPanel>
+          </aside>
+        </div>
+      </section>
+    </PrintshopRequestsShell>
   );
 }
 
@@ -22679,41 +23339,6 @@ const certificateStudioTabs = [
 
 const certificateStudioUnits = { mm: 1, cm: 10, in: 25.4 };
 const certificateStudioUnitNames = { mm: "Milímetros", cm: "Centímetros", in: "Pulgadas" };
-
-function CertificateTemplatesView(props) {
-  const [editing, setEditing] = useState(false);
-  const [session, setSession] = useState(0);
-  const { isAdmin, onSelectTemplate, onResetTemplateForm } = props;
-
-  function open(template) {
-    if (template) onSelectTemplate(template);
-    else onResetTemplateForm();
-    setSession((current) => current + 1);
-    setEditing(true);
-  }
-
-  function close() {
-    setEditing(false);
-    onResetTemplateForm();
-  }
-
-  if (editing) {
-    return (
-      <CertificateTemplateStudio
-        key={`${session}:${props.selectedTemplateId || "new"}`}
-        {...props}
-        onOpen={open}
-        onClose={close}
-      />
-    );
-  }
-
-  return (
-    <section className="certificate-studio-catalog">
-      <CertificateStudioCatalog {...props} onOpen={open} onCreate={isAdmin ? () => open() : null} />
-    </section>
-  );
-}
 
 function CertificateStudioCatalog({
   templates,
@@ -22898,7 +23523,7 @@ function CertificateTemplateStudio(props) {
     function guardNavigation(event) {
       const target = event.target.closest?.("a[href], button");
       if (!target || rootRef.current?.contains(target)) return;
-      if (!target.closest(".printshop-template-hub-tabs, .printshop-section-tabs, .sidebar-nav, .mobile-bottom-nav") && target.tagName !== "A") return;
+      if (!target.closest(".md-nav, .printshop-section-tabs, .sidebar-nav, .mobile-bottom-nav") && target.tagName !== "A") return;
       if (target.matches(".active, [aria-current=page]")) return;
       if (!window.confirm("Hay cambios sin guardar. ¿Quieres salir del editor?")) {
         event.preventDefault();
@@ -23691,6 +24316,8 @@ function CredentialsView({
   onRetryCredentials = null,
   moduleTabs = [],
   onNavigate = null,
+  initialTemplateFocus = false,
+  onTemplateFocusClose = null,
   templates,
   activeTemplates,
   loadingTemplates,
@@ -23738,7 +24365,7 @@ function CredentialsView({
   const generatorOnly = variant === "generator";
   const [selectedSide, setSelectedSide] = useState("front");
   const [selectedEditorElement, setSelectedEditorElement] = useState("fullName");
-  const [templateFocusOpen, setTemplateFocusOpen] = useState(false);
+  const [templateFocusOpen, setTemplateFocusOpen] = useState(initialTemplateFocus);
   const [generatorFocusOpen, setGeneratorFocusOpen] = useState(false);
   const [history, setHistory] = useState(false);
   const [searchSelection, setSearchSelection] = useState(null);
@@ -23820,6 +24447,7 @@ function CredentialsView({
     setTemplateFocusOpen(false);
     setSelectedSide("front");
     setSelectedEditorElement("fullName");
+    onTemplateFocusClose?.();
   }
 
   function changeSide(side) {
