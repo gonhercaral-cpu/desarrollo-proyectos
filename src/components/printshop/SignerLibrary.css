@@ -315,3 +315,14 @@ html[data-theme="dark"] body #root .main-content .module-dashboard .signer-libra
   background: #fff !important;
   color: #24334a !important;
 }
+
+.signer-library-upload-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.signer-library-upload-controls .signer-library-file {
+  flex: 1 1 220px;
+}

@@ -59,6 +59,7 @@ import PrintshopHome from "../components/printshop/PrintshopHome";
 import PrintshopRequests, { PrintshopRequestsShell, RequestsIcon } from "../components/printshop/PrintshopRequests";
 import PrintshopCredentials from "../components/printshop/PrintshopCredentials";
 import PrintshopActivityLog from "../components/printshop/PrintshopActivityLog";
+import SignatureEditorModal from "../components/printshop/SignatureEditorModal";
 import { filterCredentialManagement } from "../services/printCredentialManagement";
 import { filterRequestManagement, getRequestCommitment, REQUEST_MANAGEMENT_DEFAULTS, sortManagedRequests } from "../services/printRequestManagement";
 import { usePrintRequestActivity } from "../services/printRequestActivity";
@@ -25549,9 +25550,10 @@ function SignerSignatureImage({ src, alt }) {
     : <span className="signer-library-preview-empty"><RequestsIcon name="signers" />Sin imagen de firma</span>;
 }
 
-function SignerDetail({ signer, onEdit, onZoom, onClose }) {
+function SignerDetail({ signer, onEdit, onEditSignature, onZoom, onClose }) {
   const updated = formatSupplyUpdatedAt(signer.updatedAt || signer.createdAt);
   const dimensions = formatSignatureDimensions(signer.naturalWidth, signer.naturalHeight);
+  const hasSignature = Boolean(getSignerSignatureSource(signer));
 
   return (
     <DashboardPanel
@@ -25600,6 +25602,12 @@ function SignerDetail({ signer, onEdit, onZoom, onClose }) {
               <RequestsIcon name="edit" />
               Editar firmante
             </button>
+            {onEditSignature && hasSignature && (
+              <button type="button" className="md-button" onClick={() => onEditSignature(signer)}>
+                <RequestsIcon name="signers" />
+                Editar firma
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -25638,6 +25646,9 @@ function CertificateSignersView({
   const [fileInputKey, setFileInputKey] = useState(0);
   const [fileDimensions, setFileDimensions] = useState(null);
   const [filePreview, setFilePreview] = useState(null);
+  const [pickerError, setPickerError] = useState("");
+  const [editorSession, setEditorSession] = useState(null);
+  const editorSessionIdRef = useRef(0);
   const savingRef = useRef(false);
   const focusPanel = useRef(null);
   const zoomTitleId = useId();
@@ -25666,7 +25677,7 @@ function CertificateSignersView({
   }, [formOpen]);
 
   // La vista previa local no se sube ni modifica el registro; la URL temporal se libera al cambiar de archivo.
-  const fileError = getSignatureFileError(signatureFile);
+  const fileError = pickerError || getSignatureFileError(signatureFile);
   const filePreviewUrl = filePreview && filePreview.file === signatureFile ? filePreview.url : "";
   useEffect(() => () => {
     if (filePreviewUrl) URL.revokeObjectURL(filePreviewUrl);
@@ -25738,6 +25749,8 @@ function CertificateSignersView({
     if (!formOpen) return;
     onResetSignerForm();
     setFormOpen(false);
+    setPickerError("");
+    setEditorSession(null);
     setFileInputKey((key) => key + 1);
   }
 
@@ -25756,6 +25769,8 @@ function CertificateSignersView({
     if (!confirmDiscard()) return;
     onResetSignerForm();
     setFormBaseline(null);
+    setPickerError("");
+    setEditorSession(null);
     setFileInputKey((key) => key + 1);
     setFormOpen(true);
   }
@@ -25764,8 +25779,40 @@ function CertificateSignersView({
     if (!confirmDiscard()) return;
     onSelectSigner(signer);
     setFormBaseline(null);
+    setPickerError("");
+    setEditorSession(null);
     setFileInputKey((key) => key + 1);
     setFormOpen(true);
+  }
+
+  function openSignatureEditor(source) {
+    editorSessionIdRef.current += 1;
+    setPickerError("");
+    setEditorSession({
+      id: editorSessionIdRef.current,
+      file: source.file || null,
+      dataUrl: source.dataUrl || "",
+      url: source.url || "",
+      fileName: source.fileName || signerForm.name || "firma",
+      signerName: source.signerName ?? signerForm.name,
+      signerRole: source.signerRole ?? signerForm.role,
+    });
+  }
+
+  function openEditSignerSignature(signer) {
+    if (!confirmDiscard()) return;
+    onSelectSigner(signer);
+    setFormBaseline(null);
+    setPickerError("");
+    setFileInputKey((key) => key + 1);
+    setFormOpen(true);
+    openSignatureEditor({
+      dataUrl: signer.signatureDataUrl || "",
+      url: signer.signatureUrl || "",
+      fileName: signer.name || "firma",
+      signerName: signer.name || "",
+      signerRole: signer.role || signer.type || "",
+    });
   }
 
   async function handleSaveSigner(event) {
@@ -25778,6 +25825,8 @@ function CertificateSignersView({
       const result = await onSaveSigner(event);
       if (result?.success) {
         setFormOpen(false);
+        setPickerError("");
+        setEditorSession(null);
         setFileInputKey((key) => key + 1);
         if (result.signerId && detailId) setDetailId(result.signerId);
       }
@@ -25791,7 +25840,52 @@ function CertificateSignersView({
     onSignatureFileChange(file);
   }
 
+  function handlePickSignatureFile(file) {
+    setFileInputKey((key) => key + 1);
+    if (!file) return;
+    const error = getSignatureFileError(file);
+    if (error) {
+      setPickerError(error);
+      return;
+    }
+    openSignatureEditor({
+      file,
+      fileName: file.name,
+    });
+  }
+
+  function openExistingSignatureEditor() {
+    if (!isAdmin || savingSigner) return;
+    if (signatureFile && !getSignatureFileError(signatureFile)) {
+      openSignatureEditor({
+        file: signatureFile,
+        fileName: signatureFile.name,
+      });
+      return;
+    }
+    if (signerForm.signatureDataUrl || signerForm.signatureUrl) {
+      openSignatureEditor({
+        dataUrl: signerForm.signatureDataUrl || "",
+        url: signerForm.signatureUrl || "",
+        fileName: signerForm.name || "firma",
+      });
+    }
+  }
+
+  function handleConfirmEditedSignature(pngFile) {
+    setEditorSession(null);
+    setPickerError("");
+    selectSignatureFile(pngFile);
+    setFileInputKey((key) => key + 1);
+  }
+
+  function handleCancelSignatureEditor() {
+    setEditorSession(null);
+  }
+
   function clearSignatureFile() {
+    setPickerError("");
+    setEditorSession(null);
     selectSignatureFile(null);
     setFileInputKey((key) => key + 1);
   }
@@ -26091,6 +26185,7 @@ function CertificateSignersView({
                     key={detailSigner.id}
                     signer={detailSigner}
                     onEdit={isAdmin ? openEditSigner : null}
+                    onEditSignature={isAdmin ? openEditSignerSignature : null}
                     onZoom={setZoomSigner}
                     onClose={() => setDetailId(null)}
                   />
@@ -26215,16 +26310,29 @@ function CertificateSignersView({
                         {previewImage ? <img src={previewImage} alt="" decoding="async" /> : <RequestsIcon name="signers" />}
                       </span>
                       <div>
-                        <label className="signer-library-file">
-                          <span>{signatureFile || storedImage ? "Reemplazar imagen" : "Cargar imagen"}</span>
-                          <input
-                            key={fileInputKey}
-                            type="file"
-                            accept={SIGNATURE_FILE_TYPES.join(",")}
-                            onChange={(event) => selectSignatureFile(event.target.files?.[0] || null)}
-                            disabled={!isAdmin || savingSigner}
-                          />
-                        </label>
+                        <div className="signer-library-upload-controls">
+                          <label className="signer-library-file">
+                            <span>{signatureFile || storedImage ? "Reemplazar imagen" : "Cargar imagen"}</span>
+                            <input
+                              key={fileInputKey}
+                              type="file"
+                              accept={SIGNATURE_FILE_TYPES.join(",")}
+                              onChange={(event) => handlePickSignatureFile(event.target.files?.[0] || null)}
+                              disabled={!isAdmin || savingSigner}
+                            />
+                          </label>
+                          {isAdmin && (signatureFile || storedImage) && (
+                            <button
+                              type="button"
+                              className="md-button"
+                              onClick={openExistingSignatureEditor}
+                              disabled={savingSigner}
+                            >
+                              <RequestsIcon name="edit" />
+                              {signatureFile ? "Editar firma seleccionada" : "Editar firma existente"}
+                            </button>
+                          )}
+                        </div>
                         {signatureFile && (
                           <p className="signer-library-file-name">
                             <strong title={signatureFile.name}>{signatureFile.name}</strong>
@@ -26235,8 +26343,8 @@ function CertificateSignersView({
                           </p>
                         )}
                         <small>
-                          PNG, JPG o WEBP · máximo 5 MB. Se recomienda PNG con fondo transparente.
-                          {selectedSignerId && " Si no seleccionas una nueva imagen, se conserva la firma actual."}
+                          PNG, JPG o WEBP · máximo 5 MB. Al cargar o editar se abre el editor local antes de guardar.
+                          {selectedSignerId && " Si no confirmas cambios en la imagen, se conserva la firma actual."}
                         </small>
                         {fileError && <p className="form-error" role="alert">{fileError}</p>}
                         {savingSigner && signatureFile && <p role="status">Subiendo imagen de firma…</p>}
@@ -26316,6 +26424,17 @@ function CertificateSignersView({
               <img src={getSignerSignatureSource(zoomSigner)} alt={`Firma de ${zoomSigner.name || "firmante"}`} decoding="async" />
             </div>
           </SupplyDialog>
+        )}
+
+        {editorSession && (
+          <SignatureEditorModal
+            key={editorSession.id}
+            source={editorSession}
+            signerName={editorSession.signerName || signerForm.name}
+            signerRole={editorSession.signerRole || signerForm.role}
+            onConfirm={handleConfirmEditedSignature}
+            onCancel={handleCancelSignatureEditor}
+          />
         )}
       </section>
     </PrintshopRequestsShell>
