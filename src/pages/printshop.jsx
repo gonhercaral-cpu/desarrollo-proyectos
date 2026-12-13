@@ -120,6 +120,7 @@ import {
 import { discardSignatureUpload, uploadSignaturePng } from "../services/signatureImageService";
 import { SignatureImageError } from "../utils/signatureImageCore";
 import { isIssuedCertificate, resolveCertificateSignatureSource } from "../utils/certificateSignatureSource";
+import { normalizeTemplateSignatureInk, tintCertificateSignature } from "../utils/certificateSignatureInk";
 import { buildSignatureImageFields, isDefiniteWriteFailure, prepareSignatureForUpload } from "../utils/signaturePersistence";
 import {
   CERTIFICATE_SIGNER_TYPES,
@@ -1050,6 +1051,7 @@ function normalizeCertificateSignaturePosition(position, fallback) {
     width,
     height: getCertificateSignatureHeightFromWidth(width),
     aspectRatio: CERTIFICATE_SIGNATURE_ASPECT_RATIO,
+    inkColor: normalizeTemplateSignatureInk(position?.inkColor),
   };
 }
 
@@ -12353,6 +12355,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
             onTemplateFormChange: setTemplateForm,
             principalSigner: activePrincipalSigners[0],
             teacherSigner: activeTeacherSigners[0],
+            signaturePreviewSigners: certificateSigners,
             onTemplateBodySegmentChange: handleTemplateBodySegmentChange,
             onAddTemplateBodySegment: addTemplateBodySegment,
             onRemoveTemplateBodySegment: removeTemplateBodySegment,
@@ -20897,8 +20900,8 @@ async function waitForCertificateAssets(container) {
 
   await Promise.all(
     images.map((image) => {
-      if (image.complete && image.naturalWidth > 0) {
-        if (typeof image.decode === "function") {
+      if (image.complete) {
+        if (image.naturalWidth > 0 && typeof image.decode === "function") {
           return image.decode().catch(() => undefined);
         }
 
@@ -21199,8 +21202,13 @@ async function appendCertificateElementToPdf(pdf, element) {
         4096 / Math.max(exportWidth, exportHeight),
         Math.sqrt(12_000_000 / (exportWidth * exportHeight))
       ),
-      onclone: (_clonedDocument, clonedStage) => {
+      onclone: async (_clonedDocument, clonedStage) => {
         fitCertificatePdfImages(element, clonedStage, exportWidth, exportHeight);
+        await Promise.all([...clonedStage.querySelectorAll("img[data-signature-ink]")].map(async (image) => {
+          image.src = await tintCertificateSignature(image.src, image.dataset.signatureInk);
+          image.style.removeProperty("filter");
+          await image.decode();
+        }));
       },
       useCORS: true,
       allowTaint: false,
@@ -21727,12 +21735,14 @@ function CertificateStaticStage({
           <div className="certificate-preview-signatures">
             <CertificateSignatureBlock
               signatureUrl={principalSignatureUrl}
+              inkColor={templatePositions.principalSignature?.inkColor}
               signatureAlt={`Firma de ${principalName}`}
               name={principalName}
               role={principalRole}
             />
             <CertificateSignatureBlock
               signatureUrl={teacherSignatureUrl}
+              inkColor={templatePositions.teacherSignature?.inkColor}
               signatureAlt={`Firma de ${teacherName}`}
               name={teacherName}
               role={teacherRole}
@@ -22208,12 +22218,14 @@ function CertificatePreviewCard({
             <div className="certificate-preview-signatures">
               <CertificateSignatureBlock
                 signatureUrl={displayPrincipalSignatureUrl}
+                inkColor={templatePositions.principalSignature?.inkColor}
                 signatureAlt={`Firma de ${principalName}`}
                 name={principalName}
                 role={principalRole}
               />
               <CertificateSignatureBlock
                 signatureUrl={displayTeacherSignatureUrl}
+                inkColor={templatePositions.teacherSignature?.inkColor}
                 signatureAlt={`Firma de ${teacherName}`}
                 name={teacherName}
                 role={teacherRole}
@@ -22322,7 +22334,7 @@ function CertificateTemplateOverlay({
           className="certificate-template-signature"
           style={{ ...getTemplateSignatureBoxStyle(positions.principalSignature), ...layerStyle("principalSignature") }}
         >
-          <img src={principalSignatureUrl} alt={`Firma de ${principalName}`} />
+          <CertificateTemplateSignatureImage src={principalSignatureUrl} alt={`Firma de ${principalName}`} inkColor={positions.principalSignature?.inkColor} />
         </div>
       )}
 
@@ -22341,7 +22353,7 @@ function CertificateTemplateOverlay({
           className="certificate-template-signature"
           style={{ ...getTemplateSignatureBoxStyle(positions.teacherSignature), ...layerStyle("teacherSignature") }}
         >
-          <img src={teacherSignatureUrl} alt={`Firma de ${teacherName}`} />
+          <CertificateTemplateSignatureImage src={teacherSignatureUrl} alt={`Firma de ${teacherName}`} inkColor={positions.teacherSignature?.inkColor} />
         </div>
       )}
 
@@ -22361,7 +22373,7 @@ function CertificateTemplateOverlay({
         if (!position || position.active === false || !source) return null;
         return (
           <div key={slot} className="certificate-template-signature" style={{ ...getTemplateSignatureBoxStyle(position), ...layerStyle(slot) }}>
-            <img src={source} alt={`Firma de ${signer.name || "firmante"}`} />
+            <CertificateTemplateSignatureImage src={source} alt={`Firma de ${signer.name || "firmante"}`} inkColor={position.inkColor} />
           </div>
         );
       })}
@@ -22418,11 +22430,31 @@ function CertificateTemplateOverlay({
   );
 }
 
-function CertificateSignatureBlock({ signatureUrl, signatureAlt, name, role }) {
+function CertificateTemplateSignatureImage({ src, alt, inkColor, className }) {
+  const filterId = useId();
+  const color = normalizeTemplateSignatureInk(inkColor);
+  if (!color) return <img src={src} alt={alt} className={className} draggable={false} />;
+
+  return (
+    <>
+      <svg aria-hidden="true" width="0" height="0" style={{ position: "absolute" }}>
+        <defs>
+          <filter id={filterId} colorInterpolationFilters="sRGB">
+            <feFlood floodColor={color} />
+            <feComposite in2="SourceAlpha" operator="in" />
+          </filter>
+        </defs>
+      </svg>
+      <img src={src} alt={alt} className={className} draggable={false} data-signature-ink={color} style={{ filter: `url(#${filterId})` }} />
+    </>
+  );
+}
+
+function CertificateSignatureBlock({ signatureUrl, signatureAlt, name, role, inkColor }) {
   return (
     <div className="certificate-signature-block">
       <div className="certificate-signature-image-wrap">
-        <img src={signatureUrl} alt={signatureAlt} className="certificate-signature-image" />
+        <CertificateTemplateSignatureImage src={signatureUrl} alt={signatureAlt} className="certificate-signature-image" inkColor={inkColor} />
       </div>
       <div className="certificate-signature-line" />
       <strong>{name}</strong>
@@ -23297,8 +23329,15 @@ function CertificateTemplateStudio(props) {
   const exampleRequest = { level: templateForm.level, certificateIssueDate: "2026-06-18" };
   const programLabel = getCertificateProgramLabel(exampleRequest);
   const sampleStudent = { name: "Nombre del alumno", certificateFolio: "CERT-MUESTRA-0001", qrDataUrl: sampleQr };
-  const samplePrincipal = props.principalSigner;
-  const sampleTeacher = props.teacherSigner;
+  function getSampleSigner(slot, fallback) {
+    const category = templateForm.signatureSlotCategories?.[slot];
+    if (!category) return fallback;
+    return props.signaturePreviewSigners?.find((signer) =>
+      signer.active && signer.type === category && (signer.signatureDataUrl || signer.signatureUrl)
+    );
+  }
+  const samplePrincipal = getSampleSigner("principalSignature", props.principalSigner);
+  const sampleTeacher = getSampleSigner("teacherSignature", props.teacherSigner);
 
   useEffect(() => {
     if (!templateFile) return undefined;
@@ -23555,6 +23594,7 @@ function CertificateTemplateStudio(props) {
             page={page} sheet={sheet} imageUrl={imageUrl} templateForm={templateForm}
             layers={layers} selectedKey={selectedKey} selectLayer={setSelectedKey}
             sampleQr={sampleQr} programLabel={programLabel}
+            signatureSamples={{ principalSignature: samplePrincipal, teacherSignature: sampleTeacher }}
             onImageSize={setImageRatio}
             onChangeLayer={updateLayer} onDuplicateLayer={duplicateLayer} onRemoveLayer={removeLayer}
             onToggleLayer={toggleVisibility} onReorder={reorderLayer}
@@ -23810,6 +23850,19 @@ function CertificateStudioLayerProperties({ layer, onChange, onSegments, disable
           </div>
         </>
       )}
+      {kind === "image" && (
+        <>
+          <label>Color de la firma
+            <select value={data.inkColor ? "custom" : "original"} disabled={disabled} onChange={(event) => onChange({ inkColor: event.target.value === "custom" ? "#ffffff" : "" })}>
+              <option value="original">Original de la firma</option>
+              <option value="custom">Personalizado</option>
+            </select>
+          </label>
+          {data.inkColor && (
+            <label>Tinta<input type="color" value={data.inkColor} disabled={disabled} onChange={(event) => onChange({ inkColor: event.target.value })} /></label>
+          )}
+        </>
+      )}
       {kind === "customImage" && numeric("Opacidad", "opacity", 0, 1, 0.05)}
       <label className="certificate-studio-check"><input type="checkbox" checked={data.active !== false} disabled={disabled} onChange={(event) => onChange({ active: event.target.checked })} />Mostrar</label>
       {(kind === "customText" || layer.key === "bodyText") && <button type="button" onClick={onSegments}>Editar texto</button>}
@@ -23957,7 +24010,7 @@ function CertificateStudioRuler({ vertical = false, total, step }) {
 }
 
 function CertificateStudioCanvas({
-  page, sheet, imageUrl, templateForm, layers, selectedKey, selectLayer, sampleQr, programLabel,
+  page, sheet, imageUrl, templateForm, layers, selectedKey, selectLayer, sampleQr, programLabel, signatureSamples,
   onImageSize, onChangeLayer, onDuplicateLayer, onRemoveLayer, onToggleLayer, onReorder,
   tool, setTool, disabled, onAddText, onAddImage, onShowPredefined, onEditText,
   onUndo, onRedo, canUndo, canRedo, expanded, onExpand,
@@ -24099,7 +24152,11 @@ function CertificateStudioCanvas({
                   fontStyle: data.italic ? "italic" : rawStyle.fontStyle,
                   textDecoration: data.underline ? "underline" : rawStyle.textDecoration,
                 };
-                const contents = layer.kind === "customImage" ? <img src={data.imageDataUrl || data.imageUrl} alt="" draggable="false" /> :
+                const signer = signatureSamples[layer.key];
+                const signatureSample = signer?.signatureDataUrl || signer?.signatureUrl;
+                const contents = signatureSample
+                  ? <CertificateTemplateSignatureImage src={signatureSample} alt={`Firma de ${signer.name}`} inkColor={data.inkColor} />
+                  : layer.kind === "customImage" ? <img src={data.imageDataUrl || data.imageUrl} alt="" draggable="false" /> :
                   layer.kind === "customText" ? <CertificateBodySegments segments={getResolvedCustomTextSegments(data, programLabel)} /> : examples[layer.key];
                 return (
                   <div key={layer.key} className={`certificate-studio-object is-${layer.kind} is-${layer.key.replace(/[^a-zA-Z]/g, "")} ${isSelected ? "is-selected" : ""} ${isLocked ? "is-locked" : ""}`} style={style}>
