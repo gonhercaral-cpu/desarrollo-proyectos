@@ -143,3 +143,13 @@ export function dedupeCertificatePeople(people) {
     return true;
   });
 }
+
+export function findDefaultCertificateSigner(signers, category, campus) {
+  const candidates = signers.filter((signer) =>
+    signer.type === category && (signer.signatureStoragePath || signer.storagePath || signer.signatureDataUrl || signer.signatureUrl)
+  );
+  const campusKey = normalizeCertificatePersonText(campus);
+  const local = campusKey ? candidates.filter((signer) => normalizeCertificatePersonText(signer.campus) === campusKey) : [];
+  const eligible = local.length ? local : candidates;
+  return eligible.length === 1 ? eligible[0] : null;
+}

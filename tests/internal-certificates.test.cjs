@@ -327,6 +327,47 @@ integrationTest("la categoría reception_manager filtra el slot, congela el snap
   );
   assert.equal((await db.collection("printRequests").where("internalCertificateRequest", "==", true).get()).size, 0);
 
+  const defaultTemplateRef = db.collection("certificateTemplates").doc("tpl-default-recepcion");
+  const originalTemplate = (await db.collection("certificateTemplates").doc("tpl-recepcion").get()).data();
+  await defaultTemplateRef.set({ ...originalTemplate, signatureSlotCategories: { principalSignature: "reception_manager" } });
+  await db.collection("certificateSigners").doc("rec-1").update({ campus: "Plaza Estrella" });
+  await db.collection("certificateSigners").doc("rec-2").set({ ...signers["rec-1"], name: "Otra sucursal", campus: "Centro" });
+
+  const withDefault = (id, campus, signatures) => draft({
+    id,
+    campus,
+    groups: [{ ...draft().groups[0], templateId: defaultTemplateRef.id, signatures }],
+  });
+  const defaultSignature = { principalSignature: { mode: "default" }, teacherSignature: { mode: "none" } };
+  await assert.rejects(
+    handlers.submit({ auth, data: { draft: withDefault("default-ambiguo", "", defaultSignature) } }),
+    /No se pudo determinar la firma.*Encargado de recepción/
+  );
+  const defaultRequest = await handlers.submit({
+    auth, data: { draft: withDefault("default-por-plantel", "Plaza Estrella", defaultSignature) },
+  });
+  const defaultGroup = db.collection("printRequests").doc(defaultRequest.requestId).collection("certificateGroups").doc("g1");
+  const defaultSnapshot = (await defaultGroup.get()).data();
+  const reception = defaultSnapshot.signatures.principalSignature;
+  assert.equal(reception.mode, "registered");
+  assert.equal(reception.signerId, "rec-1");
+  assert.equal(reception.name, "Ana Recepción");
+  assert.equal(reception.role, "Encargado de recepción");
+  assert.equal(Buffer.from(storedFiles.get(reception.signatureStoragePath)).toString("base64"), PNG.split(",")[1]);
+  assert.equal(defaultSnapshot.signatures.teacherSignature.mode, "none");
+
+  // Simula una solicitud ya emitida con el default anterior y conserva sus folios al corregirla.
+  const defaultFolios = await handlers.generateFolios({ auth, data: { requestId: defaultRequest.requestId } });
+  await defaultGroup.update({ "signatures.principalSignature": { mode: "default" } });
+  const refreshedDefault = await handlers.refreshGroupLayout({ auth, data: { requestId: defaultRequest.requestId, groupId: "g1" } });
+  assert.equal(refreshedDefault.changed, true);
+  assert.equal(refreshedDefault.revision, 1);
+  assert.deepEqual((await defaultGroup.get()).data().signatures.principalSignature, reception);
+  assert.equal((await defaultGroup.collection("layoutRevisions").doc("0").get()).data().signatures.principalSignature.mode, "default");
+  assert.equal((await handlers.refreshGroupLayout({ auth, data: { requestId: defaultRequest.requestId, groupId: "g1" } })).changed, false);
+  const existingFolios = await db.collection("generatedCertificates").where("requestId", "==", defaultRequest.requestId).get();
+  assert.deepEqual(existingFolios.docs.map((doc) => doc.get("folio")).sort(), defaultFolios.assigned.map((item) => item.folio).sort());
+
   // El slot sin categoría (principal) conserva el comportamiento histórico y el configurado acepta reception_manager.
   const submitted = await handlers.submit({
     auth,

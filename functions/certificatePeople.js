@@ -94,7 +94,23 @@ function buildPublicCertificatePeople(records) {
     .sort((a, b) => a.name.localeCompare(b.name, "es", { sensitivity: "base" }));
 }
 
+function findDefaultCertificateSigner(signers, category, campus) {
+  const candidates = signers.filter((signer) =>
+    signer.type === category && (signer.signatureStoragePath || signer.storagePath || signer.signatureDataUrl || signer.signatureUrl)
+  );
+  const campusKey = normalizeCertificatePersonText(campus);
+  const local = campusKey ? candidates.filter((signer) => normalizeCertificatePersonText(signer.campus) === campusKey) : [];
+  const eligible = local.length ? local : candidates;
+  return eligible.length === 1 ? eligible[0] : null;
+}
+
+function getSignerCategoryLabel(category) {
+  return category === "reception_manager" ? "Encargado de recepción" : category;
+}
+
 module.exports = {
+  findDefaultCertificateSigner,
+  getSignerCategoryLabel,
   buildPublicCertificatePeople,
   isActiveCertificateSigner,
   normalizeCertificateSignerType,

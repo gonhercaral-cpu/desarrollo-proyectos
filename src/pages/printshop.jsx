@@ -125,6 +125,7 @@ import {
   CERTIFICATE_SIGNER_TYPES,
   RECEPTION_MANAGER_TYPE,
   dedupeCertificatePeople,
+  findDefaultCertificateSigner,
   getCertificateSignerTypeLabel,
   getDefaultCertificateSignerRole,
   isActiveCertificatePerson,
@@ -18749,16 +18750,22 @@ function addInternalStudentQr(student) {
 function InternalCertificateDraftPreview({ draft, group, recipient, template, signers = [] }) {
   if (!template || !recipient) return null;
   const signatures = Object.fromEntries(Object.entries(group.signatures || {}).map(([key, value]) => {
-    if (value.mode === "registered") {
-      const signer = signers.find((item) => item.id === value.signerId);
+    const category = template.signatureSlotCategories?.[key];
+    const configuredDefault = value.mode === "default" && category;
+    const signer = configuredDefault
+      ? findDefaultCertificateSigner(signers, category, draft.campus)
+      : value.mode === "registered" ? signers.find((item) => item.id === value.signerId) : null;
+    if (signer) {
       return [key, {
-        ...value,
-        name: signer?.name,
-        role: signer?.role,
-        signatureDataUrl: signer?.signatureDataUrl,
-        signatureUrl: signer?.signatureUrl,
+        mode: "registered",
+        signerId: signer.id,
+        name: signer.name,
+        role: signer.role,
+        signatureDataUrl: signer.signatureDataUrl,
+        signatureUrl: signer.signatureUrl,
       }];
     }
+    if (configuredDefault) return [key, { mode: "none" }];
     return [key, { ...value, signatureDataUrl: value.imageDataUrl }];
   }));
   const person = { ...recipient, name: recipient.name, groupId: group.id, fields: { ...group.fields, ...recipient.fields } };
