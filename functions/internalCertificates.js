@@ -1,6 +1,8 @@
 const { createHash, randomBytes } = require("node:crypto");
 const { HttpsError } = require("firebase-functions/v2/https");
 const {
+  findDefaultCertificateSigner,
+  getSignerCategoryLabel,
   isActiveCertificateSigner,
   normalizeCertificateSignerType,
   normalizeSignatureSlotCategories,
@@ -395,29 +397,77 @@ function createInternalCertificateHandlers({
     return templates;
   }
 
+  function readSigner(snapshot) {
+    const signer = snapshot.data();
+    const name = String(signer?.name || signer?.displayName || signer?.fullName || signer?.nombre || "").trim();
+    if (!isActiveCertificateSigner(signer) || !name) return null;
+    return {
+      id: snapshot.id,
+      name,
+      role: String(signer.role || signer.position || signer.title || signer.cargo || "").trim(),
+      type: normalizeCertificateSignerType(signer),
+      campus: signer.campus || "",
+      signatureUrl: String(signer.signatureUrl || ""),
+      signatureDataUrl: String(signer.signatureDataUrl || ""),
+      signatureStoragePath: String(signer.signatureStoragePath || signer.storagePath || ""),
+    };
+  }
+
+  function getConfiguredDefaultSlots(template, signatures = {}) {
+    const categories = normalizeSignatureSlotCategories(template.signatureSlotCategories);
+    return Object.entries(categories).filter(([slot]) =>
+      getTemplateSignatureSlots(template).includes(slot)
+      && template.positions?.[slot]?.active !== false
+      && (signatures[slot]?.mode ?? "default") === "default"
+    );
+  }
+
+  async function loadDefaultSigners(categories) {
+    if (!categories.length) return [];
+    const snapshot = await db.collection("certificateSigners").where("type", "in", [...new Set(categories)]).get();
+    return snapshot.docs.map(readSigner).filter(Boolean);
+  }
+
   async function loadSigners(groups) {
     const ids = new Set();
     groups.forEach((group) => Object.values(group.signatures).forEach((item) => item.mode === "registered" && ids.add(item.signerId)));
-    const signers = new Map();
-    await Promise.all([...ids].map(async (id) => {
-      const snapshot = await db.collection("certificateSigners").doc(id).get();
-      const signer = snapshot.exists ? snapshot.data() : null;
-      const name = String(signer?.name || signer?.displayName || signer?.fullName || signer?.nombre || "").trim();
-      if (!isActiveCertificateSigner(signer) || !name) {
+    const signers = await Promise.all([...ids].map(async (id) => {
+      const signer = readSigner(await db.collection("certificateSigners").doc(id).get());
+      if (!signer) {
         throw new HttpsError("failed-precondition", "Una firma registrada no existe o no está activa.");
       }
-      signers.set(id, {
-        id,
-        name,
-        // `role` es el campo actual de certificateSigners; los alias quedan para registros antiguos.
-        role: String(signer.role || signer.position || signer.title || signer.cargo || "").trim(),
-        type: normalizeCertificateSignerType(signer),
-        signatureUrl: String(signer.signatureUrl || ""),
-        signatureDataUrl: String(signer.signatureDataUrl || ""),
-        signatureStoragePath: String(signer.signatureStoragePath || signer.storagePath || ""),
-      });
+      return [id, signer];
     }));
-    return signers;
+    return new Map(signers);
+  }
+
+  async function snapshotRegisteredSigner(signer, requestId, groupId, slot, requireImage = false) {
+    const copy = await snapshotImage(
+      { dataUrl: signer.signatureDataUrl, storagePath: signer.signatureStoragePath },
+      `${STORAGE_ROOT}/requests/${requestId}/signatures/${groupId}-${slot}`
+    );
+    if (requireImage && !copy.dataUrl && !copy.storagePath && !signer.signatureUrl) {
+      throw new HttpsError("failed-precondition", `La imagen del firmante predeterminado del espacio «${slot}» no está disponible.`);
+    }
+    return {
+      mode: "registered",
+      signerId: signer.id,
+      name: signer.name,
+      role: signer.role,
+      signatureUrl: copy.dataUrl || copy.storagePath ? "" : signer.signatureUrl,
+      signatureDataUrl: copy.dataUrl,
+      signatureStoragePath: copy.storagePath,
+    };
+  }
+
+  async function resolveDefaultSignatures(template, signatures, candidates, campus, requestId, groupId) {
+    return Object.fromEntries(await Promise.all(getConfiguredDefaultSlots(template, signatures).map(async ([slot, category]) => {
+      const signer = findDefaultCertificateSigner(candidates, category, campus);
+      if (!signer) {
+        throw new HttpsError("failed-precondition", `No se pudo determinar la firma de la categoría «${getSignerCategoryLabel(category)}» en la plantilla «${template.name || "sin nombre"}». Selecciona un firmante registrado en ese espacio.`);
+      }
+      return [slot, await snapshotRegisteredSigner(signer, requestId, groupId, slot, true)];
+    })));
   }
 
   async function persistDraftSignatures(uid, key, draft) {
@@ -529,7 +579,7 @@ function createInternalCertificateHandlers({
     };
   }
 
-  async function buildGroupSnapshot({ requestId, group, order, template, signers, profileUid, key }) {
+  async function buildGroupSnapshot({ requestId, group, order, template, signers, defaultSigners, campus, profileUid, key }) {
     const slots = getTemplateSignatureSlots(template);
     const signatures = {};
     for (const [elementKey, item] of Object.entries(group.signatures)) {
@@ -539,19 +589,7 @@ function createInternalCertificateHandlers({
         if (!signerMatchesTemplateSlot(template, elementKey, signer)) {
           invalid(`El elemento de firma «${elementKey}» exige un firmante de la categoría configurada en la plantilla.`);
         }
-        const copy = await snapshotImage(
-          { dataUrl: signer.signatureDataUrl, storagePath: signer.signatureStoragePath },
-          `${STORAGE_ROOT}/requests/${requestId}/signatures/${group.id}-${elementKey}`
-        );
-        signatures[elementKey] = {
-          mode: "registered",
-          signerId: signer.id,
-          name: signer.name,
-          role: signer.role,
-          signatureUrl: copy.dataUrl || copy.storagePath ? "" : signer.signatureUrl,
-          signatureDataUrl: copy.dataUrl,
-          signatureStoragePath: copy.storagePath,
-        };
+        signatures[elementKey] = await snapshotRegisteredSigner(signer, requestId, group.id, elementKey);
       } else if (item.mode === "custom") {
         if (!item.name) invalid(`Firma personalizada «${elementKey}»: indica el nombre del firmante.`);
         let source = { dataUrl: item.imageDataUrl, storagePath: "" };
@@ -576,6 +614,7 @@ function createInternalCertificateHandlers({
         signatures[elementKey] = { mode: item.mode, signerId: "", name: "", role: "", signatureUrl: "", signatureDataUrl: "", signatureStoragePath: "" };
       }
     }
+    Object.assign(signatures, await resolveDefaultSignatures(template, group.signatures, defaultSigners, campus, requestId, group.id));
     const snapshot = {
       groupId: group.id,
       requestId,
@@ -623,6 +662,9 @@ function createInternalCertificateHandlers({
     }
 
     const [templates, signers] = await Promise.all([loadTemplates(draft.groups), loadSigners(draft.groups)]);
+    const defaultSigners = await loadDefaultSigners(draft.groups.flatMap((group) =>
+      getConfiguredDefaultSlots(templates.get(group.templateId), group.signatures).map(([, category]) => category)
+    ));
     await persistDraftSignatures(actor.uid, key, draft);
 
     const snapshots = [];
@@ -630,7 +672,7 @@ function createInternalCertificateHandlers({
     for (let index = 0; index < draft.groups.length; index += 1) {
       const group = draft.groups[index];
       const template = templates.get(group.templateId);
-      snapshots.push(await buildGroupSnapshot({ requestId, group, order: index, template, signers, profileUid: actor.uid, key }));
+      snapshots.push(await buildGroupSnapshot({ requestId, group, order: index, template, signers, defaultSigners, campus: draft.campus, profileUid: actor.uid, key }));
       group.recipients.forEach((recipient) => students.push(buildStudent({ requestId, group, recipient, template })));
     }
 
@@ -886,7 +928,8 @@ function createInternalCertificateHandlers({
     const initial = (await requestRef.get()).data();
     if (initial?.internalCertificateRequest !== true) throw new HttpsError("not-found", "No se encontró la solicitud interna.");
     const actor = await assertActor(db, requestId, initial, request.auth);
-    const group = (await groupRef.get()).data();
+    const groupSnapshot = await groupRef.get();
+    const group = groupSnapshot.data();
     if (!group) throw new HttpsError("not-found", "No se encontró el grupo de la solicitud.");
     const templateId = group.templateId;
     const templateRef = db.collection("certificateTemplates").doc(templateId);
@@ -896,7 +939,11 @@ function createInternalCertificateHandlers({
     }
     const updated = await snapshotTemplateLayout(requestId, groupId, template.data());
     const signatureSlots = [...new Set([...getTemplateSignatureSlots(template.data()), ...Object.keys(group.signatures || {})])];
-    // Los datos administrativos y los firmantes siguen siendo los de la solicitud original.
+    // La reemisión explícita puede resolver los defaults que quedaron vacíos antes de la corrección.
+    const defaultSigners = await loadDefaultSigners(getConfiguredDefaultSlots(template.data(), group.signatures).map(([, category]) => category));
+    const repairedSignatures = await resolveDefaultSignatures(template.data(), group.signatures, defaultSigners, initial.campus, requestId, groupId);
+    const repairedDefaults = Object.keys(repairedSignatures).length > 0;
+    // Las firmas que ya tienen un firmante o se eligieron manualmente conservan su snapshot.
     const nextTemplate = {
       ...updated,
       name: group.template.name,
@@ -922,12 +969,16 @@ function createInternalCertificateHandlers({
       if (!currentTemplate.updateTime?.isEqual(template.updateTime)) {
         throw new HttpsError("aborted", "La plantilla cambió durante la actualización. Vuelve a intentarlo.");
       }
+      if (repairedDefaults && !currentGroup.updateTime?.isEqual(groupSnapshot.updateTime)) {
+        throw new HttpsError("aborted", "El grupo cambió durante la actualización. Vuelve a intentarlo.");
+      }
       const revision = Number(previous.layoutRevision || 0);
-      if (previous.templateHash === templateHash) return { revision, changed: false };
+      if (!repairedDefaults && previous.templateHash === templateHash) return { revision, changed: false };
       const nextGroup = data({
         ...previous,
         template: nextTemplate,
         templateHash,
+        signatures: { ...previous.signatures, ...repairedSignatures },
         signatureSlots,
         templateVersion: template.data().updatedAt?.toMillis?.() || 0,
         layoutRevision: revision + 1,

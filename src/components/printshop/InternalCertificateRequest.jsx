@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { describeCertificateSheet } from "../../utils/certificatePage";
 import {
+  findDefaultCertificateSigner,
   getCertificateSignerTypeLabel,
   normalizeSignatureSlotCategories,
   signerMatchesSlotCategory,
@@ -1734,6 +1735,9 @@ export default function InternalCertificateRequest({
                     activeSlots.map((slot) => {
                       const sig = activeGroup.signatures?.[slot.key] || createEmptySignature("default");
                       const selectedSigner = sig.mode === "registered" ? signerById.get(sig.signerId) : null;
+                      const defaultSigner = sig.mode === "default" && slot.category
+                        ? findDefaultCertificateSigner([...signerById.values()], slot.category, draft.campus)
+                        : null;
                       const signatureImage = selectedSigner
                         ? selectedSigner.signatureDataUrl || selectedSigner.signatureUrl
                         : sig.mode === "custom" ? sig.imageDataUrl : "";
@@ -1864,7 +1868,11 @@ export default function InternalCertificateRequest({
 
                           {sig.mode === "default" && (
                             <div className="internal-cert-muted">
-                              Se utilizará la firma predeterminada configurada en la plantilla.
+                              {defaultSigner
+                                ? `Se utilizará la firma de ${defaultSigner.name} (${getCertificateSignerTypeLabel(slot.category)}).`
+                                : slot.category
+                                  ? `Selecciona un firmante registrado si no hay un único firmante de la categoría ${getCertificateSignerTypeLabel(slot.category)} para este plantel.`
+                                  : "Se utilizará la firma predeterminada de la plantilla."}
                             </div>
                           )}
 
