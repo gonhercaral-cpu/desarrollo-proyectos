@@ -18959,10 +18959,13 @@ function RequestDetailCard({
     dueDate: request.dueDate || request.requestedDeliveryDate,
     createdAt: request.createdAt,
   });
-  const activeCertificateStudents = students.filter((student) => {
+  function isActiveCertificateStudent(student) {
     const certificate = getGeneratedCertificateRecordForStudent(student);
-    return normalizeCertificateStatus(student.status) !== "Cancelado" && certificate?.status !== "Cancelado";
-  });
+    return normalizeCertificateStatus(student.status) !== "Cancelado"
+      && certificate?.status !== "Cancelado" && certificate?.active !== false && certificate?.deleted !== true;
+  }
+
+  const activeCertificateStudents = students.filter(isActiveCertificateStudent);
   const selectedIds = certificateSelection?.requestId === request.id ? certificateSelection.ids : [];
   const selectedRecipients = activeCertificateStudents.filter((student) => selectedIds.includes(student.id));
   const recipientActionsBusy = bulkCertificateWorking || Boolean(studentActionId || generatingStudentId) || savingStudents;
@@ -19079,7 +19082,7 @@ function RequestDetailCard({
     }
   }
 
-  async function generateRecipientPdfs(ids) {
+  async function generateRecipientPdfs(ids, { pendingOnly = false } = {}) {
     const requestRef = doc(db, "printRequests", request.id);
     const selected = new Set(ids);
     const readRequest = async () => {
@@ -19090,7 +19093,9 @@ function RequestDetailCard({
 
     setBulkCertificateMessage("Preparando los folios y PDF de la selección…");
     const before = await readRequest();
-    const pending = normalizeRequestStudents(before.students).filter((student) => selected.has(student.id) && !student.certificateFolio);
+    const pending = normalizeRequestStudents(before.students).filter((student) =>
+      selected.has(student.id) && !student.certificateFolio && (isActiveCertificateStudent(student) || !pendingOnly)
+    );
     if (pending.length) {
       const studentIds = pending.map((student) => student.id);
       if (internal) await generateInternalCertificateFolios({ requestId: request.id, studentIds });
@@ -19098,7 +19103,10 @@ function RequestDetailCard({
     }
 
     const latest = pending.length ? await readRequest() : before;
-    const targets = normalizeRequestStudents(latest.students).filter((student) => selected.has(student.id));
+    const selectedStudents = normalizeRequestStudents(latest.students).filter((student) => selected.has(student.id));
+    const targets = pendingOnly
+      ? selectedStudents.filter((student) => isActiveCertificateStudent(student) && needsCertificateDocuments(student))
+      : selectedStudents;
     const groups = new Map();
     const failed = [];
     let completed = 0;
@@ -19122,17 +19130,19 @@ function RequestDetailCard({
           validationUrl: student.validationUrl || buildValidationUrl(student.validationCode),
         });
         await buildAndStoreStudentCertificatePdf(renderStudent, {
-          isRegeneration: Boolean(previousPath || student.pdfUrl || getCertificatePdfUrl(record)),
-          forceRegeneration: true, documentRequest,
+          isRegeneration: !pendingOnly && Boolean(previousPath || student.pdfUrl || getCertificatePdfUrl(record)),
+          forceRegeneration: !pendingOnly,
+          documentRequest,
         });
         completed += 1;
       } catch (error) {
         failed.push(`${student.name} (${error.message || "error al guardar el PDF"})`);
       }
     }
-    const missing = selected.size - targets.length;
+    const missing = selected.size - selectedStudents.length;
     setBulkCertificateMessage([
-      `${completed} PDF(s) listos. Los folios existentes se conservaron.`,
+      pendingOnly && !targets.length ? "Los destinatarios activos ya tienen folio, QR y PDF."
+        : `${completed} PDF(s) listos. Los folios existentes se conservaron.`,
       failed.length ? `Pendientes de reintentar: ${failed.slice(0, 5).join(", ")}${failed.length > 5 ? ` y ${failed.length - 5} más` : ""}.` : "",
       missing ? `${missing} persona(s) ya no están en la solicitud.` : "",
     ].filter(Boolean).join(" "));
@@ -19150,6 +19160,20 @@ function RequestDetailCard({
     }
   }
 
+  async function generateAllRecipientDocuments() {
+    if (!canGenerateAllHere || generateAllDisabled) return;
+    await runWithCertificateStages(async () => {
+      setBulkCertificateWorking(true);
+      try {
+        await generateRecipientPdfs(activeCertificateStudents.map((student) => student.id), { pendingOnly: true });
+      } catch (error) {
+        setBulkCertificateMessage(error.message || "No se pudieron generar los folios y PDF del lote.");
+      } finally {
+        setBulkCertificateWorking(false);
+      }
+    });
+  }
+
   function getGeneratedCertificateRecordForStudent(student) {
     return (generatedCertificates || []).find(
       (certificate) =>
@@ -19162,12 +19186,17 @@ function RequestDetailCard({
     ) || null;
   }
 
-  const certificateStudentsMissingPdf = certificateStudentsWithFolios.filter(
-    (student) => {
-      const certificate = getGeneratedCertificateRecordForStudent(student);
-      return !getCertificatePdfUrl(certificate) && !getCertificatePdfStoragePath(certificate);
-    }
-  );
+  function hasSavedCertificatePdf(student) {
+    const certificate = getGeneratedCertificateRecordForStudent(student);
+    return Boolean(getCertificatePdfUrl(certificate) || getCertificatePdfStoragePath(certificate)
+      || getCertificatePdfUrl(student) || getCertificatePdfStoragePath(student));
+  }
+
+  function needsCertificateDocuments(student) {
+    return !student.certificateFolio || !student.validationCode || !hasSavedCertificatePdf(student);
+  }
+
+  const certificateStudentsMissingPdf = certificateStudentsWithFolios.filter((student) => !hasSavedCertificatePdf(student));
 
   function canRegenerateInternalStudent(student, certificate = getGeneratedCertificateRecordForStudent(student)) {
     return internal && student.status !== "Cancelado" && certificate?.deleted !== true &&
@@ -19327,7 +19356,13 @@ function RequestDetailCard({
       student,
       preferStored: false,
       buildPdfBlob: () => documentRequest
-        ? buildDetachedCertificatePdfBlob({ request: renderRequest, student: internal ? addInternalStudentQr(student) : student })
+        ? buildDetachedCertificatePdfBlob({
+            request: renderRequest,
+            student: internal ? addInternalStudentQr(student) : student,
+            principalSigner: internal ? null : selectedPrincipalSigner,
+            teacherSigner: internal ? null : selectedTeacherSigner,
+            certificateTemplate: internal ? null : selectedCertificateTemplate,
+          })
         : buildCertificatePdfBlobFromElement(element),
     });
     const pdfBlob = pdfDocument.blob;
@@ -19740,9 +19775,9 @@ function RequestDetailCard({
     ? `${students.length} ${students.length === 1 ? "destinatario" : "destinatarios"} · ${internalGroups?.length ? `${internalGroups.length} grupos` : "Configuración por grupo"}`
     : `${students.length} ${students.length === 1 ? "alumno" : "alumnos"} · ${studentListComplete ? "Lista completa" : "Lista incompleta"} · ${studentSummary.printed} impresos / ${studentSummary.digital} digitales`;
 
-  const canGenerateAllHere = Boolean(canGenerateFolios && students.length && effectiveStatus !== "Cancelada");
-  const generateAllDisabled = savingStudents || Boolean(generatingStudentId || studentActionId) || bulkCertificateWorking ||
-    !studentListComplete || students.every((student) => Boolean(student.certificateFolio));
+  const canGenerateAllHere = Boolean(canGenerateFolios && activeCertificateStudents.length && effectiveStatus !== "Cancelada");
+  const generateAllDisabled = recipientActionsBusy || !canRenderDocuments || !studentListComplete ||
+    !activeCertificateStudents.some(needsCertificateDocuments);
   const printAllDisabled = bulkCertificateWorking || Boolean(generatingStudentId || studentActionId) || !canPrintAllCertificates;
   const zipDisabled = bulkCertificateWorking || Boolean(studentActionId) || hasPendingRegeneration || !canRenderDocuments || !canGenerateFolios || certificateStudentsWithFolios.length === 0;
   const deliveryListDisabled = bulkCertificateWorking || Boolean(studentActionId) || !canGenerateFolios || activeCertificateStudents.length === 0;
@@ -20757,8 +20792,8 @@ function RequestDetailCard({
               <section className="md-panel rd-quick" id={`${detailTabId}-quick`} tabIndex={-1} aria-labelledby={`${detailTabId}-actions`}>
                 <PanelHeader Icon={PrintshopIcon} id={`${detailTabId}-actions`} icon="trend" title="Acciones rápidas" description="" />
                 <div className="rd-action-buttons">
-                  <button type="button" className="md-button" aria-describedby={bulkDisabledReason ? `${detailTabId}-action-note` : undefined} disabled={!canGenerateAllHere || generateAllDisabled} onClick={() => onGenerateAllStudentFolios()}>
-                    <PrintshopIcon name="users" />{generatingStudentId === "all" ? "Generando…" : "Generar folios para todos"}
+                  <button type="button" className="md-button" aria-describedby={bulkDisabledReason ? `${detailTabId}-action-note` : undefined} disabled={!canGenerateAllHere || generateAllDisabled} onClick={generateAllRecipientDocuments}>
+                    <PrintshopIcon name="users" />{generatingStudentId === "all" ? "Generando…" : "Generar folios y PDF para todos"}
                   </button>
                   <button type="button" className="md-button" aria-describedby={bulkDisabledReason ? `${detailTabId}-action-note` : undefined} disabled={printAllDisabled} onClick={() => openCertificatesPrintPdf({ print: true })}>
                     <PrintshopIcon name="printshop" />Imprimir todos
