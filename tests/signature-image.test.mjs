@@ -3,8 +3,12 @@ import test from "node:test";
 
 import {
   DEFAULT_SIGNATURE_SETTINGS,
+  SIGNATURE_EXPORT_MAX_BYTES,
+  SIGNATURE_MAX_OUTPUT_PIXELS,
+  SIGNATURE_MAX_OUTPUT_SIDE,
   createSignatureProcessor,
   inspectSignatureBytes,
+  normalizeSignatureInkColor,
   normalizeSignatureSettings,
 } from "../src/utils/signatureImage.js";
 import {
@@ -363,7 +367,7 @@ test("el PNG confirmado 2000x1000 se sube tal cual y los demás se normalizan si
   assert.equal(same.reprocessed, false);
   assert.equal(processed, 0);
 
-  const raw = new Blob([pngBytes(800, 300)], { type: "image/png" });
+  const raw = new Blob([pngBytes(5000, 3000)], { type: "image/png" });
   const normalized = await prepareSignatureForUpload(raw, { createProcessor });
   assert.notEqual(normalized.blob, raw);
   assert.equal(normalized.reprocessed, true);
@@ -376,11 +380,11 @@ test("la persistencia rechaza archivos no PNG/JPG/WEBP y salidas inválidas", as
   await assert.rejects(prepareSignatureForUpload(fake), { code: "format" });
   const badOutput = () => ({
     load: async () => {},
-    render: async () => ({ blob: new Blob([pngBytes(10, 10)]) }),
+    render: async () => ({ blob: new Blob([pngBytes(4096, 4096)]) }),
     dispose: () => {},
   });
   await assert.rejects(
-    prepareSignatureForUpload(new Blob([pngBytes(800, 300)]), { createProcessor: badOutput }),
+    prepareSignatureForUpload(new Blob([pngBytes(5000, 3000)]), { createProcessor: badOutput }),
     { code: "output" }
   );
 });
@@ -414,7 +418,15 @@ test("solo un rechazo definitivo de Firestore permite limpiar el PNG nuevo", () 
 test("la persistencia rechaza PNG procesados de más de 2 MB", async () => {
   const big = new Uint8Array(2 * 1024 * 1024 + 1);
   big.set(pngBytes(2000, 1000));
-  await assert.rejects(prepareSignatureForUpload(new Blob([big], { type: "image/png" })), { code: "output-too-large" });
+  const bigProcessor = () => ({
+    load: async () => {},
+    render: async () => ({ blob: new Blob([big], { type: "image/png" }) }),
+    dispose: () => {},
+  });
+  await assert.rejects(
+    prepareSignatureForUpload(new Blob([big], { type: "image/png" }), { createProcessor: bigProcessor }),
+    { code: "output-too-large" }
+  );
   const ok = new Uint8Array(2 * 1024 * 1024);
   ok.set(pngBytes(2000, 1000));
   assert.equal((await prepareSignatureForUpload(new Blob([ok], { type: "image/png" }))).reprocessed, false);
@@ -511,4 +523,187 @@ test("imágenes grandes se reducen al tamaño de trabajo", async () => {
   const info = await engine.load(pngBytes(5000, 100));
   assert.equal(info.width, 4096);
   assert.equal(info.originalWidth, 5000);
+});
+
+// --- Color de tinta, dimensiones de salida y persistencia con dimensiones reales --------
+
+test("normalizeSignatureInkColor acepta presets y hex canónico en minúsculas", () => {
+  for (const v of ["original", "black", "blue", "white"]) assert.equal(normalizeSignatureInkColor(v), v);
+  assert.equal(normalizeSignatureInkColor("#AABBCC"), "#aabbcc");
+  assert.equal(normalizeSignatureInkColor(" #1A2 "), "#11aa22");
+  for (const bad of ["red", "#12345", "#gggggg", "toString", "constructor", null, 7]) {
+    assert.equal(normalizeSignatureInkColor(bad), "original", String(bad));
+  }
+  assert.equal(normalizeSignatureSettings({ inkColor: "#FF0000" }).inkColor, "#ff0000");
+});
+
+test("tinta blanca y hex recolorean conservando el alfa", () => {
+  const i = (150 * 600 + 300) * 4;
+  const white = applyInkAdjustments(paperWithStroke(), { inkColor: "white" });
+  assert.deepEqual([...white.image.data.slice(i, i + 4)], [255, 255, 255, 255]);
+  assert.equal(white.empty, false, "el vacío depende de la cobertura, no del color");
+  const custom = applyInkAdjustments(paperWithStroke(), { inkColor: "#336699" }).image;
+  assert.deepEqual([...custom.data.slice(i, i + 3)], [0x33, 0x66, 0x99]);
+  assert.equal(alphaAt(custom, 0, 0), 0, "el papel sigue siendo transparente");
+});
+
+test("tinta blanca sobre PNG transparente se detecta por alfa, con bordes antialias", () => {
+  const image = createImage(300, 150);
+  for (let x = 50; x < 250; x += 1) {
+    for (let t = -2; t <= 2; t += 1) {
+      const a = Math.abs(t) === 2 ? 90 : 255;
+      setPixel(image, x, 75 + t, [255, 255, 255, a]);
+    }
+  }
+  const result = applyInkAdjustments(image, { inkColor: "original" });
+  assert.equal(result.empty, false);
+  assert.equal(alphaAt(result.image, 150, 75), 255);
+  assert.ok(alphaAt(result.image, 150, 77) > 0 && alphaAt(result.image, 150, 77) < 255, "antialias conservado");
+  const o = (75 * 300 + 150) * 4;
+  assert.deepEqual([...result.image.data.slice(o, o + 3)], [255, 255, 255]);
+  assert.equal(alphaAt(result.image, 10, 10), 0);
+});
+
+test("papel blanco opaco con esquinas transparentes no se convierte en tinta", () => {
+  const image = createImage(200, 100);
+  image.data.fill(255);
+  for (let y = 0; y < 20; y += 1) for (let x = 0; x < 20; x += 1) setPixel(image, x, y, [255, 255, 255, 0]);
+  assert.equal(applyInkAdjustments(image, {}).empty, true);
+});
+
+test("normaliza outputWidth/outputHeight: enteros, 1..4096 y máximo 8 Mpx", () => {
+  assert.equal(SIGNATURE_MAX_OUTPUT_SIDE, 4096);
+  assert.equal(SIGNATURE_MAX_OUTPUT_PIXELS, 8_000_000);
+  const s = normalizeSignatureSettings({});
+  assert.deepEqual([s.outputWidth, s.outputHeight], [2000, 1000]);
+  const odd = normalizeSignatureSettings({ outputWidth: 999.6, outputHeight: -5 });
+  assert.deepEqual([odd.outputWidth, odd.outputHeight], [1000, 1]);
+  const big = normalizeSignatureSettings({ outputWidth: 99999, outputHeight: 4096 });
+  assert.ok(big.outputWidth <= 4096 && big.outputHeight <= 4096);
+  assert.ok(big.outputWidth * big.outputHeight <= SIGNATURE_MAX_OUTPUT_PIXELS);
+  assert.ok(Number.isInteger(big.outputWidth) && Number.isInteger(big.outputHeight));
+  const junk = normalizeSignatureSettings({ outputWidth: "abc", outputHeight: NaN });
+  assert.deepEqual([junk.outputWidth, junk.outputHeight], [2000, 1000]);
+});
+
+test("exporta con dimensiones exactas y la vista previa conserva relación sin superar la salida", async () => {
+  const processor = createSignatureProcessor({ createWorker: () => null, codec: fakeCodec(paperWithStroke()) });
+  await processor.load(new Blob([pngBytes(600, 300)], { type: "image/png" }));
+  const settings = { ...DEFAULT_SIGNATURE_SETTINGS, outputWidth: 900, outputHeight: 1200 };
+  const exported = await processor.render(settings, { exportPng: true });
+  assert.deepEqual([exported.blob.width, exported.blob.height], [900, 1200]);
+  const preview = await processor.render(settings);
+  assert.deepEqual([preview.blob.width, preview.blob.height], [750, 1000]);
+  const small = await processor.render({ ...settings, outputWidth: 300, outputHeight: 100 });
+  assert.deepEqual([small.blob.width, small.blob.height], [300, 100]);
+  const wide = await processor.render({ ...settings, outputWidth: 4000, outputHeight: 1000 });
+  assert.deepEqual([wide.blob.width, wide.blob.height], [1000, 250]);
+  processor.dispose();
+});
+
+test("el contenido no se deforma al cambiar la relación de salida", () => {
+  const { image: adjusted, inkBounds } = applyInkAdjustments(paperWithStroke(), {});
+  const crop = { ...inkBounds };
+  const ratio = (img) => {
+    let x0 = img.width; let x1 = -1; let y0 = img.height; let y1 = -1;
+    for (let y = 0; y < img.height; y += 1) {
+      for (let x = 0; x < img.width; x += 1) {
+        if (alphaAt(img, x, y) > 128) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+      }
+    }
+    return (x1 - x0) / (y1 - y0);
+  };
+  const wide = ratio(composeSignature(adjusted, { crop }, { outWidth: 2000, outHeight: 1000 }).image);
+  const square = ratio(composeSignature(adjusted, { crop }, { outWidth: 1000, outHeight: 1000 }).image);
+  assert.ok(Math.abs(wide - square) / wide < 0.03);
+});
+
+test("la advertencia de nitidez usa la salida real", () => {
+  const { image: adjusted } = applyInkAdjustments(paperWithStroke(), {});
+  const small = composeSignature(adjusted, { outputWidth: 600, outputHeight: 300 }, { outWidth: 600, outHeight: 300 });
+  const large = composeSignature(adjusted, { outputWidth: 4096, outputHeight: 1953 }, { outWidth: 1000, outHeight: 500 });
+  assert.equal(small.lowResolution, false);
+  assert.equal(large.lowResolution, true);
+});
+
+test("el PNG confirmado conserva sus dimensiones y guarda ratio real y 2:1 normalizado", async () => {
+  const noProcessor = () => { throw new Error("no debe reprocesar"); };
+  for (const [w, h] of [[1200, 1200], [4096, 1000], [2000, 1000]]) {
+    const file = new Blob([pngBytes(w, h)], { type: "image/png" });
+    const prepared = await prepareSignatureForUpload(file, { createProcessor: noProcessor });
+    assert.equal(prepared.blob, file);
+    assert.deepEqual([prepared.naturalWidth, prepared.naturalHeight], [w, h]);
+    assert.equal(prepared.aspectRatio, w / h);
+    assert.equal(prepared.normalizedAspectRatio, 2);
+    const fields = buildSignatureImageFields({ prepared, signatureUrl: "u", storagePath: "p" });
+    assert.equal(fields.aspectRatio, w / h);
+    assert.equal(fields.normalizedAspectRatio, 2);
+  }
+});
+
+test("PNG fuera de límites se normaliza y un procesado fuera de límites se rechaza", async () => {
+  let rendered = 0;
+  const createProcessor = () => ({
+    load: async () => {},
+    render: async () => { rendered += 1; return { blob: new Blob([pngBytes(2000, 1000)], { type: "image/png" }) }; },
+    dispose: () => {},
+  });
+  const prepared = await prepareSignatureForUpload(new Blob([pngBytes(4096, 4096)]), { createProcessor });
+  assert.equal(rendered, 1);
+  assert.deepEqual([prepared.naturalWidth, prepared.naturalHeight], [2000, 1000]);
+  const tooBigOut = () => ({
+    load: async () => {},
+    render: async () => ({ blob: new Blob([pngBytes(4096, 4096)], { type: "image/png" }) }),
+    dispose: () => {},
+  });
+  await assert.rejects(
+    prepareSignatureForUpload(new Blob([pngBytes(5000, 3000)]), { createProcessor: tooBigOut }),
+    { code: "output" }
+  );
+});
+
+test("un PNG de más de 2 MB con dimensiones permitidas falla explícitamente y nunca se reescala", async () => {
+  const big = new Uint8Array(2 * 1024 * 1024 + 10);
+  big.set(pngBytes(1500, 1500));
+  let rendered = 0;
+  const createProcessor = () => ({
+    load: async () => {},
+    render: async () => { rendered += 1; return { blob: new Blob([pngBytes(2000, 1000)], { type: "image/png" }) }; },
+    dispose: () => {},
+  });
+  await assert.rejects(
+    prepareSignatureForUpload(new Blob([big], { type: "image/png" }), { createProcessor }),
+    (error) => error.code === "output-too-large" && /2 MB/.test(error.message)
+  );
+  assert.equal(rendered, 0);
+});
+
+test("un JPEG/WebP heredado sigue normalizándose a 2000x1000", async () => {
+  const jpeg = new Uint8Array(64);
+  jpeg.set([0xff, 0xd8, 0xff, 0xc0, 0, 17, 8, 0x01, 0xf4, 0x03, 0x20, 3]);
+  let rendered = 0;
+  const createProcessor = () => ({
+    load: async () => {},
+    render: async () => { rendered += 1; return { blob: new Blob([pngBytes(2000, 1000)], { type: "image/png" }) }; },
+    dispose: () => {},
+  });
+  const prepared = await prepareSignatureForUpload(new Blob([jpeg], { type: "image/jpeg" }), { createProcessor });
+  assert.equal(rendered, 1);
+  assert.equal(prepared.reprocessed, true);
+});
+
+test("engine.render exportPng rechaza antes de confirmar un PNG de más de 2 MB; la vista previa no", async () => {
+  assert.equal(SIGNATURE_EXPORT_MAX_BYTES, 2 * 1024 * 1024);
+  const codec = {
+    decode: async () => paperWithStroke(),
+    encode: async (out) => ({ ...out, size: SIGNATURE_EXPORT_MAX_BYTES + 1 }),
+  };
+  const processor = createSignatureProcessor({ createWorker: () => null, codec });
+  await processor.load(new Blob([pngBytes(600, 300)], { type: "image/png" }));
+  await assert.rejects(
+    processor.render({ ...DEFAULT_SIGNATURE_SETTINGS, outputWidth: 3000, outputHeight: 1500 }, { exportPng: true }),
+    (error) => error.code === "output-too-large" && /2 MB/.test(error.message)
+  );
+  assert.equal((await processor.render(DEFAULT_SIGNATURE_SETTINGS)).blob.width, 1000);
+  processor.dispose();
 });
