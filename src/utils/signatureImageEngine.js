@@ -3,16 +3,15 @@
 // inyectable para poder probarlo en Node sin navegador.
 
 import {
+  SIGNATURE_EXPORT_MAX_BYTES,
+  SIGNATURE_EXPORT_TOO_LARGE_MESSAGE,
   SIGNATURE_MAX_BYTES,
-  SIGNATURE_OUTPUT_HEIGHT,
-  SIGNATURE_OUTPUT_WIDTH,
-  SIGNATURE_PREVIEW_HEIGHT,
   SIGNATURE_PREVIEW_SOURCE_MAX_SIDE,
-  SIGNATURE_PREVIEW_WIDTH,
   SIGNATURE_WORKING_MAX_SIDE,
   SignatureImageError,
   applyInkAdjustments,
   composeSignature,
+  computePreviewSize,
   inspectSignatureBytes,
   limitImageSide,
   normalizeSignatureSettings,
@@ -70,12 +69,19 @@ export function createSignatureEngine({ decode, encode }) {
         inkCache[key] = { signature, ...applyInkAdjustments(source, settings) };
       }
       const { image: adjusted, inkBounds, empty: noInk } = inkCache[key];
+      const target = exportPng
+        ? { width: settings.outputWidth, height: settings.outputHeight }
+        : computePreviewSize(settings.outputWidth, settings.outputHeight);
       const { image, lowResolution, empty: composedEmpty } = composeSignature(adjusted, settings, {
-        outWidth: exportPng ? SIGNATURE_OUTPUT_WIDTH : SIGNATURE_PREVIEW_WIDTH,
-        outHeight: exportPng ? SIGNATURE_OUTPUT_HEIGHT : SIGNATURE_PREVIEW_HEIGHT,
+        outWidth: target.width,
+        outHeight: target.height,
         fullScaleSource: full,
       });
       const blob = await encode(image);
+      // La exportación se rechaza antes de confirmar: nunca se reescala en silencio.
+      if (exportPng && blob.size > SIGNATURE_EXPORT_MAX_BYTES) {
+        throw new SignatureImageError("output-too-large", SIGNATURE_EXPORT_TOO_LARGE_MESSAGE);
+      }
       return { blob, inkBounds, lowResolution, empty: noInk || composedEmpty };
     },
 

@@ -6,8 +6,16 @@ export const SIGNATURE_OUTPUT_WIDTH = 2000;
 export const SIGNATURE_OUTPUT_HEIGHT = 1000;
 export const SIGNATURE_PREVIEW_WIDTH = 1000;
 export const SIGNATURE_PREVIEW_HEIGHT = 500;
+// Lado máximo de la vista previa: conserva la relación de la salida con resolución acotada.
+export const SIGNATURE_PREVIEW_MAX_SIDE = 1000;
+export const SIGNATURE_MAX_OUTPUT_SIDE = 4096;
+export const SIGNATURE_MAX_OUTPUT_PIXELS = 8_000_000;
 
 export const SIGNATURE_MAX_BYTES = 5 * 1024 * 1024;
+// Tope del PNG exportado/persistido (las firmas se copian a solicitudes con este límite).
+export const SIGNATURE_EXPORT_MAX_BYTES = 2 * 1024 * 1024;
+export const SIGNATURE_EXPORT_TOO_LARGE_MESSAGE =
+  "La firma exportada pesa más de 2 MB. Reduce las dimensiones de salida, quita el fondo, recorta o usa una imagen más sencilla.";
 export const SIGNATURE_MAX_SIDE = 8000;
 export const SIGNATURE_MAX_PIXELS = 24_000_000;
 // Tope de trabajo: la imagen decodificada se reduce a este lado máximo antes de editarla.
@@ -20,7 +28,11 @@ export const SIGNATURE_LOW_RESOLUTION_FACTOR = 1.5;
 const INK_COLORS = {
   black: [0, 0, 0],
   blue: [18, 52, 168],
+  white: [255, 255, 255],
 };
+
+const HEX_COLOR = /^#([0-9a-f]{6})$/;
+const SHORT_HEX_COLOR = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/;
 
 export const DEFAULT_SIGNATURE_SETTINGS = Object.freeze({
   crop: Object.freeze({ x: 0, y: 0, width: 1, height: 1 }),
@@ -35,6 +47,8 @@ export const DEFAULT_SIGNATURE_SETTINGS = Object.freeze({
   scale: 100,
   offsetX: 0,
   offsetY: 0,
+  outputWidth: SIGNATURE_OUTPUT_WIDTH,
+  outputHeight: SIGNATURE_OUTPUT_HEIGHT,
   erase: Object.freeze([]),
 });
 
@@ -51,6 +65,43 @@ const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 function finite(value, fallback) {
   const number = Number(value);
   return Number.isFinite(number) ? number : fallback;
+}
+
+/** "original" | "black" | "blue" | "white" | "#rrggbb" (minúsculas); cualquier otro valor → "original". */
+export function normalizeSignatureInkColor(value) {
+  if (typeof value !== "string") return "original";
+  const text = value.trim().toLowerCase();
+  if (text === "original" || Object.hasOwn(INK_COLORS, text)) return text;
+  const short = SHORT_HEX_COLOR.exec(text);
+  if (short) return `#${short[1]}${short[1]}${short[2]}${short[2]}${short[3]}${short[3]}`;
+  return HEX_COLOR.test(text) ? text : "original";
+}
+
+function inkTint(inkColor) {
+  if (Object.hasOwn(INK_COLORS, inkColor)) return INK_COLORS[inkColor];
+  const match = HEX_COLOR.exec(inkColor);
+  if (!match) return null;
+  const n = parseInt(match[1], 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+/** Enteros 1..4096 por lado y ≤ 8 Mpx; si excede, se reduce conservando la relación. */
+export function normalizeSignatureOutputSize(width, height) {
+  const side = (value, fallback) => Math.round(clamp(finite(value, fallback), 1, SIGNATURE_MAX_OUTPUT_SIDE));
+  let w = side(width, SIGNATURE_OUTPUT_WIDTH);
+  let h = side(height, SIGNATURE_OUTPUT_HEIGHT);
+  if (w * h > SIGNATURE_MAX_OUTPUT_PIXELS) {
+    const k = Math.sqrt(SIGNATURE_MAX_OUTPUT_PIXELS / (w * h));
+    w = Math.max(1, Math.floor(w * k));
+    h = Math.max(1, Math.floor(h * k));
+  }
+  return { width: w, height: h };
+}
+
+/** Vista previa con la relación de la salida, lado mayor ≤ 1000 y nunca mayor que la salida. */
+export function computePreviewSize(outWidth, outHeight) {
+  const k = Math.min(1, SIGNATURE_PREVIEW_MAX_SIDE / Math.max(outWidth, outHeight));
+  return { width: Math.max(1, Math.round(outWidth * k)), height: Math.max(1, Math.round(outHeight * k)) };
 }
 
 // ---------------------------------------------------------------------------
@@ -195,7 +246,7 @@ export function normalizeSignatureSettings(input = {}) {
     budget -= points.length;
     erase.push({ points, radius: clamp(finite(stroke.radius, 0.01), 0.0005, 0.25) });
   }
-  const ink = ["original", "black", "blue"].includes(source.inkColor) ? source.inkColor : "original";
+  const output = normalizeSignatureOutputSize(source.outputWidth, source.outputHeight);
   const rotation = finite(source.rotation, 0);
   return {
     crop: { x, y, width, height },
@@ -206,10 +257,12 @@ export function normalizeSignatureSettings(input = {}) {
     sensitivity: clamp(finite(source.sensitivity, 50), 0, 100),
     intensity: clamp(finite(source.intensity, 50), 0, 100),
     noise: clamp(finite(source.noise, 0), 0, 100),
-    inkColor: ink,
+    inkColor: normalizeSignatureInkColor(source.inkColor),
     scale: clamp(finite(source.scale, 100), 25, 200),
     offsetX: clamp(finite(source.offsetX, 0), -100, 100),
     offsetY: clamp(finite(source.offsetY, 0), -100, 100),
+    outputWidth: output.width,
+    outputHeight: output.height,
     erase,
   };
 }
@@ -427,6 +480,18 @@ function despeckle(alpha, width, height, minArea) {
   }
 }
 
+// Transparencia real (≥1 % de píxeles casi transparentes) y fuente no mayoritariamente opaca;
+// un papel opaco con esquinas transparentes sigue tratándose por luminancia.
+function detectAlphaCoverage(data, total) {
+  let transparent = 0;
+  let opaque = 0;
+  for (let i = 3; i < data.length; i += 4) {
+    if (data[i] < 16) transparent += 1;
+    else if (data[i] > 200) opaque += 1;
+  }
+  return transparent >= total * 0.01 && opaque < total * 0.5;
+}
+
 /**
  * Aplica borrado, brillo/contraste, eliminación de fondo, ruido, intensidad y color de tinta.
  * Devuelve la imagen procesada y los límites de tinta normalizados a la fuente.
@@ -437,6 +502,10 @@ export function applyInkAdjustments(source, settingsInput) {
   const total = width * height;
   const erased = eraseMask(width, height, s.erase);
 
+  // Fuente con transparencia real (p. ej. tinta blanca sobre PNG transparente): la cobertura sale del
+  // alfa, no de la luminancia, que sobre papel blanco la haría desaparecer.
+  const alphaMode = detectAlphaCoverage(source.data, total);
+
   const brightnessShift = s.brightness * 1.275;
   const contrastFactor = 1 + s.contrast / 100;
   const rgb = new Float32Array(total * 3);
@@ -446,7 +515,7 @@ export function applyInkAdjustments(source, settingsInput) {
     const a = source.data[i + 3] / 255;
     for (let c = 0; c < 3; c += 1) {
       // Sobre blanco para que los píxeles transparentes no aporten color residual.
-      const flat = source.data[i + c] * a + 255 * (1 - a);
+      const flat = alphaMode ? source.data[i + c] : source.data[i + c] * a + 255 * (1 - a);
       rgb[p * 3 + c] = clamp((flat - 128) * contrastFactor + 128 + brightnessShift, 0, 255);
     }
     luma[p] = Math.round(0.299 * rgb[p * 3] + 0.587 * rgb[p * 3 + 1] + 0.114 * rgb[p * 3 + 2]);
@@ -459,6 +528,10 @@ export function applyInkAdjustments(source, settingsInput) {
   const inkAlpha = new Uint8Array(total);
   for (let p = 0; p < total; p += 1) {
     if (erased && erased[p]) continue;
+    if (alphaMode) {
+      inkAlpha[p] = Math.round(255 * (source.data[p * 4 + 3] / 255) ** gamma);
+      continue;
+    }
     const bg = background(p % width + 0.5, Math.floor(p / width) + 0.5);
     const darkness = clamp((bg - luma[p]) / bg, 0, 1);
     const t = clamp((darkness - low) / (high - low), 0, 1);
@@ -467,7 +540,7 @@ export function applyInkAdjustments(source, settingsInput) {
   if (s.noise > 0) despeckle(inkAlpha, width, height, Math.ceil((s.noise / 100) * 0.0002 * total));
 
   const out = createImage(width, height);
-  const tint = INK_COLORS[s.inkColor];
+  const tint = inkTint(s.inkColor);
   let minX = width; let minY = height; let maxX = -1; let maxY = -1;
   for (let p = 0; p < total; p += 1) {
     const i = p * 4;
@@ -479,11 +552,13 @@ export function applyInkAdjustments(source, settingsInput) {
     }
     const srcAlpha = source.data[i + 3];
     const keepPaper = !s.removeBackground;
-    const alpha = keepPaper ? (erased && erased[p] ? 0 : srcAlpha) : Math.round((ink * srcAlpha) / 255);
+    const alpha = keepPaper
+      ? (erased && erased[p] ? 0 : srcAlpha)
+      : alphaMode ? ink : Math.round((ink * srcAlpha) / 255);
     if (tint) {
       const amount = ink / 255;
       for (let c = 0; c < 3; c += 1) out.data[i + c] = keepPaper ? 255 * (1 - amount) + tint[c] * amount : tint[c];
-    } else if (keepPaper || ink === 0) {
+    } else if (keepPaper || ink === 0 || alphaMode) {
       for (let c = 0; c < 3; c += 1) out.data[i + c] = rgb[p * 3 + c];
     } else {
       // Quita la mezcla con el papel en bordes suaves para evitar halos claros.
@@ -560,7 +635,7 @@ export function composeSignature(adjusted, settingsInput, { outWidth, outHeight,
   const refCropW = Math.max(1, s.crop.width * reference.width);
   const refCropH = Math.max(1, s.crop.height * reference.height);
   const exportLayout = computeLayout(
-    refCropW, refCropH, s.rotation, s.scale, SIGNATURE_OUTPUT_WIDTH, SIGNATURE_OUTPUT_HEIGHT
+    refCropW, refCropH, s.rotation, s.scale, s.outputWidth, s.outputHeight
   );
   return {
     image: canvas,

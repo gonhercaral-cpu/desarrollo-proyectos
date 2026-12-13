@@ -2,9 +2,13 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom";
 import {
   DEFAULT_SIGNATURE_SETTINGS,
+  SIGNATURE_MAX_OUTPUT_SIDE,
+  SIGNATURE_OUTPUT_HEIGHT,
+  SIGNATURE_OUTPUT_WIDTH,
   createSignatureProcessor,
 } from "../../utils/signatureImage";
 import {
+  DEFAULT_CUSTOM_INK_COLOR,
   FULL_CROP,
   SIGNATURE_EDITOR_ALLOWED_TYPES,
   SIGNATURE_HISTORY_LIMIT,
@@ -19,18 +23,25 @@ import {
   buildExportSignatureFileName,
   clamp,
   cloneSignatureSettings,
+  computePreviewFrameSize,
   createAutoEnhanceSettings,
   createBoundedSignatureBlobCache,
   createDefaultEditorSettings,
   createOriginalSignatureSettings,
+  formatAspectRatio,
   formatEditorBytes,
   formatEditorDimensions,
   getCroppedDimensions,
   isFullCrop,
+  isHexInkColor,
+  isLightInkColor,
   isValidInkBounds,
   loadSignatureSourceBlob,
   normalizeCrop,
   normalizeRotation,
+  parseHexColorInput,
+  resolveInitialOutputDimensions,
+  validateOutputDimensions,
   validateSignatureUploadFile,
 } from "./signatureEditorHelpers";
 import "./SignatureEditorModal.css";
@@ -461,24 +472,44 @@ function EraserOverlay({ strokes, brushSize, onCommitStroke }) {
   );
 }
 
-function PrintPreviewSample({ previewUrl, signerName, signerRole, empty }) {
+function PrintPreviewSample({
+  previewUrl,
+  signerName,
+  signerRole,
+  empty,
+  outputWidth,
+  outputHeight,
+  darkSurface,
+}) {
+  const ratioLabel = formatAspectRatio(outputWidth, outputHeight);
+  const slotSize = computePreviewFrameSize(outputWidth, outputHeight, 240, 140);
+
   return (
-    <section className="sig-ed-doc-sample" aria-label="Vista previa de impresión en proporción 2 a 1">
+    <section
+      className="sig-ed-doc-sample"
+      aria-label={`Vista previa de impresión en PNG ${outputWidth} por ${outputHeight} píxeles (${ratioLabel})`}
+    >
       <div className="sig-ed-doc-sample-head">
         <span>
           <EditorIcon name="document" />
           Vista previa de impresión
         </span>
-        <small>Proporción 2:1</small>
+        <small>
+          PNG · {formatEditorDimensions(outputWidth, outputHeight)} ({ratioLabel})
+        </small>
       </div>
-      <div className="sig-ed-doc-sheet">
+      <div className={`sig-ed-doc-sheet${darkSurface ? " is-dark-surface" : ""}`}>
         <div className="sig-ed-doc-lines" aria-hidden="true">
           <span className="is-short" />
           <span />
           <span className="is-mid" />
         </div>
         <div className="sig-ed-doc-signature-block">
-          <div className="sig-ed-doc-slot" data-empty={!previewUrl || empty}>
+          <div
+            className="sig-ed-doc-slot"
+            data-empty={!previewUrl || empty}
+            style={{ width: `${slotSize.width}px`, height: `${slotSize.height}px` }}
+          >
             {previewUrl && !empty ? (
               <img
                 src={previewUrl}
@@ -529,19 +560,34 @@ export default function SignatureEditorModal({
   const blobCacheRef = useRef(createBoundedSignatureBlobCache());
   const confirmingRef = useRef(false);
 
-  const initialDefaults = useMemo(
-    () => createDefaultEditorSettings(DEFAULT_SIGNATURE_SETTINGS),
-    []
-  );
-
   // Fuente inicial y activa estables durante la sesión (sin recargas por re-renders del padre).
   const [initialSource] = useState(() => ({
     id: 1,
     file: source?.file || null,
     dataUrl: source?.dataUrl || "",
     url: source?.url || "",
+    preserveOutputDimensions: Boolean(source?.preserveOutputDimensions),
     fileName: source?.fileName || source?.file?.name || signerName || "firma",
+    outputWidth: source?.outputWidth,
+    outputHeight: source?.outputHeight,
+    naturalWidth: source?.naturalWidth,
+    naturalHeight: source?.naturalHeight,
+    width: source?.width,
+    height: source?.height,
   }));
+
+  const initialDefaults = useMemo(
+    () =>
+      createDefaultEditorSettings({
+        ...DEFAULT_SIGNATURE_SETTINGS,
+        ...resolveInitialOutputDimensions(initialSource),
+      }),
+    [initialSource]
+  );
+  const initialOutputDimsRef = useRef({
+    outputWidth: initialDefaults.outputWidth,
+    outputHeight: initialDefaults.outputHeight,
+  });
 
   const [activeSource, setActiveSource] = useState(initialSource);
   const [reloadAttempt, setReloadAttempt] = useState(0);
@@ -557,6 +603,12 @@ export default function SignatureEditorModal({
   });
   const [liveSettings, setLiveSettings] = useState(initialDefaults);
   const latestSettingsRef = useRef(initialDefaults);
+
+  const [lastCustomInkColor, setLastCustomInkColor] = useState(DEFAULT_CUSTOM_INK_COLOR);
+  const [hexDraft, setHexDraft] = useState(DEFAULT_CUSTOM_INK_COLOR);
+  const [hexError, setHexError] = useState("");
+  const [widthDraft, setWidthDraft] = useState(() => String(initialDefaults.outputWidth));
+  const [heightDraft, setHeightDraft] = useState(() => String(initialDefaults.outputHeight));
 
   const [mode, setMode] = useState("view"); // "view" | "crop" | "erase"
   const [cropDraft, setCropDraft] = useState(() => normalizeCrop(initialDefaults.crop));
@@ -592,6 +644,23 @@ export default function SignatureEditorModal({
   const canRedo = history.index < history.entries.length - 1;
   const hasInkBounds = isValidInkBounds(renderMeta.inkBounds);
   const croppedDims = getCroppedDimensions(sourceSize, mode === "crop" ? cropDraft : liveSettings.crop);
+
+  const isCustomInkColor = isHexInkColor(liveSettings.inkColor);
+  const activeCustomColor = isCustomInkColor ? liveSettings.inkColor : lastCustomInkColor;
+  const isLightInk = isLightInkColor(liveSettings.inkColor);
+  const dimValidation = useMemo(
+    () => validateOutputDimensions(widthDraft, heightDraft),
+    [widthDraft, heightDraft]
+  );
+  const hasInvalidDimensions = !dimValidation.valid;
+  const hasInvalidCustomHex = isCustomInkColor && Boolean(hexError);
+  const hasBlockingError = hasInvalidDimensions || hasInvalidCustomHex;
+  const outputSummary = `PNG · ${formatEditorDimensions(liveSettings.outputWidth, liveSettings.outputHeight)} (${formatAspectRatio(liveSettings.outputWidth, liveSettings.outputHeight)})`;
+  const isStandardDims =
+    liveSettings.outputWidth === SIGNATURE_OUTPUT_WIDTH &&
+    liveSettings.outputHeight === SIGNATURE_OUTPUT_HEIGHT &&
+    widthDraft.trim() === String(SIGNATURE_OUTPUT_WIDTH) &&
+    heightDraft.trim() === String(SIGNATURE_OUTPUT_HEIGHT);
 
   const revokeUrl = useCallback((ref) => {
     if (ref.current && ref.current.startsWith("blob:")) {
@@ -756,18 +825,42 @@ export default function SignatureEditorModal({
         revokeUrl(sourceUrlRef);
         sourceUrlRef.current = nextSourceUrl;
 
-        setSourcePreviewUrl(nextSourceUrl);
-        setSourceSize({
+        const loadedDims = {
           width: Number(dimensions?.width || 0),
           height: Number(dimensions?.height || 0),
-        });
+        };
+        const resolvedOutput = resolveInitialOutputDimensions(activeSource, loadedDims);
+        initialOutputDimsRef.current = resolvedOutput;
+
+        let settingsForRender = latestSettingsRef.current;
+        if (
+          historyRef.current.entries.length === 1 &&
+          historyRef.current.index === 0 &&
+          (settingsForRender.outputWidth !== resolvedOutput.outputWidth ||
+            settingsForRender.outputHeight !== resolvedOutput.outputHeight)
+        ) {
+          settingsForRender = cloneSignatureSettings(
+            { ...settingsForRender, ...resolvedOutput },
+            DEFAULT_SIGNATURE_SETTINGS
+          );
+          const seededHistory = { entries: [settingsForRender], index: 0 };
+          historyRef.current = seededHistory;
+          latestSettingsRef.current = settingsForRender;
+          setHistory(seededHistory);
+          setLiveSettings(settingsForRender);
+          setWidthDraft(String(settingsForRender.outputWidth));
+          setHeightDraft(String(settingsForRender.outputHeight));
+        }
+
+        setSourcePreviewUrl(nextSourceUrl);
+        setSourceSize(loadedDims);
         setSourceBytes(blob.size || 0);
         setLoadError("");
         setRenderError("");
         setConfirmError("");
         setLoadedSourceId(activeSource.id);
 
-        executeRenderLoop(latestSettingsRef.current, loopState);
+        executeRenderLoop(settingsForRender, loopState);
       } catch (error) {
         localProcessor?.dispose();
         if (controller.signal.aborted || loopState.cancelled || myLoadId !== loadIdRef.current) {
@@ -867,6 +960,13 @@ export default function SignatureEditorModal({
     latestSettingsRef.current = target;
     setHistory(nextHistory);
     setLiveSettings(target);
+    setWidthDraft(String(target.outputWidth));
+    setHeightDraft(String(target.outputHeight));
+    if (isHexInkColor(target.inkColor)) {
+      setLastCustomInkColor(target.inkColor);
+      setHexDraft(target.inkColor);
+    }
+    setHexError("");
     setMode((activeMode) => (activeMode === "crop" ? "view" : activeMode));
     setConfirmError("");
     if (isReady) scheduleRender(target, { immediate: true });
@@ -882,6 +982,13 @@ export default function SignatureEditorModal({
     latestSettingsRef.current = target;
     setHistory(nextHistory);
     setLiveSettings(target);
+    setWidthDraft(String(target.outputWidth));
+    setHeightDraft(String(target.outputHeight));
+    if (isHexInkColor(target.inkColor)) {
+      setLastCustomInkColor(target.inkColor);
+      setHexDraft(target.inkColor);
+    }
+    setHexError("");
     setMode((activeMode) => (activeMode === "crop" ? "view" : activeMode));
     setConfirmError("");
     if (isReady) scheduleRender(target, { immediate: true });
@@ -901,6 +1008,9 @@ export default function SignatureEditorModal({
     setOriginalZoom(1);
     setHistory(freshHistory);
     setLiveSettings(nextSettings);
+    setWidthDraft(String(nextSettings.outputWidth));
+    setHeightDraft(String(nextSettings.outputHeight));
+    setHexError("");
     setSourceSize(null);
     setSourceBytes(nextSource.file?.size || 0);
     setSourcePreviewUrl("");
@@ -915,13 +1025,111 @@ export default function SignatureEditorModal({
       switchToSourceWithSettings({ ...initialSource }, neutral);
       return;
     }
+    const restored = cloneSignatureSettings(
+      { ...neutral, ...initialOutputDimsRef.current },
+      DEFAULT_SIGNATURE_SETTINGS
+    );
     setMode("view");
-    commitSettings(neutral);
+    setWidthDraft(String(restored.outputWidth));
+    setHeightDraft(String(restored.outputHeight));
+    setHexError("");
+    commitSettings(restored);
   }, [activeSource.id, commitSettings, initialSource, switchToSourceWithSettings]);
 
   const handleResetDefaults = useCallback(() => {
+    const defaults = createDefaultEditorSettings(DEFAULT_SIGNATURE_SETTINGS);
     setMode("view");
-    commitSettings(createDefaultEditorSettings(DEFAULT_SIGNATURE_SETTINGS));
+    setWidthDraft(String(defaults.outputWidth));
+    setHeightDraft(String(defaults.outputHeight));
+    setHexError("");
+    commitSettings(defaults);
+  }, [commitSettings]);
+
+  const handleSelectInkColor = useCallback(
+    (nextColor) => {
+      setHexError("");
+      setHexDraft(isHexInkColor(nextColor) ? nextColor : lastCustomInkColor);
+      if (nextColor === "white" && background !== "dark") {
+        setBackground("dark");
+      }
+      commitSettings({ ...latestSettingsRef.current, inkColor: nextColor });
+    },
+    [background, commitSettings, lastCustomInkColor]
+  );
+
+  const handleHexChange = useCallback(
+    (raw) => {
+      setHexDraft(raw);
+      const exact = parseHexColorInput(raw, { allowShorthand: false });
+      if (exact) {
+        setLastCustomInkColor(exact);
+        setHexError("");
+        updateLiveField("inkColor", exact);
+        return;
+      }
+      const trimmed = raw.trim();
+      setHexError(trimmed && /^#?[0-9a-f]{1,6}$/i.test(trimmed) ? "" : "Usa #RRGGBB.");
+    },
+    [updateLiveField]
+  );
+
+  const handleHexCommit = useCallback(
+    (raw) => {
+      const parsed = parseHexColorInput(raw);
+      if (!parsed) {
+        setHexError("Usa #RRGGBB.");
+        return;
+      }
+      setLastCustomInkColor(parsed);
+      setHexDraft(parsed);
+      setHexError("");
+      commitSettings({ ...latestSettingsRef.current, inkColor: parsed });
+    },
+    [commitSettings]
+  );
+
+  const handleDimensionChange = useCallback(
+    (axis, raw) => {
+      const nextW = axis === "width" ? raw : widthDraft;
+      const nextH = axis === "height" ? raw : heightDraft;
+      setWidthDraft(nextW);
+      setHeightDraft(nextH);
+      const check = validateOutputDimensions(nextW, nextH);
+      if (!check.valid) return;
+      const next = cloneSignatureSettings(
+        { ...latestSettingsRef.current, outputWidth: check.width, outputHeight: check.height },
+        DEFAULT_SIGNATURE_SETTINGS
+      );
+      latestSettingsRef.current = next;
+      setLiveSettings(next);
+      setConfirmError("");
+      if (isReady) scheduleRender(next, { immediate: false });
+    },
+    [heightDraft, isReady, scheduleRender, widthDraft]
+  );
+
+  const handleDimensionCommit = useCallback(() => {
+    if (!dimValidation.valid) return;
+    setWidthDraft(String(dimValidation.width));
+    setHeightDraft(String(dimValidation.height));
+    commitSettings(
+      {
+        ...latestSettingsRef.current,
+        outputWidth: dimValidation.width,
+        outputHeight: dimValidation.height,
+      },
+      { immediateRender: false }
+    );
+  }, [commitSettings, dimValidation]);
+
+  const handleResetStandardDimensions = useCallback(() => {
+    setWidthDraft(String(SIGNATURE_OUTPUT_WIDTH));
+    setHeightDraft(String(SIGNATURE_OUTPUT_HEIGHT));
+    commitSettings({
+      ...latestSettingsRef.current,
+      outputWidth: SIGNATURE_OUTPUT_WIDTH,
+      outputHeight: SIGNATURE_OUTPUT_HEIGHT,
+    });
   }, [commitSettings]);
 
   const handleAutoCrop = useCallback(() => {
@@ -1047,7 +1255,8 @@ export default function SignatureEditorModal({
       !isReady ||
       !processorRef.current ||
       mode === "crop" ||
-      renderMeta.empty
+      renderMeta.empty ||
+      hasBlockingError
     ) {
       return;
     }
@@ -1112,7 +1321,15 @@ export default function SignatureEditorModal({
         setConfirming(false);
       }
     }
-  }, [activeSource.fileName, isReady, mode, onConfirm, renderMeta.empty, signerName]);
+  }, [
+    activeSource.fileName,
+    hasBlockingError,
+    isReady,
+    mode,
+    onConfirm,
+    renderMeta.empty,
+    signerName,
+  ]);
 
   // Foco inicial, bloqueo de scroll y restauración al cerrar.
   useEffect(() => {
@@ -1163,7 +1380,11 @@ export default function SignatureEditorModal({
       const isMod = event.ctrlKey || event.metaKey;
       if (!isMod) return;
       const tag = document.activeElement?.tagName;
-      if (tag === "TEXTAREA" || (tag === "INPUT" && document.activeElement?.type === "text")) {
+      const inputType = document.activeElement?.type;
+      if (
+        tag === "TEXTAREA" ||
+        (tag === "INPUT" && (inputType === "text" || inputType === "number"))
+      ) {
         return;
       }
       const key = event.key.toLowerCase();
@@ -1531,7 +1752,10 @@ export default function SignatureEditorModal({
 
               <section className="sig-ed-pane" aria-label="Firma procesada">
                 <header className="sig-ed-pane-header">
-                  <strong>Procesada</strong>
+                  <div>
+                    <strong>Procesada</strong>
+                    <small>{outputSummary}</small>
+                  </div>
                   <span className="sig-ed-status-pill" data-busy={isRendering} role="status">
                     {isRendering ? "Actualizando…" : isReady ? "Lista" : "Cargando…"}
                   </span>
@@ -1579,6 +1803,9 @@ export default function SignatureEditorModal({
                   <b>Recorte:</b> {formatEditorDimensions(croppedDims.width, croppedDims.height)}
                 </span>
                 <span>
+                  <b>Salida:</b> {outputSummary}
+                </span>
+                <span>
                   <b>Rotación:</b> {liveSettings.rotation}°
                 </span>
                 <span>
@@ -1615,6 +1842,9 @@ export default function SignatureEditorModal({
               signerName={signerName}
               signerRole={signerRole}
               empty={renderMeta.empty}
+              outputWidth={liveSettings.outputWidth}
+              outputHeight={liveSettings.outputHeight}
+              darkSurface={background === "dark"}
             />
           </div>
 
@@ -1669,15 +1899,99 @@ export default function SignatureEditorModal({
                       className={`sig-ed-color-btn is-${item.id}`}
                       aria-pressed={liveSettings.inkColor === item.id}
                       disabled={controlsDisabled}
-                      onClick={() =>
-                        commitSettings({ ...latestSettingsRef.current, inkColor: item.id })
-                      }
+                      onClick={() => handleSelectInkColor(item.id)}
                     >
                       <i className={`sig-ed-ink-dot is-${item.id}`} aria-hidden="true" />
                       <span>{item.label}</span>
                     </button>
                   ))}
+                  <button
+                    type="button"
+                    className="sig-ed-color-btn is-custom"
+                    aria-pressed={isCustomInkColor}
+                    disabled={controlsDisabled}
+                    onClick={() => handleSelectInkColor(activeCustomColor)}
+                  >
+                    <i
+                      className="sig-ed-ink-dot is-custom"
+                      style={{ backgroundColor: activeCustomColor }}
+                      aria-hidden="true"
+                    />
+                    <span>Personalizado</span>
+                  </button>
                 </div>
+
+                <div className="sig-ed-custom-color-row" data-active={isCustomInkColor}>
+                  <input
+                    id={`${controlPrefix}-ink-picker`}
+                    type="color"
+                    className="sig-ed-color-picker"
+                    value={activeCustomColor}
+                    disabled={controlsDisabled}
+                    aria-label="Selector de color de tinta"
+                    onChange={(event) => {
+                      const color = event.target.value;
+                      setLastCustomInkColor(color);
+                      setHexDraft(color);
+                      setHexError("");
+                      updateLiveField("inkColor", color);
+                    }}
+                    onBlur={() => commitLiveSlider("inkColor")}
+                  />
+                  <label className="sig-ed-sr-only" htmlFor={`${controlPrefix}-ink-hex`}>
+                    Código hex
+                  </label>
+                  <input
+                    id={`${controlPrefix}-ink-hex`}
+                    type="text"
+                    className="sig-ed-text-input is-hex"
+                    value={hexDraft}
+                    maxLength={9}
+                    spellCheck={false}
+                    autoComplete="off"
+                    placeholder="#1d4ed8"
+                    disabled={controlsDisabled}
+                    aria-invalid={Boolean(hexError)}
+                    aria-describedby={hexError ? `${controlPrefix}-ink-hex-error` : undefined}
+                    onChange={(event) => handleHexChange(event.target.value)}
+                    onPaste={(event) => {
+                      const parsed = parseHexColorInput(event.clipboardData?.getData("text") || "");
+                      if (!parsed) return;
+                      event.preventDefault();
+                      handleHexCommit(parsed);
+                    }}
+                    onBlur={(event) => {
+                      if (isCustomInkColor || event.target.value.trim() !== activeCustomColor) {
+                        handleHexCommit(event.target.value);
+                      }
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        handleHexCommit(event.currentTarget.value);
+                      }
+                    }}
+                  />
+                </div>
+
+                {hexError && (
+                  <p id={`${controlPrefix}-ink-hex-error`} className="sig-ed-field-error" role="alert">
+                    {hexError}
+                  </p>
+                )}
+
+                {isLightInk && background !== "dark" && (
+                  <div className="sig-ed-inline-hint" role="status">
+                    <span>Tinta clara.</span>
+                    <button
+                      type="button"
+                      className="sig-ed-mini-btn"
+                      onClick={() => setBackground("dark")}
+                    >
+                      Fondo oscuro
+                    </button>
+                  </div>
+                )}
               </div>
             </section>
 
@@ -1772,8 +2086,100 @@ export default function SignatureEditorModal({
             </details>
 
             <details className="sig-ed-details">
-              <summary>Tamaño y posición</summary>
+              <summary>
+                <span className="sig-ed-summary-title">
+                  <span>Tamaño y posición</span>
+                  <small
+                    className="sig-ed-summary-meta"
+                    data-invalid={hasInvalidDimensions}
+                  >
+                    {hasInvalidDimensions
+                      ? "Medida inválida"
+                      : `${liveSettings.outputWidth}×${liveSettings.outputHeight}`}
+                  </small>
+                </span>
+              </summary>
               <div className="sig-ed-details-body">
+                <div className="sig-ed-dims-section">
+                  <div className="sig-ed-dims-head">
+                    <span className="sig-ed-subfield-label">Salida PNG</span>
+                    <small className="sig-ed-dims-ratio">
+                      {formatAspectRatio(liveSettings.outputWidth, liveSettings.outputHeight)}
+                    </small>
+                  </div>
+                  <div className="sig-ed-dims-grid">
+                    <div className="sig-ed-dim-field">
+                      <label htmlFor={`${controlPrefix}-output-width`}>Ancho (px)</label>
+                      <input
+                        id={`${controlPrefix}-output-width`}
+                        type="text"
+                        inputMode="numeric"
+                        className="sig-ed-text-input"
+                        value={widthDraft}
+                        disabled={controlsDisabled}
+                        aria-invalid={Boolean(dimValidation.widthError || dimValidation.totalError)}
+                        aria-describedby={
+                          hasInvalidDimensions ? `${controlPrefix}-dims-error` : undefined
+                        }
+                        onChange={(event) => handleDimensionChange("width", event.target.value)}
+                        onBlur={handleDimensionCommit}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter") {
+                            event.preventDefault();
+                            handleDimensionCommit();
+                          }
+                        }}
+                      />
+                    </div>
+                    <div className="sig-ed-dim-field">
+                      <label htmlFor={`${controlPrefix}-output-height`}>Alto (px)</label>
+                      <input
+                        id={`${controlPrefix}-output-height`}
+                        type="text"
+                        inputMode="numeric"
+                        className="sig-ed-text-input"
+                        value={heightDraft}
+                        disabled={controlsDisabled}
+                        aria-invalid={Boolean(dimValidation.heightError || dimValidation.totalError)}
+                        aria-describedby={
+                          hasInvalidDimensions ? `${controlPrefix}-dims-error` : undefined
+                        }
+                        onChange={(event) => handleDimensionChange("height", event.target.value)}
+                        onBlur={handleDimensionCommit}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter") {
+                            event.preventDefault();
+                            handleDimensionCommit();
+                          }
+                        }}
+                      />
+                    </div>
+                  </div>
+                  {hasInvalidDimensions ? (
+                    <p
+                      id={`${controlPrefix}-dims-error`}
+                      className="sig-ed-field-error"
+                      role="alert"
+                    >
+                      {dimValidation.error}
+                    </p>
+                  ) : (
+                    <p className="sig-ed-dims-hint">
+                      1–{SIGNATURE_MAX_OUTPUT_SIDE} px por lado · máx. 8 M px
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    className="sig-ed-btn"
+                    disabled={controlsDisabled || isStandardDims}
+                    onClick={handleResetStandardDimensions}
+                  >
+                    Restablecer a estándar (2000×1000)
+                  </button>
+                </div>
+
+                <hr className="sig-ed-divider" />
+
                 <RangeControl
                   id={`${controlPrefix}-scale`}
                   label="Escala"
@@ -1820,7 +2226,7 @@ export default function SignatureEditorModal({
                   }
                   onClick={handleResetTransform}
                 >
-                  Restablecer tamaño y posición
+                  Restablecer escala y posición
                 </button>
               </div>
             </details>
@@ -1833,6 +2239,16 @@ export default function SignatureEditorModal({
               <span className="sig-ed-footer-error" role="alert">
                 <EditorIcon name="warning" />
                 {confirmError}
+              </span>
+            ) : hasInvalidDimensions ? (
+              <span className="sig-ed-footer-error" role="alert">
+                <EditorIcon name="warning" />
+                {dimValidation.error}
+              </span>
+            ) : hasInvalidCustomHex ? (
+              <span className="sig-ed-footer-error" role="alert">
+                <EditorIcon name="warning" />
+                {hexError}
               </span>
             ) : mode === "crop" ? (
               <span>Confirma o cancela el recorte antes de aplicar la firma.</span>
@@ -1848,7 +2264,12 @@ export default function SignatureEditorModal({
               type="button"
               className="sig-ed-btn is-primary"
               onClick={handleConfirm}
-              disabled={controlsDisabled || mode === "crop" || renderMeta.empty}
+              disabled={
+                controlsDisabled ||
+                mode === "crop" ||
+                renderMeta.empty ||
+                hasBlockingError
+              }
             >
               <EditorIcon name="check" />
               <span>{confirming ? "Exportando PNG…" : "Aplicar firma"}</span>

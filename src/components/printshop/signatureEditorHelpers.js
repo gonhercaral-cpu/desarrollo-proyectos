@@ -1,3 +1,11 @@
+import {
+  SIGNATURE_MAX_OUTPUT_PIXELS,
+  SIGNATURE_MAX_OUTPUT_SIDE,
+  SIGNATURE_OUTPUT_HEIGHT,
+  SIGNATURE_OUTPUT_WIDTH,
+  normalizeSignatureInkColor,
+} from "../../utils/signatureImageCore.js";
+
 export const SIGNATURE_EDITOR_ALLOWED_TYPES = Object.freeze([
   "image/png",
   "image/jpeg",
@@ -25,12 +33,17 @@ export const SIGNATURE_INK_COLORS = Object.freeze([
   { id: "original", label: "Original" },
   { id: "black", label: "Negro" },
   { id: "blue", label: "Azul" },
+  { id: "white", label: "Blanco" },
 ]);
+
+export const DEFAULT_CUSTOM_INK_COLOR = "#1d4ed8";
 
 export const SIGNATURE_ZOOM_MIN = 0.5;
 export const SIGNATURE_ZOOM_MAX = 3;
 export const SIGNATURE_ZOOM_STEP = 0.25;
 export const SIGNATURE_HISTORY_LIMIT = 50;
+
+const HEX_6_RE = /^#[0-9a-f]{6}$/;
 
 const FALLBACK_SIGNATURE_SETTINGS = Object.freeze({
   crop: FULL_CROP,
@@ -45,6 +58,8 @@ const FALLBACK_SIGNATURE_SETTINGS = Object.freeze({
   scale: 100,
   offsetX: 0,
   offsetY: 0,
+  outputWidth: SIGNATURE_OUTPUT_WIDTH,
+  outputHeight: SIGNATURE_OUTPUT_HEIGHT,
   erase: [],
 });
 
@@ -56,6 +71,80 @@ export function clamp(value, min, max) {
 
 function roundCoord(value) {
   return Math.round(value * 10000) / 10000;
+}
+
+export function isHexInkColor(value) {
+  return typeof value === "string" && HEX_6_RE.test(value);
+}
+
+export function parseHexColorInput(raw, { allowShorthand = true } = {}) {
+  if (typeof raw !== "string") return "";
+  const body = raw.trim().replace(/^#/, "");
+  if (!allowShorthand && body.length !== 6) return "";
+  const normalized = normalizeSignatureInkColor(`#${body}`);
+  return isHexInkColor(normalized) ? normalized : "";
+}
+
+export function isLightInkColor(inkColor) {
+  const normalized = normalizeSignatureInkColor(inkColor);
+  if (normalized === "white") return true;
+  if (!isHexInkColor(normalized)) return false;
+  const n = Number.parseInt(normalized.slice(1), 16);
+  const luma = (0.299 * ((n >> 16) & 255) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255;
+  return luma >= 0.78;
+}
+
+function validateOutputSide(raw, label) {
+  const text = typeof raw === "number" ? (Number.isInteger(raw) ? String(raw) : "x") : String(raw ?? "").trim();
+  if (!text) return { value: null, error: `Ingresa el ${label} en px.` };
+  if (!/^-?\d+$/.test(text)) return { value: null, error: `El ${label} debe ser entero.` };
+  const value = Number.parseInt(text, 10);
+  if (!Number.isSafeInteger(value) || value < 1) return { value: null, error: `Mínimo 1 px de ${label}.` };
+  if (value > SIGNATURE_MAX_OUTPUT_SIDE) {
+    return { value: null, error: `Máximo ${SIGNATURE_MAX_OUTPUT_SIDE} px de ${label}.` };
+  }
+  return { value, error: "" };
+}
+
+export function validateOutputDimensions(widthInput, heightInput) {
+  const w = validateOutputSide(widthInput, "ancho");
+  const h = validateOutputSide(heightInput, "alto");
+  const pixels = !w.error && !h.error ? w.value * h.value : 0;
+  const totalError =
+    pixels > SIGNATURE_MAX_OUTPUT_PIXELS ? "Máximo 8 000 000 px en total." : "";
+  const error = w.error || h.error || totalError;
+  return {
+    valid: !error,
+    width: !w.error ? w.value : null,
+    height: !h.error ? h.value : null,
+    pixels,
+    widthError: w.error,
+    heightError: h.error,
+    totalError,
+    error,
+  };
+}
+
+export function resolveInitialOutputDimensions(source, loadedDimensions = null) {
+  const explicitW = source?.outputWidth ?? source?.naturalWidth ?? source?.width;
+  const explicitH = source?.outputHeight ?? source?.naturalHeight ?? source?.height;
+  if (explicitW !== undefined && explicitH !== undefined) {
+    const explicit = validateOutputDimensions(explicitW, explicitH);
+    if (explicit.valid) {
+      return { outputWidth: explicit.width, outputHeight: explicit.height };
+    }
+  }
+  const preserveOutput = source?.preserveOutputDimensions || (!source?.file && (source?.url || source?.dataUrl));
+  if (preserveOutput && loadedDimensions) {
+    const loaded = validateOutputDimensions(loadedDimensions.width, loadedDimensions.height);
+    if (loaded.valid) {
+      return { outputWidth: loaded.width, outputHeight: loaded.height };
+    }
+  }
+  return {
+    outputWidth: SIGNATURE_OUTPUT_WIDTH,
+    outputHeight: SIGNATURE_OUTPUT_HEIGHT,
+  };
 }
 
 export function normalizeCrop(crop) {
@@ -108,9 +197,22 @@ export function cloneSignatureSettings(settings, baseDefaults = null) {
     : FALLBACK_SIGNATURE_SETTINGS;
   const source = settings && typeof settings === "object" ? settings : defaults;
 
-  const inkColor = ["original", "black", "blue"].includes(source.inkColor)
-    ? source.inkColor
-    : defaults.inkColor;
+  const inkColor = normalizeSignatureInkColor(source.inkColor ?? defaults.inkColor);
+  const dimCheck = validateOutputDimensions(
+    source.outputWidth ?? defaults.outputWidth,
+    source.outputHeight ?? defaults.outputHeight
+  );
+  const fallbackDims = validateOutputDimensions(defaults.outputWidth, defaults.outputHeight);
+  const outputWidth = dimCheck.valid
+    ? dimCheck.width
+    : fallbackDims.valid
+      ? fallbackDims.width
+      : SIGNATURE_OUTPUT_WIDTH;
+  const outputHeight = dimCheck.valid
+    ? dimCheck.height
+    : fallbackDims.valid
+      ? fallbackDims.height
+      : SIGNATURE_OUTPUT_HEIGHT;
 
   return {
     crop: normalizeCrop(source.crop ?? defaults.crop),
@@ -125,6 +227,8 @@ export function cloneSignatureSettings(settings, baseDefaults = null) {
     scale: Math.round(clamp(source.scale ?? defaults.scale, 25, 200)),
     offsetX: Math.round(clamp(source.offsetX ?? defaults.offsetX, -100, 100)),
     offsetY: Math.round(clamp(source.offsetY ?? defaults.offsetY, -100, 100)),
+    outputWidth,
+    outputHeight,
     erase: normalizeEraseStrokes(source.erase ?? defaults.erase),
   };
 }
@@ -148,6 +252,8 @@ export function createOriginalSignatureSettings(baseDefaults) {
       scale: 100,
       offsetX: 0,
       offsetY: 0,
+      outputWidth: SIGNATURE_OUTPUT_WIDTH,
+      outputHeight: SIGNATURE_OUTPUT_HEIGHT,
       erase: [],
     },
     baseDefaults
@@ -203,7 +309,9 @@ export function areSignatureSettingsEqual(a, b) {
     a.inkColor !== b.inkColor ||
     a.scale !== b.scale ||
     a.offsetX !== b.offsetX ||
-    a.offsetY !== b.offsetY
+    a.offsetY !== b.offsetY ||
+    a.outputWidth !== b.outputWidth ||
+    a.outputHeight !== b.outputHeight
   ) {
     return false;
   }
@@ -412,4 +520,30 @@ export function formatEditorBytes(bytes) {
 
 export function formatEditorDimensions(width, height) {
   return width > 0 && height > 0 ? `${width} × ${height} px` : "—";
+}
+
+export function formatAspectRatio(width, height) {
+  const w = Math.round(Number(width));
+  const h = Math.round(Number(height));
+  if (!(w > 0) || !(h > 0)) return "—";
+  let a = w;
+  let b = h;
+  while (b !== 0) [a, b] = [b, a % b];
+  const rw = w / a;
+  const rh = h / a;
+  if (rw <= 20 && rh <= 20) return `${rw}:${rh}`;
+  return w >= h
+    ? `${(w / h).toFixed(2).replace(/\.?0+$/, "")}:1`
+    : `1:${(h / w).toFixed(2).replace(/\.?0+$/, "")}`;
+}
+
+export function computePreviewFrameSize(outputWidth, outputHeight, maxWidth = 240, maxHeight = 140) {
+  const w = Number(outputWidth);
+  const h = Number(outputHeight);
+  if (!(w > 0) || !(h > 0)) return { width: maxWidth, height: Math.round(maxWidth / 2) };
+  const scale = Math.min(maxWidth / w, maxHeight / h);
+  return {
+    width: Math.max(24, Math.min(maxWidth, Math.round(w * scale))),
+    height: Math.max(24, Math.min(maxHeight, Math.round(h * scale))),
+  };
 }

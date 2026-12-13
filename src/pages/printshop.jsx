@@ -25793,6 +25793,7 @@ function CertificateSignersView({
       file: source.file || null,
       dataUrl: source.dataUrl || "",
       url: source.url || "",
+      preserveOutputDimensions: Boolean(source.preserveOutputDimensions),
       fileName: source.fileName || signerForm.name || "firma",
       signerName: source.signerName ?? signerForm.name,
       signerRole: source.signerRole ?? signerForm.role,
@@ -25859,6 +25860,7 @@ function CertificateSignersView({
     if (signatureFile && !getSignatureFileError(signatureFile)) {
       openSignatureEditor({
         file: signatureFile,
+        preserveOutputDimensions: true,
         fileName: signatureFile.name,
       });
       return;

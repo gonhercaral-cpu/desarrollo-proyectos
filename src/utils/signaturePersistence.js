@@ -1,17 +1,31 @@
-// Preparación de la imagen de firma que se persiste: siempre un PNG validado de 2000x1000.
-// Nunca se sube el archivo original sin normalizar; el PNG confirmado en el editor pasa tal cual.
+// Preparación de la imagen de firma que se persiste: siempre un PNG validado (≤ 2 MB, lados 1..4096,
+// ≤ 8 Mpx). Un PNG dentro de esos límites (p. ej. el confirmado en el editor) pasa tal cual con sus
+// dimensiones (si pesa más de 2 MB falla, no se reescala); JPEG/WebP y PNG fuera de límites se normalizan
+// a 2000x1000 sin subir nunca el original.
 
 import { createSignatureProcessor } from "./signatureImage.js";
 import {
+  SIGNATURE_EXPORT_MAX_BYTES,
+  SIGNATURE_EXPORT_TOO_LARGE_MESSAGE,
   SIGNATURE_MAX_BYTES,
+  SIGNATURE_MAX_OUTPUT_PIXELS,
+  SIGNATURE_MAX_OUTPUT_SIDE,
   SIGNATURE_OUTPUT_HEIGHT,
   SIGNATURE_OUTPUT_WIDTH,
   SignatureImageError,
   inspectSignatureBytes,
 } from "./signatureImageCore.js";
 
-export const SIGNATURE_PERSIST_MAX_BYTES = 2 * 1024 * 1024;
-export const SIGNATURE_ASPECT_RATIO =SIGNATURE_OUTPUT_WIDTH / SIGNATURE_OUTPUT_HEIGHT;
+export const SIGNATURE_PERSIST_MAX_BYTES = SIGNATURE_EXPORT_MAX_BYTES;
+// Relación 2:1 normalizada que usan las plantillas (cajas de firma con object-fit: contain).
+export const SIGNATURE_ASPECT_RATIO = SIGNATURE_OUTPUT_WIDTH / SIGNATURE_OUTPUT_HEIGHT;
+
+function isPersistablePng(info) {
+  return info.format === "png"
+    && info.width <= SIGNATURE_MAX_OUTPUT_SIDE
+    && info.height <= SIGNATURE_MAX_OUTPUT_SIDE
+    && info.width * info.height <= SIGNATURE_MAX_OUTPUT_PIXELS;
+}
 
 async function readBytes(blob) {
   if (!blob || typeof blob.arrayBuffer !== "function") {
@@ -24,14 +38,15 @@ async function readBytes(blob) {
 }
 
 /**
- * Devuelve el PNG a subir. Si el archivo ya es el PNG confirmado (2000x1000) se conserva;
- * en cualquier otro caso se normaliza con el procesador sin quitar fondo (conducta histórica).
+ * Devuelve el PNG a subir. Si el archivo ya es un PNG válido dentro de los límites (el confirmado en
+ * el editor) se conserva con sus dimensiones; en cualquier otro caso se normaliza a 2000x1000 con el
+ * procesador sin quitar fondo (conducta histórica).
  */
 export async function prepareSignatureForUpload(file, { createProcessor = createSignatureProcessor } = {}) {
   const info = inspectSignatureBytes(await readBytes(file));
-  const alreadyConfirmed = info.format === "png"
-    && info.width === SIGNATURE_OUTPUT_WIDTH
-    && info.height === SIGNATURE_OUTPUT_HEIGHT;
+  // Un PNG con dimensiones permitidas nunca se reescala (el usuario pidió esas dimensiones): si pesa
+  // más de 2 MB falla más abajo con un mensaje explícito. Solo se normalizan los demás formatos o PNG fuera de límites.
+  const alreadyConfirmed = isPersistablePng(info);
 
   let blob = file;
   if (!alreadyConfirmed) {
@@ -46,13 +61,10 @@ export async function prepareSignatureForUpload(file, { createProcessor = create
 
   // Las firmas internas se copian a solicitudes con límite de 2 MB; se exige el mismo tope aquí.
   if (blob.size > SIGNATURE_PERSIST_MAX_BYTES) {
-    throw new SignatureImageError(
-      "output-too-large",
-      "La firma procesada pesa más de 2 MB. Quita el fondo, recorta o usa una imagen más sencilla."
-    );
+    throw new SignatureImageError("output-too-large", SIGNATURE_EXPORT_TOO_LARGE_MESSAGE);
   }
   const output = inspectSignatureBytes(await readBytes(blob));
-  if (output.format !== "png" || output.width !== SIGNATURE_OUTPUT_WIDTH || output.height !== SIGNATURE_OUTPUT_HEIGHT) {
+  if (!isPersistablePng(output)) {
     throw new SignatureImageError("output", "No se pudo generar un PNG válido de la firma.");
   }
 
@@ -60,7 +72,7 @@ export async function prepareSignatureForUpload(file, { createProcessor = create
     blob,
     naturalWidth: output.width,
     naturalHeight: output.height,
-    aspectRatio: SIGNATURE_ASPECT_RATIO,
+    aspectRatio: output.width / output.height,
     normalizedAspectRatio: SIGNATURE_ASPECT_RATIO,
     reprocessed: !alreadyConfirmed,
   };

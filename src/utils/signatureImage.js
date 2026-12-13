@@ -9,9 +9,11 @@
 //   - crop y erase.points en coordenadas 0-1 normalizadas a la fuente; erase.radius es fracción del ancho de la fuente.
 //   - brightness, contrast, offsetX, offsetY: -100..100; sensitivity, intensity, noise: 0..100; scale: 25..200 (%).
 //   - offsetX/offsetY desplazan la firma ±100 % de la mitad del lienzo de salida.
-//   - rotation en grados; inkColor: "original" | "black" | "blue".
+//   - rotation en grados; inkColor: "original" | "black" | "blue" | "white" | "#rrggbb".
+//   - outputWidth/outputHeight: enteros 1..4096 y ≤ 8 Mpx (si excede se reduce conservando la relación); 2000x1000 por defecto.
 // inkBounds = caja de tinta normalizada a la fuente (ignora recorte y giro), lista para usarse como crop.
-// Salida: PNG transparente de 2000x1000 al exportar; vista previa reducida (1000x500) en caso contrario.
+// Salida: PNG transparente de outputWidth x outputHeight al exportar; la vista previa conserva la misma
+// relación con el lado mayor ≤ 1000 (1000x500 por defecto).
 
 import { browserCodec, createSignatureEngine } from "./signatureImageEngine.js";
 import {
@@ -22,10 +24,14 @@ import {
 
 export {
   DEFAULT_SIGNATURE_SETTINGS,
+  SIGNATURE_EXPORT_MAX_BYTES,
+  SIGNATURE_MAX_OUTPUT_PIXELS,
+  SIGNATURE_MAX_OUTPUT_SIDE,
   SIGNATURE_OUTPUT_HEIGHT,
   SIGNATURE_OUTPUT_WIDTH,
   SignatureImageError,
   inspectSignatureBytes,
+  normalizeSignatureInkColor,
   normalizeSignatureSettings,
 } from "./signatureImageCore.js";
 

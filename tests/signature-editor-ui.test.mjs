@@ -1,23 +1,38 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  SIGNATURE_MAX_OUTPUT_PIXELS,
+  SIGNATURE_MAX_OUTPUT_SIDE,
+  SIGNATURE_OUTPUT_HEIGHT,
+  SIGNATURE_OUTPUT_WIDTH,
+  normalizeSignatureInkColor,
+} from "../src/utils/signatureImageCore.js";
+import {
   FULL_CROP,
   MIN_CROP_SIZE,
   SIGNATURE_EDITOR_MAX_BYTES,
+  SIGNATURE_INK_COLORS,
   applyCropHandleDrag,
   areSignatureSettingsEqual,
   brushSizeToNormalizedRadius,
   buildExportSignatureFileName,
   cloneSignatureSettings,
+  computePreviewFrameSize,
   createAutoEnhanceSettings,
   createBoundedSignatureBlobCache,
   createDefaultEditorSettings,
   createOriginalSignatureSettings,
   dataUrlToBlob,
+  formatAspectRatio,
   getCroppedDimensions,
+  isHexInkColor,
+  isLightInkColor,
   loadSignatureSourceBlob,
   normalizeCrop,
   normalizeRotation,
+  parseHexColorInput,
+  resolveInitialOutputDimensions,
+  validateOutputDimensions,
   validateSignatureUploadFile,
 } from "../src/components/printshop/signatureEditorHelpers.js";
 
@@ -226,5 +241,155 @@ describe("editor local de firmas: recorte, ajustes e historial inmutable", () =>
       validateSignatureUploadFile({ type: "image/png", size: SIGNATURE_EDITOR_MAX_BYTES + 1 }),
       /5 MB/
     );
+  });
+});
+
+describe("editor local de firmas: color de tinta (blanco y personalizado hex)", () => {
+  it("mantiene original por defecto e incluye blanco en los preajustes", () => {
+    const defaults = createDefaultEditorSettings(MOCK_DEFAULTS);
+    assert.equal(defaults.inkColor, "original");
+    assert.deepEqual(
+      SIGNATURE_INK_COLORS.map((item) => item.id),
+      ["original", "black", "blue", "white"]
+    );
+  });
+
+  it("reutiliza normalizeSignatureInkColor y preserva blanco y #rrggbb en minúsculas", () => {
+    assert.equal(normalizeSignatureInkColor("original"), "original");
+    assert.equal(normalizeSignatureInkColor("black"), "black");
+    assert.equal(normalizeSignatureInkColor("blue"), "blue");
+    assert.equal(normalizeSignatureInkColor("white"), "white");
+    assert.equal(normalizeSignatureInkColor("#FF00AA"), "#ff00aa");
+    assert.equal(normalizeSignatureInkColor("  #0A1b2C  "), "#0a1b2c");
+    assert.equal(normalizeSignatureInkColor("magenta"), "original");
+    assert.equal(isHexInkColor("#0a1b2c"), true);
+    assert.equal(isHexInkColor("#0A1B2C"), false);
+    assert.equal(isHexInkColor("white"), false);
+
+    const cloned = cloneSignatureSettings({ ...MOCK_DEFAULTS, inkColor: "#AB12CD" }, MOCK_DEFAULTS);
+    assert.equal(cloned.inkColor, "#ab12cd");
+
+    const clonedWhite = cloneSignatureSettings({ ...MOCK_DEFAULTS, inkColor: "white" }, MOCK_DEFAULTS);
+    assert.equal(clonedWhite.inkColor, "white");
+    assert.equal(areSignatureSettingsEqual(cloned, clonedWhite), false);
+  });
+
+  it("permite pegar cualquier tono hex válido e identifica tintas claras", () => {
+    assert.equal(parseHexColorInput("#FF3366"), "#ff3366");
+    assert.equal(parseHexColorInput("  00aacc  "), "#00aacc");
+    assert.equal(parseHexColorInput("#f0a"), "#ff00aa");
+    assert.equal(parseHexColorInput("FFF"), "#ffffff");
+    assert.equal(parseHexColorInput("#f0a", { allowShorthand: false }), "");
+    assert.equal(parseHexColorInput("#12345g"), "");
+    assert.equal(parseHexColorInput("rgb(255,0,0)"), "");
+    assert.equal(parseHexColorInput(""), "");
+
+    assert.equal(isLightInkColor("white"), true);
+    assert.equal(isLightInkColor("#ffffff"), true);
+    assert.equal(isLightInkColor("#f1f5f9"), true);
+    assert.equal(isLightInkColor("original"), false);
+    assert.equal(isLightInkColor("black"), false);
+    assert.equal(isLightInkColor("blue"), false);
+    assert.equal(isLightInkColor("#1d4ed8"), false);
+  });
+});
+
+describe("editor local de firmas: dimensiones de salida, reapertura y vista previa", () => {
+  it("usa 2000x1000 por defecto y valida enteros 1..4096 y máximo 8 000 000 píxeles", () => {
+    const defaults = createDefaultEditorSettings(MOCK_DEFAULTS);
+    assert.equal(defaults.outputWidth, SIGNATURE_OUTPUT_WIDTH);
+    assert.equal(defaults.outputHeight, SIGNATURE_OUTPUT_HEIGHT);
+
+    assert.equal(validateOutputDimensions(1, 1).valid, true);
+    assert.equal(validateOutputDimensions(SIGNATURE_MAX_OUTPUT_SIDE, 1).valid, true);
+    assert.equal(validateOutputDimensions(1, SIGNATURE_MAX_OUTPUT_SIDE).valid, true);
+    assert.equal(validateOutputDimensions(4096, 1953).valid, true);
+    assert.equal(validateOutputDimensions(2000, 4000).pixels, SIGNATURE_MAX_OUTPUT_PIXELS);
+    assert.equal(validateOutputDimensions(2000, 4000).valid, true);
+
+    assert.match(validateOutputDimensions("", "1000").widthError, /Ingresa el ancho/);
+    assert.match(validateOutputDimensions("1200.5", "600").widthError, /entero/);
+    assert.match(validateOutputDimensions("0", "1000").widthError, /Mínimo 1 px/);
+    assert.match(validateOutputDimensions("1000", "-20").heightError, /Mínimo 1 px/);
+    assert.match(validateOutputDimensions("4097", "1000").widthError, /Máximo 4096 px/);
+    assert.match(validateOutputDimensions("1000", "5000").heightError, /Máximo 4096 px/);
+    assert.match(validateOutputDimensions("4096", "1954").totalError, /8 000 000/);
+    assert.match(validateOutputDimensions(3000, 3000).error, /8 000 000/);
+  });
+
+  it("mantiene dimensiones guardadas al reabrir una firma existente y usa 2000x1000 para nueva imagen", () => {
+    // Reapertura por URL remota (blanca o cualquier color) usa dimensiones reales cargadas
+    assert.deepEqual(
+      resolveInitialOutputDimensions(
+        { url: "https://example.invalid/firma-blanca.png" },
+        { width: 1200, height: 800 }
+      ),
+      { outputWidth: 1200, outputHeight: 800 }
+    );
+
+    // Reapertura por dataUrl conserva sus dimensiones reales
+    assert.deepEqual(
+      resolveInitialOutputDimensions(
+        { dataUrl: SYNTHETIC_PNG_DATA_URL },
+        { width: 1000, height: 1000 }
+      ),
+      { outputWidth: 1000, outputHeight: 1000 }
+    );
+
+    // Metadato explícito en source prevalece desde la apertura
+    assert.deepEqual(
+      resolveInitialOutputDimensions({ naturalWidth: 1600, naturalHeight: 600 }, null),
+      { outputWidth: 1600, outputHeight: 600 }
+    );
+
+    // Imagen nueva desde archivo local usa estándar 2000x1000
+    assert.deepEqual(
+      resolveInitialOutputDimensions(
+        { file: new Blob(["img"], { type: "image/png" }) },
+        { width: 3200, height: 1800 }
+      ),
+      { outputWidth: 2000, outputHeight: 1000 }
+    );
+  });
+
+  it("propaga color y dimensiones en settings, igualdad de historial, auto-mejora y preview sin deformación", () => {
+    const base = createDefaultEditorSettings(MOCK_DEFAULTS);
+    const custom = cloneSignatureSettings(
+      { ...base, inkColor: "#14B8A6", outputWidth: 1200, outputHeight: 800 },
+      MOCK_DEFAULTS
+    );
+    assert.equal(custom.inkColor, "#14b8a6");
+    assert.equal(custom.outputWidth, 1200);
+    assert.equal(custom.outputHeight, 800);
+    assert.equal(areSignatureSettingsEqual(base, custom), false);
+
+    // Valores fuera de contrato caen de forma segura al estándar al clonar
+    const invalidDims = cloneSignatureSettings(
+      { ...base, outputWidth: 4096, outputHeight: 4096 },
+      MOCK_DEFAULTS
+    );
+    assert.equal(invalidDims.outputWidth, 2000);
+    assert.equal(invalidDims.outputHeight, 1000);
+
+    // Mejora automática conserva color y dimensiones elegidas
+    const enhanced = createAutoEnhanceSettings(
+      custom,
+      { x: 0.1, y: 0.2, width: 0.6, height: 0.5 },
+      MOCK_DEFAULTS
+    );
+    assert.equal(enhanced.inkColor, "#14b8a6");
+    assert.equal(enhanced.outputWidth, 1200);
+    assert.equal(enhanced.outputHeight, 800);
+
+    // Proporción y marco de preview sin deformación
+    assert.equal(formatAspectRatio(2000, 1000), "2:1");
+    assert.equal(formatAspectRatio(1000, 1000), "1:1");
+    assert.equal(formatAspectRatio(1200, 800), "3:2");
+    assert.equal(formatAspectRatio(800, 1200), "2:3");
+    assert.equal(formatAspectRatio(1920, 1081), "1.78:1");
+
+    assert.deepEqual(computePreviewFrameSize(2000, 1000, 240, 140), { width: 240, height: 120 });
+    assert.deepEqual(computePreviewFrameSize(1000, 1000, 240, 140), { width: 140, height: 140 });
+    assert.deepEqual(computePreviewFrameSize(600, 1200, 240, 140), { width: 70, height: 140 });
   });
 });
