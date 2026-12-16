@@ -267,6 +267,18 @@ service firebase.storage {
         || isTechnicalSupportUser();
     }
 
+    function canManagePrintshopSignatures() {
+      return isAdmin()
+        || (
+          hasProfile()
+          && userDoc().data.role is string
+          && userDoc().data.role.lower() == "collaborator"
+          && (userHasDepartmentName("Imprenta")
+            || userHasDepartmentName("Impresión")
+            || userHasDepartmentName("Impresion"))
+        );
+    }
+
     function canManagePrintshopInventory() {
       return isAdmin() || isPrintshopUser();
     }
@@ -749,10 +761,10 @@ service firebase.storage {
       printshop/signatures/reception-managers/{userUid}/{fileName}
     */
     match /printshop/signatures/{signerType}/{userUid}/{fileName} {
-      allow read: if hasProfile();
+      allow read: if canAccessPrintshop() || canManagePrintshopSignatures();
 
       allow create, update: if signedIn()
-        && isAdmin()
+        && canManagePrintshopSignatures()
         && request.auth.uid == userUid
         && signerType in ["principals", "teachers", "reception-managers"]
         && validSignatureImage();
