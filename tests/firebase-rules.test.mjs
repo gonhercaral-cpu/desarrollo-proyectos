@@ -1761,6 +1761,69 @@ describe("firmantes: encargado de recepcion", () => {
     await assertSucceeds(storageAuth("admin").ref(path).delete());
   });
 
+  describe("Centro de Accesos: override de Firmas", () => {
+    const override = async (uid, permissions) => testEnv.withSecurityRulesDisabled(async context => { await setDoc(doc(context.firestore(), "printshopSignaturePermissions", uid), { schemaVersion: 1, permissions }); });
+    const upload = (uid, name) => storageAuth(uid).ref(`printshop/signatures/principals/${uid}/${name}`).putString("png", "raw", { contentType: "image/png" });
+
+    it("sin documento conserva exactamente los permisos historicos", async () => {
+      await assertSucceeds(setDoc(doc(auth("printer"), "certificateSigners", "base-1"), signer()));
+      await assertSucceeds(updateDoc(doc(auth("printer"), "certificateSigners", "base-1"), { name: "Cambio" }));
+      await assertSucceeds(upload("printer", "base.png"));
+      await assertFails(setDoc(doc(auth("tech"), "certificateSigners", "base-2"), signer()));
+    });
+
+    it("manage=false bloquea crear, editar y cargar para Imprenta, pero conserva la lectura del catalogo", async () => {
+      await assertSucceeds(setDoc(doc(auth("admin"), "certificateSigners", "ov-1"), signer()));
+      await override("printer", { view: true, manage: false });
+      await assertFails(setDoc(doc(auth("printer"), "certificateSigners", "ov-2"), signer()));
+      await assertFails(updateDoc(doc(auth("printer"), "certificateSigners", "ov-1"), { name: "Cambio" }));
+      await assertFails(upload("printer", "ov.png"));
+      await assertSucceeds(getDoc(doc(auth("printer"), "certificateSigners", "ov-1")));
+      await assertSucceeds(getDocs(collection(auth("printer"), "certificateSigners")));
+    });
+
+    it("view=false bloquea consultar el catalogo, leer imagenes y gestionar aunque manage sea true", async () => {
+      const path = "printshop/signatures/principals/admin/ov3.png";
+      await assertSucceeds(setDoc(doc(auth("admin"), "certificateSigners", "ov-3"), signer()));
+      await assertSucceeds(upload("admin", "ov3.png"));
+      await assertSucceeds(storageAuth("printer").ref(path).getMetadata());
+      await override("printer", { view: false, manage: true });
+      await assertFails(getDoc(doc(auth("printer"), "certificateSigners", "ov-3")));
+      await assertFails(getDocs(collection(auth("printer"), "certificateSigners")));
+      await assertFails(storageAuth("printer").ref(path).getMetadata());
+      await assertFails(updateDoc(doc(auth("printer"), "certificateSigners", "ov-3"), { name: "Cambio" }));
+      await assertFails(upload("printer", "ov3.png"));
+    });
+
+    it("un override verdadero nunca concede a quien no cumple los requisitos", async () => {
+      for (const uid of ["tech", "collab", "requester"]) await override(uid, { view: true, manage: true });
+      await assertFails(setDoc(doc(auth("tech"), "certificateSigners", "ov-4"), signer()));
+      await assertFails(setDoc(doc(auth("collab"), "certificateSigners", "ov-5"), signer()));
+      await assertFails(upload("tech", "t.png"));
+      await assertFails(upload("collab", "c.png"));
+    });
+
+    it("el administrador no depende de overrides y conserva activar y borrar", async () => {
+      await override("admin", { view: false, manage: false });
+      await assertSucceeds(setDoc(doc(auth("admin"), "certificateSigners", "ov-6"), signer()));
+      await assertSucceeds(upload("admin", "a.png"));
+      await assertSucceeds(updateDoc(doc(auth("admin"), "certificateSigners", "ov-6"), { active: false }));
+    });
+
+    it("las concesiones y la auditoria solo se escriben desde backend", async () => {
+      await override("printer", { manage: false });
+      await assertSucceeds(getDoc(doc(auth("printer"), "printshopSignaturePermissions", "printer")));
+      await assertFails(getDoc(doc(auth("printer"), "printshopSignaturePermissions", "admin")));
+      await assertSucceeds(getDoc(doc(auth("admin"), "printshopSignaturePermissions", "printer")));
+      await assertFails(setDoc(doc(auth("admin"), "printshopSignaturePermissions", "printer"), { permissions: { manage: true } }));
+      await assertFails(setDoc(doc(auth("printer"), "printshopSignaturePermissions", "printer"), { permissions: { manage: true } }));
+      await assertFails(deleteDoc(doc(auth("printer"), "printshopSignaturePermissions", "printer")));
+      await assertFails(getDocs(collection(auth("printer"), "printshopSignaturePermissions")));
+      await assertFails(getDoc(doc(auth("admin"), "accessCenterAudit", "x")));
+      await assertFails(setDoc(doc(auth("admin"), "accessCenterAudit", "x"), { key: "a" }));
+    });
+  });
+
   it("no expone reception_manager en la proyeccion publica", async () => {
     await assertFails(
       getDocs(query(collection(unauth(), "publicCertificatePeople"), where("active", "==", true), where("type", "==", "reception_manager")))

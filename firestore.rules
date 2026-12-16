@@ -653,6 +653,19 @@ service cloud.firestore {
         );
     }
 
+    // Centro de Accesos · Firmas. Sin documento rigen los permisos históricos. El documento solo
+    // restringe a quien ya cumple canCreatePrintProduct(): jamás concede. "manage" requiere "view".
+    function signatureOverridePermissions(uid) {
+      let path = /databases/$(database)/documents/printshopSignaturePermissions/$(uid);
+      return exists(path) ? get(path).data.get("permissions", {}) : {};
+    }
+
+    function signatureManageNotRestricted() {
+      let overridePermissions = signatureOverridePermissions(request.auth.uid);
+      return overridePermissions.get("view", true) != false
+        && overridePermissions.get("manage", true) != false;
+    }
+
     function projectPath(projectId) {
       return /databases/$(database)/documents/projects/$(projectId);
     }
@@ -2811,6 +2824,17 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // Centro de Accesos: las concesiones y la auditoría solo se escriben con los callables de drive/.
+    match /printshopSignaturePermissions/{uid} {
+      allow get: if hasProfile() && (uid == request.auth.uid || isAdmin());
+      allow list: if isAdmin();
+      allow write: if false;
+    }
+
+    match /accessCenterAudit/{entryId} {
+      allow read, write: if false;
+    }
+
     match /activeClassroomUnits/{unitId} {
       allow read: if canClassroom("access");
       allow write: if false;
@@ -3142,10 +3166,14 @@ service cloud.firestore {
 
 
     match /certificateSigners/{signerId} {
-      allow get, list: if canAccessPrintshop();
+      allow get, list: if isAdmin() || (
+        canAccessPrintshop()
+        && signatureOverridePermissions(request.auth.uid).get("view", true) != false
+      );
       allow create: if validCertificateSignerData()
         && (isAdmin() || (
           canCreatePrintProduct()
+          && signatureManageNotRestricted()
           && request.resource.data.active == true
           && !request.resource.data.keys().hasAny([
             "deleted", "deletedAt", "deletedByUid", "deletedByName", "deletedByEmail"
@@ -3155,6 +3183,7 @@ service cloud.firestore {
           validCertificateSignerData()
           && (isAdmin() || (
             canCreatePrintProduct()
+            && signatureManageNotRestricted()
             && resource.data.get("deleted", false) != true
             && changesOnly(request.resource.data, resource.data, [
               "name", "role", "type", "campus", "notes", "signatureUrl", "signatureDataUrl",

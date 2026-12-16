@@ -64,6 +64,7 @@ import useOperationalNotifications from "../hooks/useOperationalNotifications";
 import { resolveFileMimeType } from "../utils/fileTypes";
 
 const ActiveClassroomModule = lazy(() => import("../active-classroom/ActiveClassroomModule"));
+const AccessCenterPage = lazy(() => import("../access-center/AccessCenterPage"));
 
 // Módulo en desarrollo: reactivar cambiando este valor a true.
 const ENABLE_UNIFI_CAMERAS_MODULE = false;
@@ -283,6 +284,13 @@ function renderDashboardNavIconPath(name) {
           <path d="M7 12h6" />
         </>
       );
+    case "accessManagement":
+      return (
+        <>
+          <path d="M12 3l7 3v6c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V6l7-3z" />
+          <path d="M9.5 12l1.8 1.8 3.7-3.8" />
+        </>
+      );
     case "more":
       return (
         <>
@@ -297,7 +305,7 @@ function renderDashboardNavIconPath(name) {
 }
 
 
-function getDashboardNavigationItems({ isAdmin, canUsePrintShop, canUseTechnicalSupport, canUseDriveManager, canUseEditorial, canUseClassroom }) {
+function getDashboardNavigationItems({ isAdmin, canUsePrintShop, canUseTechnicalSupport, canUseDriveManager, canUseEditorial, canUseClassroom, canUseAccessManagement }) {
   const items = [];
 
   if (isAdmin) {
@@ -341,6 +349,9 @@ function getDashboardNavigationItems({ isAdmin, canUsePrintShop, canUseTechnical
     items.push({ page: "all-projects", label: "Todos los proyectos", mobileLabel: "Todos", icon: "allProjects", section: "Administración" });
     items.push({ page: "project-history", label: "Historial de proyectos", mobileLabel: "Historial", icon: "history", section: "Administración" });
     items.push({ page: "collaborators-admin", label: "Colaboradores", mobileLabel: "Equipo", icon: "collaborators", section: "Administración" });
+    if (canUseAccessManagement) {
+      items.push({ page: "access-management", label: "Accesos y permisos", mobileLabel: "Accesos", icon: "accessManagement", section: "Administración" });
+    }
     items.push({ page: "departments-admin", label: "Departamentos", mobileLabel: "Áreas", icon: "departments", section: "Administración" });
     items.push({ page: "drive-manager", label: "Nube AES", mobileLabel: "Nube", icon: "drive", section: "Administración" });
     items.push({ page: "subscription-manager", label: "Gestor de suscripciones", mobileLabel: "Suscripciones", icon: "subscriptions", section: "Administración" });
@@ -387,7 +398,7 @@ function getMobilePrimaryNavigationItems(items, { isAdmin, canUsePrintShop, canU
   return [...preferred, ...fallback].slice(0, 4);
 }
 
-function getSafeDashboardPage(page, { isAdmin, canUsePrintShop, canUseTechnicalSupport, canUseDriveManager, canUseEditorial, canUseClassroom }) {
+function getSafeDashboardPage(page, { isAdmin, canUsePrintShop, canUseTechnicalSupport, canUseDriveManager, canUseEditorial, canUseClassroom, canUseAccessManagement }) {
   const defaultPage = isAdmin ? "executive-dashboard" : "workspace-dashboard";
   const adminOnlyPages = new Set([
     "executive-dashboard",
@@ -395,6 +406,7 @@ function getSafeDashboardPage(page, { isAdmin, canUsePrintShop, canUseTechnicalS
     "project-history",
     "create-project",
     "collaborators-admin",
+    "access-management",
     "departments-admin",
     "digital-signage",
     "subscription-manager",
@@ -402,6 +414,7 @@ function getSafeDashboardPage(page, { isAdmin, canUsePrintShop, canUseTechnicalS
   ]);
 
   if (!page) return defaultPage;
+  if (page === "access-management" && !canUseAccessManagement) return defaultPage;
   if (page === "active-classroom" && canUseClassroom === false) return defaultPage;
   if (page === "protect-cameras" && !ENABLE_UNIFI_CAMERAS_MODULE) return defaultPage;
   if (adminOnlyPages.has(page) && !isAdmin) return defaultPage;
@@ -415,7 +428,9 @@ function getSafeDashboardPage(page, { isAdmin, canUsePrintShop, canUseTechnicalS
 }
 
 export default function Dashboard({ theme = "light", onToggleTheme }) {
-  const { profile, logout, isAdmin, uid, refreshProfile } = useAuth();
+  const { profile, logout, isAdmin, isActive, uid, refreshProfile } = useAuth();
+  const canUseAccessManagement =
+    isAdmin && isActive === true && profile?.deleted !== true && profile?.archived !== true;
   const classroomAccess = useClassroomPermissions(profile);
   const canUseClassroom = classroomAccess.canAccess;
   const userDepartmentNames = getProfileDepartmentNames(profile);
@@ -480,6 +495,7 @@ export default function Dashboard({ theme = "light", onToggleTheme }) {
     getStoredDashboardValue(DASHBOARD_STORAGE_KEYS.returnPage, defaultReturnPage)
   );
   const [driveUploadActive, setDriveUploadActive] = useState(false);
+  const [accessCenterDirty, setAccessCenterDirty] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [notificationPanelOpen, setNotificationPanelOpen] = useState(false);
   const [profilePanelOpen, setProfilePanelOpen] = useState(false);
@@ -519,6 +535,14 @@ export default function Dashboard({ theme = "light", onToggleTheme }) {
     ) {
       return false;
     }
+    if (
+      page === "access-management" &&
+      nextPage !== "access-management" &&
+      accessCenterDirty &&
+      !window.confirm("Hay cambios en borrador sin confirmar en Accesos y permisos. Salir descartará el borrador. ¿Deseas continuar?")
+    ) {
+      return false;
+    }
     setPageState(nextPage);
     setStoredDashboardValue(DASHBOARD_STORAGE_KEYS.page, nextPage);
     return true;
@@ -545,6 +569,7 @@ export default function Dashboard({ theme = "light", onToggleTheme }) {
       canUseDriveManager,
       canUseEditorial,
       canUseClassroom,
+      canUseAccessManagement,
     });
 
     if (safePage !== page) {
@@ -552,12 +577,21 @@ export default function Dashboard({ theme = "light", onToggleTheme }) {
       setReturnPage(safePage);
       setPage(safePage);
     }
-  }, [page, isAdmin, canUsePrintShop, canUseTechnicalSupport, canUseDriveManager, canUseEditorial, canUseClassroom]);
+  }, [page, isAdmin, canUsePrintShop, canUseTechnicalSupport, canUseDriveManager, canUseEditorial, canUseClassroom, canUseAccessManagement]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const pageFromUrl = params.get("page");
     const assetIdFromUrl = params.get("assetId");
+
+    if (canUseAccessManagement && pageFromUrl === "access-management") {
+      setSelectedProjectId(null);
+      setReturnPage("access-management");
+      setPage("access-management");
+      setProfileMenuOpen(false);
+      setProfilePanelOpen(false);
+      return;
+    }
 
     if (
       canUseTechnicalSupport &&
@@ -587,7 +621,7 @@ export default function Dashboard({ theme = "light", onToggleTheme }) {
       setProfileMenuOpen(false);
       setProfilePanelOpen(false);
     }
-  }, [canUseTechnicalSupport, canUsePrintShop, canUseEditorial]);
+  }, [canUseAccessManagement, canUseTechnicalSupport, canUsePrintShop, canUseEditorial]);
 
   function goToPage(nextPage) {
     if (nextPage === "editorial") {
@@ -595,6 +629,11 @@ export default function Dashboard({ theme = "light", onToggleTheme }) {
         page === "drive-manager" &&
         driveUploadActive &&
         !window.confirm("Hay una carga activa en Nube AES. Salir cancelará la carga en progreso. ¿Deseas continuar?")
+      ) return;
+      if (
+        page === "access-management" &&
+        accessCenterDirty &&
+        !window.confirm("Hay cambios en borrador sin confirmar en Accesos y permisos. Salir descartará el borrador. ¿Deseas continuar?")
       ) return;
       window.location.assign("/editorial");
       return;
@@ -607,6 +646,7 @@ export default function Dashboard({ theme = "light", onToggleTheme }) {
       canUseDriveManager,
       canUseEditorial,
       canUseClassroom,
+      canUseAccessManagement,
     });
 
     if (!setPage(safePage)) return;
@@ -635,6 +675,8 @@ export default function Dashboard({ theme = "light", onToggleTheme }) {
       setReturnPage("workspace-dashboard");
     } else if (page === "collaborators-admin") {
       setReturnPage("collaborators-admin");
+    } else if (page === "access-management") {
+      setReturnPage("access-management");
     } else if (page === "departments-admin") {
       setReturnPage("departments-admin");
     } else if (page === "technical-support") {
@@ -683,6 +725,11 @@ export default function Dashboard({ theme = "light", onToggleTheme }) {
       driveUploadActive &&
       !window.confirm("Hay una carga activa en Nube AES. Salir cancelará la carga en progreso. ¿Deseas continuar?")
     ) return;
+    if (
+      page === "access-management" &&
+      accessCenterDirty &&
+      !window.confirm("Hay cambios en borrador sin confirmar en Accesos y permisos. Salir descartará el borrador. ¿Deseas continuar?")
+    ) return;
     setProfilePanelOpen(true);
     setProfileMenuOpen(false);
     setNotificationPanelOpen(false);
@@ -693,6 +740,11 @@ export default function Dashboard({ theme = "light", onToggleTheme }) {
       page === "drive-manager" &&
       driveUploadActive &&
       !window.confirm("Hay una carga activa en Nube AES. Cerrar sesión cancelará la carga. ¿Deseas continuar?")
+    ) return;
+    if (
+      page === "access-management" &&
+      accessCenterDirty &&
+      !window.confirm("Hay cambios en borrador sin confirmar en Accesos y permisos. Cerrar sesión descartará el borrador. ¿Deseas continuar?")
     ) return;
     setProfileMenuOpen(false);
     Object.values(DASHBOARD_STORAGE_KEYS).forEach((storageKey) =>
@@ -765,6 +817,17 @@ export default function Dashboard({ theme = "light", onToggleTheme }) {
 
     if (page === "collaborators-admin" && isAdmin) {
       return <CollaboratorsAdmin />;
+    }
+
+    if (page === "access-management" && canUseAccessManagement) {
+      return (
+        <Suspense fallback={<div className="loading-screen"><h2>Cargando Accesos y permisos...</h2></div>}>
+          <AccessCenterPage
+            currentUser={profile}
+            onDirtyChange={setAccessCenterDirty}
+          />
+        </Suspense>
+      );
     }
 
     if (page === "departments-admin" && isAdmin) {
@@ -936,6 +999,10 @@ export default function Dashboard({ theme = "light", onToggleTheme }) {
       return page === "collaborators-admin";
     }
 
+    if (navPage === "access-management") {
+      return page === "access-management";
+    }
+
     if (navPage === "departments-admin") {
       return page === "departments-admin";
     }
@@ -1002,6 +1069,7 @@ export default function Dashboard({ theme = "light", onToggleTheme }) {
     canUseDriveManager,
     canUseEditorial,
     canUseClassroom,
+    canUseAccessManagement,
   }).map((item) => {
     if (item.page === "workspace-dashboard") {
       return { ...item, badgeCount: unreadAnnouncementsCount };
@@ -7197,7 +7265,9 @@ async function searchDashboardItems({ term, isAdmin, profile }) {
   const currentUserId = getCurrentUserId(profile);
   const results = [];
 
-  const moduleResults = getDashboardSearchableModules(isAdmin).filter((item) =>
+  const canUseAccessManagement =
+    isAdmin && profile?.active === true && profile?.deleted !== true && profile?.archived !== true;
+  const moduleResults = getDashboardSearchableModules(isAdmin, canUseAccessManagement).filter((item) =>
     [item.title, item.description].some((value) => normalizeText(value).includes(normalizedTerm))
   );
 
@@ -7298,7 +7368,7 @@ async function searchDashboardItems({ term, isAdmin, profile }) {
   return results.slice(0, 10);
 }
 
-function getDashboardSearchableModules(isAdmin) {
+function getDashboardSearchableModules(isAdmin, canUseAccessManagement = false) {
   const baseModules = [
     { type: "module", route: "workspace-dashboard", title: "Tablero", description: "Anuncios, notas y actividad general", icon: "▦", tone: "blue" },
     { type: "module", route: "internal-messages", title: "Mensajes", description: "Conversaciones internas y mensajes por departamento", icon: "💬", tone: "gold" },
@@ -7328,6 +7398,9 @@ function getDashboardSearchableModules(isAdmin) {
     { type: "module", route: "all-projects", title: "Todos los proyectos", description: "Listado completo y control administrativo", icon: "☰", tone: "blue" },
     { type: "module", route: "project-history", title: "Historial de proyectos", description: "Proyectos terminados o eliminados", icon: "↶", tone: "gold" },
     { type: "module", route: "collaborators-admin", title: "Colaboradores", description: "Gestión de usuarios y permisos", icon: "👥", tone: "green" },
+    ...(canUseAccessManagement
+      ? [{ type: "module", route: "access-management", title: "Accesos y permisos", description: "Centro global de permisos y auditoría", icon: "🛡", tone: "blue" }]
+      : []),
     { type: "module", route: "departments-admin", title: "Departamentos", description: "Gestión de departamentos y áreas", icon: "▦", tone: "blue" },
     { type: "module", route: "drive-manager", title: "Nube AES", description: "Explorar carpetas y archivos de Google Drive", icon: "N", tone: "blue" },
     { type: "module", route: "digital-signage", title: "Digital Signage", description: "Contenido visual, playlists y pantallas", icon: "TV", tone: "blue" },

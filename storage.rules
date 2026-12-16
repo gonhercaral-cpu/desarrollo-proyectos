@@ -279,6 +279,21 @@ service firebase.storage {
         );
     }
 
+    // Centro de Accesos · Firmas: igual que firestore.rules, solo restringe (nunca concede) y "manage" requiere "view".
+    function signatureOverridePermissions() {
+      let path = /databases/(default)/documents/printshopSignaturePermissions/$(request.auth.uid);
+      return firestore.exists(path) ? firestore.get(path).data.get("permissions", {}) : {};
+    }
+
+    function canWritePrintshopSignatures() {
+      return isAdmin()
+        || (
+          canManagePrintshopSignatures()
+          && signatureOverridePermissions().get("view", true) != false
+          && signatureOverridePermissions().get("manage", true) != false
+        );
+    }
+
     function canManagePrintshopInventory() {
       return isAdmin() || isPrintshopUser();
     }
@@ -761,10 +776,13 @@ service firebase.storage {
       printshop/signatures/reception-managers/{userUid}/{fileName}
     */
     match /printshop/signatures/{signerType}/{userUid}/{fileName} {
-      allow read: if canAccessPrintshop() || canManagePrintshopSignatures();
+      allow read: if isAdmin() || (
+        (canAccessPrintshop() || canManagePrintshopSignatures())
+        && signatureOverridePermissions().get("view", true) != false
+      );
 
       allow create, update: if signedIn()
-        && canManagePrintshopSignatures()
+        && canWritePrintshopSignatures()
         && request.auth.uid == userUid
         && signerType in ["principals", "teachers", "reception-managers"]
         && validSignatureImage();

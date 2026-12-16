@@ -3,6 +3,7 @@
 const { setGlobalOptions } = require("firebase-functions/v2");
 const { HttpsError, onCall, onRequest } = require("firebase-functions/v2/https");
 const admin = require("firebase-admin");
+const { FieldValue: AccessAuditFieldValue } = require("firebase-admin/firestore");
 const { Buffer } = require("buffer");
 const { randomUUID } = require("crypto");
 const { google } = require("googleapis");
@@ -1353,9 +1354,12 @@ async function getClassroomProfile(uid) {
   const grant = await admin.firestore().doc(`activeClassroomPermissions/${uid}`).get();
   return { ...profile, activeClassroomPermissions: grant.data()?.permissions || {} };
 }
-const classroomPermissions = createPermissionHandlers({ db: admin.firestore(), getProfile: getClassroomProfile, timestamp: () => admin.firestore.FieldValue.serverTimestamp() });
+const classroomPermissions = createPermissionHandlers({ db: admin.firestore(), getProfile: getClassroomProfile, timestamp: () => AccessAuditFieldValue.serverTimestamp() });
 exports.listActiveClassroomCollaborators = onCall(classroomPermissions.list);
 exports.setActiveClassroomPermissions = onCall(classroomPermissions.save);
+const accessCenter = require("./accessCenter").createAccessCenterHandlers({ db: admin.firestore(), getProfile: getUserProfile, timestamp: () => AccessAuditFieldValue.serverTimestamp(), logger: require("firebase-functions/logger") });
+exports.listAccessCenter = onCall(accessCenter.list);
+exports.saveAccessCenter = onCall(accessCenter.save);
 exports.discardActiveClassroomUpload = onCall(require("./activeClassroomUploadCleanup").createUploadCleanup({ db: admin.firestore(), bucket: admin.storage().bucket(), getProfile: getClassroomProfile, timestamp: () => admin.firestore.FieldValue.serverTimestamp() }));
 async function assertClassroomDriveRead(profile, drive, fileId) {
   try { return await assertCanAccessDriveItem({ profile, drive, fileId, requireWrite: false }); }
