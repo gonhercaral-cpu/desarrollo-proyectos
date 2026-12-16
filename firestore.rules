@@ -2698,7 +2698,6 @@ service cloud.firestore {
         && (canAccessPrintshop());
       allow list: if collectionName in ["certificateRequests", "credentialTemplates", "generatedCredentials", "printFinishedInventory", "printInventoryMovements", "printProductionBatches", "printSupplyItems", "printSupplyMovements", "printshopLogs"]
         && (canAccessPrintshop());
-      allow get, list: if collectionName == "certificateSigners" && hasProfile();
       allow get: if collectionName in ["digitalSignageCampaigns", "digitalSignagePairingSessions", "publicCredentialValidations"]
         && (true);
       allow list: if collectionName in ["digitalSignageCampaigns", "publicCredentialValidations"]
@@ -3143,18 +3142,28 @@ service cloud.firestore {
 
 
     match /certificateSigners/{signerId} {
-
-
-      allow create: if isAdmin()
-        && validCertificateSignerData();
-
+      allow get, list: if canAccessPrintshop();
+      allow create: if validCertificateSignerData()
+        && (isAdmin() || (
+          canCreatePrintProduct()
+          && request.resource.data.active == true
+          && !request.resource.data.keys().hasAny([
+            "deleted", "deletedAt", "deletedByUid", "deletedByName", "deletedByEmail"
+          ])
+        ));
       allow update: if (
-          isAdmin()
-          && validCertificateSignerData()
+          validCertificateSignerData()
+          && (isAdmin() || (
+            canCreatePrintProduct()
+            && resource.data.get("deleted", false) != true
+            && changesOnly(request.resource.data, resource.data, [
+              "name", "role", "type", "campus", "notes", "signatureUrl", "signatureDataUrl",
+              "storagePath", "naturalWidth", "naturalHeight", "aspectRatio", "normalizedAspectRatio",
+              "updatedAt", "updatedByUid", "updatedByName", "updatedByEmail"
+            ])
+          ))
         )
         || validPrintshopSoftDeleteUpdate();
-
-
     }
 
     match /certificateTemplates/{templateId} {

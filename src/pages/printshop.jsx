@@ -4080,6 +4080,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
 
   const canUseProduction = canProfileCreatePrintProduct(profile, isAdmin)
     && profile?.active === true && !profile?.archived && !profile?.deleted;
+  const canManageSigners = isAdmin || canUseProduction;
   const [productionSource, setProductionSource] = useState(null);
   const openProductionRoute = useEffectEvent((source) => {
     if (!mayLeaveRequest()) return;
@@ -4093,7 +4094,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
     return () => window.removeEventListener("print-production-source", openProduction);
   }, [canUseProduction]);
   const activeSection = (routedSection === "production" && !canUseProduction) ||
-    (["signers", "templates"].includes(routedSection) && !isAdmin) ? "dashboard" : routedSection;
+    (routedSection === "templates" && !isAdmin) || (routedSection === "signers" && !canManageSigners) ? "dashboard" : routedSection;
   const [dashboardShortcut, setDashboardShortcut] = useState({});
   const [dashboardRetry, setDashboardRetry] = useState(0);
   const [products, setProducts] = useState([]);
@@ -7256,8 +7257,8 @@ export default function PrintShop({ operationalNotifications = [] }) {
     event.preventDefault();
     setSignerMessage("");
 
-    if (!isAdmin) {
-      setSignerMessage("Solo los administradores pueden administrar firmas.");
+    if (!canManageSigners) {
+      setSignerMessage("Tu perfil no tiene permiso para editar firmas.");
       return { success: false };
     }
 
@@ -11820,7 +11821,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
     moveWithinPrintshop({ section });
   }
 
-  const moduleTabs = getPrintshopTabs(isAdmin, canUseProduction).map((tab) => ({
+  const moduleTabs = getPrintshopTabs(isAdmin, canUseProduction, canManageSigners).map((tab) => ({
     ...tab,
     badge: tab.key === "requests" ? requestNotificationIds.size
       : tab.key === "batches" ? batchNotificationIds.size : undefined,
@@ -11906,7 +11907,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
       </section>
 
       <section className="printshop-section-tabs">
-        {getPrintshopTabs(isAdmin, canUseProduction).map((tab) => (
+        {getPrintshopTabs(isAdmin, canUseProduction, canManageSigners).map((tab) => (
           <button
             key={tab.key}
             type="button"
@@ -12439,7 +12440,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
             }),
           }}
         />
-      ) : activeSection === "signers" && isAdmin ? (
+      ) : activeSection === "signers" && canManageSigners ? (
         <CertificateSignersView
           tabs={moduleTabs}
           onNavigate={navigateFromDashboard}
@@ -12452,6 +12453,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
           signatureFile={signatureFile}
           savingSigner={savingSigner}
           signerMessage={signerMessage}
+          canManageSigners={canManageSigners}
           isAdmin={isAdmin}
           onSignerInputChange={handleSignerInputChange}
           onSignatureFileChange={setSignatureFile}
@@ -25726,6 +25728,7 @@ function CertificateSignersView({
   signatureFile,
   savingSigner,
   signerMessage,
+  canManageSigners,
   isAdmin,
   onSignerInputChange,
   onSignatureFileChange,
@@ -25955,7 +25958,7 @@ function CertificateSignersView({
   }
 
   function openExistingSignatureEditor() {
-    if (!isAdmin || savingSigner) return;
+    if (!canManageSigners || savingSigner) return;
     if (signatureFile && !getSignatureFileError(signatureFile)) {
       openSignatureEditor({
         file: signatureFile,
@@ -26041,7 +26044,7 @@ function CertificateSignersView({
   // No existe importación ni exportación de firmantes; además, exportar expondría URLs de firmas privadas.
   const headerActions = formOpen
     ? [{ icon: "chevronLeft", label: "Regresar a Firmas", onClick: closeForm }]
-    : isAdmin ? [{ icon: "plus", label: "Nuevo firmante", primary: true, onClick: openNewSigner }] : [];
+    : canManageSigners ? [{ icon: "plus", label: "Nuevo firmante", primary: true, onClick: openNewSigner }] : [];
 
   const metrics = [
     { tone: "blue", icon: "signers", label: "Firmantes registrados", value: showMetrics ? stats.total : null, onClick: () => applyFilters({}) },
@@ -26216,30 +26219,32 @@ function CertificateSignersView({
                                   {updated ? <><span>{updated.date}</span><small>{updated.time}</small></> : "—"}
                                 </td>
                                 <td data-label="Acciones">
-                                  {isAdmin && (
+                                  {canManageSigners && (
                                     <div className="rm-row-actions">
                                       <button type="button" className="rm-icon-button" title="Editar firmante" aria-label={`Editar ${signer.name}`} onClick={() => openEditSigner(signer)}>
                                         <RequestsIcon name="edit" />
                                       </button>
-                                      <button
-                                        type="button"
-                                        className="rm-icon-button"
-                                        title={signer.active ? "Desactivar firmante" : "Activar firmante"}
-                                        aria-label={`${signer.active ? "Desactivar" : "Activar"} ${signer.name}`}
-                                        onClick={() => onToggleSignerStatus(signer)}
-                                      >
-                                        <RequestsIcon name={signer.active ? "inactive" : "active"} />
-                                      </button>
-                                      <button
-                                        type="button"
-                                        className="rm-icon-button rm-delete"
-                                        data-tone="red"
-                                        title="Eliminar firmante"
-                                        aria-label={`Eliminar ${signer.name}`}
-                                        onClick={() => onSoftDeleteSigner(signer)}
-                                      >
-                                        <RequestsIcon name="trash" />
-                                      </button>
+                                      {isAdmin && <>
+                                        <button
+                                          type="button"
+                                          className="rm-icon-button"
+                                          title={signer.active ? "Desactivar firmante" : "Activar firmante"}
+                                          aria-label={`${signer.active ? "Desactivar" : "Activar"} ${signer.name}`}
+                                          onClick={() => onToggleSignerStatus(signer)}
+                                        >
+                                          <RequestsIcon name={signer.active ? "inactive" : "active"} />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="rm-icon-button rm-delete"
+                                          data-tone="red"
+                                          title="Eliminar firmante"
+                                          aria-label={`Eliminar ${signer.name}`}
+                                          onClick={() => onSoftDeleteSigner(signer)}
+                                        >
+                                          <RequestsIcon name="trash" />
+                                        </button>
+                                      </>}
                                     </div>
                                   )}
                                 </td>
@@ -26285,8 +26290,8 @@ function CertificateSignersView({
                   <SignerDetail
                     key={detailSigner.id}
                     signer={detailSigner}
-                    onEdit={isAdmin ? openEditSigner : null}
-                    onEditSignature={isAdmin ? openEditSignerSignature : null}
+                    onEdit={canManageSigners ? openEditSigner : null}
+                    onEditSignature={canManageSigners ? openEditSignerSignature : null}
                     onZoom={setZoomSigner}
                     onClose={() => setDetailId(null)}
                   />
@@ -26303,7 +26308,7 @@ function CertificateSignersView({
                   <button type="button" className="md-button" onClick={closeForm} disabled={savingSigner}>
                     Cancelar
                   </button>
-                  <button type="submit" className="md-button md-primary" disabled={!isAdmin || savingSigner}>
+                  <button type="submit" className="md-button md-primary" disabled={!canManageSigners || savingSigner}>
                     {savingSigner ? "Guardando…" : selectedSignerId ? "Guardar cambios" : "Crear firmante"}
                   </button>
                 </div>
@@ -26320,13 +26325,13 @@ function CertificateSignersView({
                     <div className="signer-library-form-row">
                       <label>
                         <span>Tipo de firmante</span>
-                        <select name="type" value={signerForm.type} onChange={onSignerInputChange} disabled={!isAdmin}>
+                        <select name="type" value={signerForm.type} onChange={onSignerInputChange} disabled={!canManageSigners}>
                           {certificateSignerTypes.map((type) => <option key={type} value={type}>{getCertificateSignerTypeLabel(type)}</option>)}
                         </select>
                       </label>
                       <label>
                         <span>Plantel</span>
-                        <select name="campus" value={signerForm.campus} onChange={onSignerInputChange} disabled={!isAdmin}>
+                        <select name="campus" value={signerForm.campus} onChange={onSignerInputChange} disabled={!canManageSigners}>
                           {CERTIFICATE_SIGNER_CAMPUS_OPTIONS.map((campus) => <option key={campus}>{campus}</option>)}
                         </select>
                       </label>
@@ -26340,7 +26345,7 @@ function CertificateSignersView({
                             placeholder="Escribe el nombre del plantel"
                             maxLength={120}
                             required
-                            disabled={!isAdmin}
+                            disabled={!canManageSigners}
                           />
                         </label>
                       )}
@@ -26353,7 +26358,7 @@ function CertificateSignersView({
                           placeholder="Nombre que aparecerá en el certificado"
                           autoComplete="off"
                           required
-                          disabled={!isAdmin}
+                          disabled={!canManageSigners}
                         />
                       </label>
                       <label>
@@ -26363,7 +26368,7 @@ function CertificateSignersView({
                           value={signerForm.role}
                           onChange={onSignerInputChange}
                           placeholder="Principal, Director, Teacher..."
-                          disabled={!isAdmin}
+                          disabled={!canManageSigners}
                         />
                       </label>
                       <ProductCheckbox
@@ -26419,10 +26424,10 @@ function CertificateSignersView({
                               type="file"
                               accept={SIGNATURE_FILE_TYPES.join(",")}
                               onChange={(event) => handlePickSignatureFile(event.target.files?.[0] || null)}
-                              disabled={!isAdmin || savingSigner}
+                              disabled={!canManageSigners || savingSigner}
                             />
                           </label>
-                          {isAdmin && (signatureFile || storedImage) && (
+                          {canManageSigners && (signatureFile || storedImage) && (
                             <button
                               type="button"
                               className="md-button"
@@ -26457,7 +26462,7 @@ function CertificateSignersView({
                     <legend>Notas internas</legend>
                     <label>
                       <span>Observaciones</span>
-                      <textarea name="notes" value={signerForm.notes} onChange={onSignerInputChange} placeholder="Observaciones internas" rows={3} disabled={!isAdmin} />
+                      <textarea name="notes" value={signerForm.notes} onChange={onSignerInputChange} placeholder="Observaciones internas" rows={3} disabled={!canManageSigners} />
                     </label>
                   </fieldset>
                 </DashboardPanel>
@@ -27584,7 +27589,7 @@ function ProductCatalogView({
   );
 }
 
-function getPrintshopTabs(isAdmin, canUseProduction) {
+function getPrintshopTabs(isAdmin, canUseProduction, canManageSigners) {
   return [
     { key: "dashboard", label: "Inicio", icon: "dashboard" },
     ...(canUseProduction ? [{ key: "production", label: "Gestor de Impresiones", icon: "printshop" }] : []),
@@ -27595,7 +27600,7 @@ function getPrintshopTabs(isAdmin, canUseProduction) {
     { key: "supplies", label: "Insumos", icon: "supplies" },
     { key: "catalog", label: "Cat\u00e1logo de productos", icon: "catalog" },
     { key: "templates", label: "Plantillas", icon: "templates", adminOnly: true },
-    { key: "signers", label: "Firmas", icon: "signers", adminOnly: true },
+    ...(canManageSigners ? [{ key: "signers", label: "Firmas", icon: "signers" }] : []),
     { key: "logs", label: "Bit\u00e1cora", icon: "logs" },
   ].filter((tab) => !tab.adminOnly || isAdmin);
 }

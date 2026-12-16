@@ -1704,6 +1704,63 @@ describe("firmantes: encargado de recepcion", () => {
     );
   });
 
+  it("permite a colaboradores de Imprenta crear y editar firmantes, datos, categoria e imagen", async () => {
+    await assertSucceeds(setDoc(doc(auth("printer"), "certificateSigners", "printer-1"), signer({ type: "Principal" })));
+    await assertSucceeds(setDoc(doc(auth("printer"), "certificateSigners", "printer-1"), signer({ type: "Teacher", name: "Otra", signatureUrl: "https://example.test/nueva.png" })));
+    await assertSucceeds(getDoc(doc(auth("printer"), "certificateSigners", "printer-1")));
+  });
+
+  it("bloquea crear o editar firmantes a perfiles ajenos a Imprenta, incluido soporte tecnico y otras areas", async () => {
+    await assertFails(setDoc(doc(auth("collab"), "certificateSigners", "x-1"), signer()));
+    await assertFails(setDoc(doc(auth("tech"), "certificateSigners", "x-2"), signer()));
+    await assertFails(setDoc(doc(auth("outsider"), "certificateSigners", "x-3"), signer()));
+    await assertFails(setDoc(doc(auth("inactive"), "certificateSigners", "x-4"), signer()));
+    await assertFails(setDoc(doc(unauth(), "certificateSigners", "x-5"), signer()));
+    await assertSucceeds(setDoc(doc(auth("admin"), "certificateSigners", "x-6"), signer()));
+    await assertFails(updateDoc(doc(auth("collab"), "certificateSigners", "x-6"), { name: "Cambio" }));
+    await assertFails(updateDoc(doc(auth("tech"), "certificateSigners", "x-6"), { name: "Cambio" }));
+  });
+
+  it("conserva la eliminacion de firmantes solo para administracion", async () => {
+    await assertSucceeds(setDoc(doc(auth("printer"), "certificateSigners", "del-1"), signer()));
+    await assertFails(deleteDoc(doc(auth("printer"), "certificateSigners", "del-1")));
+    await assertFails(setDoc(doc(auth("printer"), "certificateSigners", "del-2"), signer({ deleted: true, active: false })));
+    await assertFails(updateDoc(doc(auth("printer"), "certificateSigners", "del-1"), { deleted: true }));
+    await assertFails(updateDoc(doc(auth("printer"), "certificateSigners", "del-1"), { active: false }));
+    await assertSucceeds(deleteDoc(doc(auth("admin"), "certificateSigners", "del-1")));
+  });
+
+  it("restringe la consulta de firmas al personal con acceso a Imprenta", async () => {
+    await assertSucceeds(setDoc(doc(auth("admin"), "certificateSigners", "read-1"), signer()));
+    await assertSucceeds(getDocs(collection(auth("printer"), "certificateSigners")));
+    await assertSucceeds(getDocs(collection(auth("admin"), "certificateSigners")));
+    await assertFails(getDoc(doc(auth("requester"), "certificateSigners", "read-1")));
+    await assertFails(getDocs(collection(auth("collab"), "certificateSigners")));
+    await assertSucceeds(getDocs(collection(auth("tech"), "certificateSigners")));
+    await assertFails(getDoc(doc(unauth(), "certificateSigners", "read-1")));
+  });
+
+  it("permite subir o reemplazar firmas a colaboradores de Imprenta solo en su carpeta", async () => {
+    const own = "printshop/signatures/principals/printer/1-firma.png";
+    await assertSucceeds(storageAuth("printer").ref(own).putString("png", "raw", { contentType: "image/png" }));
+    await assertSucceeds(storageAuth("printer").ref(own).putString("png2", "raw", { contentType: "image/png" }));
+    await assertFails(storageAuth("printer").ref("printshop/signatures/principals/admin/1-firma.png").putString("png", "raw", { contentType: "image/png" }));
+    await assertFails(storageAuth("printer").ref("printshop/signatures/otros/printer/1-firma.png").putString("png", "raw", { contentType: "image/png" }));
+    await assertFails(storageAuth("printer").ref("printshop/signatures/teachers/printer/1.gif").putString("gif", "raw", { contentType: "image/gif" }));
+  });
+
+  it("bloquea subir firmas a soporte tecnico y otras areas y conserva el borrado en administracion", async () => {
+    await assertFails(storageAuth("tech").ref("printshop/signatures/teachers/tech/1-firma.png").putString("png", "raw", { contentType: "image/png" }));
+    await assertFails(storageAuth("collab").ref("printshop/signatures/teachers/collab/1-firma.png").putString("png", "raw", { contentType: "image/png" }));
+    await assertFails(storageAuth("requester").ref("printshop/signatures/teachers/requester/1-firma.png").putString("png", "raw", { contentType: "image/png" }));
+    const path = "printshop/signatures/teachers/printer/2-firma.png";
+    await assertSucceeds(storageAuth("printer").ref(path).putString("png", "raw", { contentType: "image/png" }));
+    await assertSucceeds(storageAuth("printer").ref(path).getMetadata());
+    await assertFails(storageAuth("requester").ref(path).getMetadata());
+    await assertFails(storageAuth("printer").ref(path).delete());
+    await assertSucceeds(storageAuth("admin").ref(path).delete());
+  });
+
   it("no expone reception_manager en la proyeccion publica", async () => {
     await assertFails(
       getDocs(query(collection(unauth(), "publicCertificatePeople"), where("active", "==", true), where("type", "==", "reception_manager")))
