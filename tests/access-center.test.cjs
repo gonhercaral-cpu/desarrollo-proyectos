@@ -82,17 +82,18 @@ test("listAccessCenter respeta el contrato, excluye dispositivos y no inventa es
   const ids = result.modules.map(item => item.id);
   assert.deepEqual(ids.slice(0, 3), ["active-classroom", "printshop-signatures", "print-production"]);
   for (const module of result.modules) for (const permission of module.permissions) assert.ok(permission.key && permission.label && permission.group);
-  assert.equal(result.modules.find(item => item.id === "technical-support").mode, "consulta");
+  assert.equal(result.modules.find(item => item.id === "technical-support").mode, "editable");
   const ana = result.collaborators.find(item => item.uid === "ana");
   assert.equal(ana.role, "collaborator");
   assert.equal(typeof ana.modules["active-classroom"].revision, "string");
   assert.deepEqual(ana.modules["active-classroom"].permissions.access, { configured: null, effective: false, inherited: true, editable: true });
   // Módulos de consulta sin cálculo fiel: no hay estado por colaborador.
-  assert.equal(ana.modules["technical-support"], undefined);
-  assert.equal(ana.modules["digital-signage"].permissions.admin.effective, false);
-  assert.equal(result.collaborators.find(item => item.uid === "admin").modules["digital-signage"].permissions.admin.effective, true);
+  assert.equal(ana.modules["technical-support"].permissions.submit.effective, false);
+  assert.equal(ana.modules["technical-support"].permissions.submit.editable, false);
+  assert.equal(ana.modules["digital-signage"].permissions.view.effective, false);
+  assert.equal(result.collaborators.find(item => item.uid === "admin").modules["digital-signage"].permissions.view.effective, true);
   // Rol heredado no canónico: las capas discrepan, no se afirma nada.
-  assert.equal(result.collaborators.find(item => item.uid === "boss").modules["digital-signage"], undefined);
+  assert.equal(result.collaborators.find(item => item.uid === "boss").modules["user-administration"], undefined);
 });
 
 test("Active Classroom: dependencia de access, herencia false, reset con null y auditoría atómica", async () => {
@@ -133,7 +134,7 @@ test("validación estricta: campos desconocidos, lote, duplicados, tipos y objet
     { changes: Array.from({ length: 26 }, (_, index) => row({ uid: `u${index}` })) },
     { changes: [row({ extra: 1 })] }, { changes: [row({ revision: "" })] }, { changes: [row({ permissions: {} })] },
     { changes: [row({ permissions: { access: "yes" } })] }, { changes: [row({ permissions: { role: true } })] },
-    { changes: [row({ permissions: { __proto__x: true } })] }, { changes: [row({ moduleId: "technical-support" })] },
+    { changes: [row({ permissions: { __proto__x: true } })] }, { changes: [row({ moduleId: "protect-cameras" })] },
     { changes: [row({ moduleId: "nope" })] }, { changes: [row({ uid: "ac-device-1" })] }, { changes: [row({ uid: "../x" })] },
     { changes: [row(), row()] },
   ];
@@ -338,4 +339,18 @@ test("Los registros operativos heredan el permiso y admiten revocaciones indepen
   assert.equal((await view(env, "ana", "ideas-incubator")).permissions.submit.effective, true);
   assert.equal((await view(env, "ana", "bug-reports")).permissions.submit.effective, false);
   assert.equal((await view(env, "ana", "purchase-requests")).permissions.submit.effective, false);
+});
+
+test("el permiso de comentar conserva el predicado histórico de Correcciones de material", () => {
+  const { qualifiesForMaterialCorrections } = require("../drive/accessCenterAdapters");
+  const { canProfileAccessMaterialCorrections } = require("../functions/materialCorrections");
+  const profiles = [
+    { role: "collaborator", departmentIds: ["desarrollo-de-material"] },
+    { role: "collaborator", departmentNames: ["Desarrollo de Material"] },
+    { role: "collaborator", department: "Contabilidad" },
+    { role: "requester", departmentId: "desarrollo-de-material" },
+  ];
+  for (const profile of profiles) {
+    assert.equal(qualifiesForMaterialCorrections(profile), canProfileAccessMaterialCorrections({ ...profile, active: true }));
+  }
 });

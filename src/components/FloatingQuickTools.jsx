@@ -1,3 +1,4 @@
+import useWorkspaceSubmissionPermission from "../hooks/useWorkspaceSubmissionPermission";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   collection,
@@ -56,6 +57,7 @@ export default function FloatingQuickTools({
   onOpenNotes = () => {},
 }) {
   const currentUserId = getCurrentUserId(profile);
+  const canSubmitMessage = useWorkspaceSubmissionPermission("messageSubmissionPermissions", currentUserId, isAdmin);
   const [activeTool, setActiveTool] = useState("");
   const [collaborators, setCollaborators] = useState([]);
   const [departments, setDepartments] = useState([]);
@@ -670,6 +672,10 @@ export default function FloatingQuickTools({
   }
 
   async function sendVoiceRecording(draftAttachment) {
+    if (!canSubmitMessage) {
+      setMessageError("Tu perfil no tiene permiso para enviar mensajes.");
+      return;
+    }
     if (!draftAttachment) {
       setMessageError("No se pudo preparar el audio.");
       return;
@@ -805,6 +811,10 @@ export default function FloatingQuickTools({
 
   async function handleMessageSubmit(event) {
     event.preventDefault();
+    if (!canSubmitMessage) {
+      setMessageError("Tu perfil no tiene permiso para enviar mensajes.");
+      return;
+    }
     setMessageError("");
 
     const cleanMessage = messageText.trim();
@@ -1184,7 +1194,7 @@ export default function FloatingQuickTools({
                         ? (quickComposerRecording ? handleStopVoiceRecording : handleStartVoiceRecording)
                         : undefined
                     }
-                    disabled={messageSaving || !canSendMessage}
+                    disabled={messageSaving || !canSendMessage || !canSubmitMessage}
                     title={
                       messageSaving
                         ? "Enviando..."

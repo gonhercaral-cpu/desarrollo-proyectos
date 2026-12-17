@@ -1,3 +1,4 @@
+import useWorkspaceSubmissionPermission from "../hooks/useWorkspaceSubmissionPermission";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
@@ -406,6 +407,7 @@ function DriveUploadProgress({ upload, onCancel }) {
 
 export default function DriveManager({ onUploadStateChange }) {
   const { isAdmin, uid: currentUid, profile } = useAuth();
+  const canCreateFolder = useWorkspaceSubmissionPermission("driveFolderCreationPermissions", currentUid, isAdmin);
   const navigate = useNavigate();
   const [rootFolderId, setRootFolderId] = useState("");
   const [rootFolderDraft, setRootFolderDraft] = useState("");
@@ -836,6 +838,7 @@ export default function DriveManager({ onUploadStateChange }) {
   }
 
   async function handleQuickCreateFolder() {
+    if (!canCreateFolder) return;
     if (!currentFolderId) {
       setError("Carga una carpeta raiz antes de crear carpetas.");
       return;
@@ -1997,7 +2000,7 @@ export default function DriveManager({ onUploadStateChange }) {
               className="visual-outline-button drive-icon-button"
               type="button"
               onClick={handleQuickCreateFolder}
-              disabled={!canUseCurrentFolderActions || creatingFolder || isBusy}
+              disabled={!canCreateFolder || !canUseCurrentFolderActions || creatingFolder || isBusy}
             >
               <ActionIcon name="add" />
               <span>Nueva carpeta</span>

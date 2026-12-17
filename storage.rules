@@ -682,6 +682,12 @@ service firebase.storage {
       Solo el remitente y destinatario pueden leerlos.
       Solo el remitente puede subirlos o eliminarlos.
     */
+    function messageSubmissionAllowed() {
+      let grantPath = /databases/(default)/documents/messageSubmissionPermissions/$(request.auth.uid);
+      return isAdmin() || !firestore.exists(grantPath)
+        || firestore.get(grantPath).data.get("permissions", {}).get("submit", true) != false;
+    }
+
     match /dashboard/internalMessages/{fromUid}/{toUid}/{messageId}/{fileName} {
       allow read: if signedIn()
         && hasProfile()
@@ -690,6 +696,7 @@ service firebase.storage {
       allow create, update: if signedIn()
         && hasProfile()
         && request.auth.uid == fromUid
+        && messageSubmissionAllowed()
         && validDashboardAttachmentFile();
 
       allow delete: if signedIn()
@@ -721,6 +728,7 @@ service firebase.storage {
         && request.auth.uid == fromUid
         && userMatchesDepartmentId(departmentId)
         && request.resource.metadata.uploadedBy == request.auth.uid
+        && messageSubmissionAllowed()
         && validDashboardAttachmentFile();
 
       allow delete: if signedIn()

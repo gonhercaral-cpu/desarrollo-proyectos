@@ -10,7 +10,7 @@
     "emulators:seed": "node functions/seedEmulators.js",
     "build": "vite build",
     "lint": "eslint .",
-    "test:access-center": "node --test tests/access-center.test.cjs tests/access-center-editorial.test.cjs tests/active-classroom-permissions.test.cjs",
+    "test:access-center": "node --test tests/access-center.test.cjs tests/access-center-editorial.test.cjs tests/access-center-projects.test.cjs tests/active-classroom-permissions.test.cjs",
     "test:production": "node --test tests/production-batches.test.cjs",
     "test:operations": "node --test tests/operational-notifications-tools.test.cjs",
     "test:internal-certificates": "node --test tests/internal-certificates.test.cjs tests/internal-certificate-context.test.mjs",

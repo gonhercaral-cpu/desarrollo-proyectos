@@ -2884,7 +2884,7 @@ service cloud.firestore {
           || resource.data.toUserId == request.auth.uid
         ));
 
-      allow create: if validInternalMessageCreate();
+      allow create: if validInternalMessageCreate() && canSubmitWorkspaceItem("messageSubmissionPermissions");
 
       allow update: if validInternalMessageReadUpdate();
 
@@ -2895,7 +2895,7 @@ service cloud.firestore {
     match /departmentMessages/{messageId} {
       allow get, list: if canReadDepartmentMessage();
 
-      allow create: if validDepartmentMessageCreate();
+      allow create: if validDepartmentMessageCreate() && canSubmitWorkspaceItem("messageSubmissionPermissions");
 
       allow update: if validDepartmentMessageReadUpdate();
 
@@ -3064,6 +3064,7 @@ service cloud.firestore {
 
 
       allow create: if canCreatePrintProduct()
+        && canSubmitWorkspaceItem("printCatalogCreationPermissions")
         && validPrintProductData()
         && request.resource.data.createdByUid == request.auth.uid
         && request.resource.data.updatedByUid == request.auth.uid;
@@ -3574,7 +3575,7 @@ service cloud.firestore {
     match /technicalLocationReviews/{reviewId} {
 
 
-      allow create: if validTechnicalLocationReviewCreate();
+      allow create: if validTechnicalLocationReviewCreate() && canSubmitWorkspaceItem("technicalReviewPermissions");
 
 
 
@@ -3680,7 +3681,7 @@ service cloud.firestore {
     }
 
     match /{submissionGrants}/{uid} {
-      allow get: if submissionGrants in ["ideaSubmissionPermissions", "bugReportSubmissionPermissions", "purchaseSubmissionPermissions", "agendaSubmissionPermissions"]
+      allow get: if submissionGrants in ["ideaSubmissionPermissions", "bugReportSubmissionPermissions", "purchaseSubmissionPermissions", "agendaSubmissionPermissions", "messageSubmissionPermissions", "technicalReviewPermissions", "driveFolderCreationPermissions", "signageStatusPermissions", "printCatalogCreationPermissions", "materialCommentPermissions"]
         && hasProfile() && request.auth.uid == uid;
     }
 

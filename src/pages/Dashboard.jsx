@@ -1,3 +1,4 @@
+import useWorkspaceSubmissionPermission from "../hooks/useWorkspaceSubmissionPermission";
 import useClassroomPermissions from "../active-classroom/hooks/useClassroomPermissions";
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
@@ -34,6 +35,7 @@ import DriveManager from "./DriveManager";
 import ProtectCameras from "./ProtectCameras";
 import DepartmentsAdmin from "../components/DepartmentsAdmin";
 import DigitalSignageAdmin from "../components/DigitalSignageAdmin";
+import SignageStatus from "./SignageStatus";
 import FloatingQuickTools from "../components/FloatingQuickTools";
 import { auth, db, storage } from "../services/firebase";
 import { deleteObject, getDownloadURL, ref, uploadBytes } from "firebase/storage";
@@ -305,7 +307,7 @@ function renderDashboardNavIconPath(name) {
 }
 
 
-function getDashboardNavigationItems({ isAdmin, canUsePrintShop, canUseTechnicalSupport, canUseDriveManager, canUseEditorial, canUseClassroom, canUseAccessManagement }) {
+function getDashboardNavigationItems({ isAdmin, canUsePrintShop, canUseTechnicalSupport, canUseDriveManager, canUseEditorial, canUseClassroom, canUseAccessManagement, canViewSignageStatus }) {
   const items = [];
 
   if (isAdmin) {
@@ -363,6 +365,10 @@ function getDashboardNavigationItems({ isAdmin, canUsePrintShop, canUseTechnical
     items.push({ page: "bug-reports", label: "Reporte de errores", mobileLabel: "Errores", icon: "bugReports", section: "Administración" });
   }
 
+  if (!isAdmin && canViewSignageStatus) {
+    items.push({ page: "digital-signage-status", label: "Estado de pantallas", mobileLabel: "Pantallas", icon: "signage", section: "Operación" });
+  }
+
   if (!isAdmin && canUseClassroom) items.push({ page: "active-classroom", label: "Active Classroom", mobileLabel: "Classroom", icon: "classroom", section: "Operación" });
   return items;
 }
@@ -398,7 +404,7 @@ function getMobilePrimaryNavigationItems(items, { isAdmin, canUsePrintShop, canU
   return [...preferred, ...fallback].slice(0, 4);
 }
 
-function getSafeDashboardPage(page, { isAdmin, canUsePrintShop, canUseTechnicalSupport, canUseDriveManager, canUseEditorial, canUseClassroom, canUseAccessManagement }) {
+function getSafeDashboardPage(page, { isAdmin, canUsePrintShop, canUseTechnicalSupport, canUseDriveManager, canUseEditorial, canUseClassroom, canUseAccessManagement, canViewSignageStatus }) {
   const defaultPage = isAdmin ? "executive-dashboard" : "workspace-dashboard";
   const adminOnlyPages = new Set([
     "executive-dashboard",
@@ -415,6 +421,7 @@ function getSafeDashboardPage(page, { isAdmin, canUsePrintShop, canUseTechnicalS
 
   if (!page) return defaultPage;
   if (page === "access-management" && !canUseAccessManagement) return defaultPage;
+  if (page === "digital-signage-status" && !canViewSignageStatus) return defaultPage;
   if (page === "active-classroom" && canUseClassroom === false) return defaultPage;
   if (page === "protect-cameras" && !ENABLE_UNIFI_CAMERAS_MODULE) return defaultPage;
   if (adminOnlyPages.has(page) && !isAdmin) return defaultPage;
@@ -429,6 +436,7 @@ function getSafeDashboardPage(page, { isAdmin, canUsePrintShop, canUseTechnicalS
 
 export default function Dashboard({ theme = "light", onToggleTheme }) {
   const { profile, logout, isAdmin, isActive, uid, refreshProfile } = useAuth();
+  const canViewSignageStatus = useWorkspaceSubmissionPermission("signageStatusPermissions", uid, isAdmin, { key: "view", inherited: false });
   const canUseAccessManagement =
     isAdmin && isActive === true && profile?.deleted !== true && profile?.archived !== true;
   const classroomAccess = useClassroomPermissions(profile);
@@ -570,6 +578,7 @@ export default function Dashboard({ theme = "light", onToggleTheme }) {
       canUseEditorial,
       canUseClassroom,
       canUseAccessManagement,
+      canViewSignageStatus,
     });
 
     if (safePage !== page) {
@@ -577,7 +586,7 @@ export default function Dashboard({ theme = "light", onToggleTheme }) {
       setReturnPage(safePage);
       setPage(safePage);
     }
-  }, [page, isAdmin, canUsePrintShop, canUseTechnicalSupport, canUseDriveManager, canUseEditorial, canUseClassroom, canUseAccessManagement]);
+  }, [page, isAdmin, canUsePrintShop, canUseTechnicalSupport, canUseDriveManager, canUseEditorial, canUseClassroom, canUseAccessManagement, canViewSignageStatus]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -647,6 +656,7 @@ export default function Dashboard({ theme = "light", onToggleTheme }) {
       canUseEditorial,
       canUseClassroom,
       canUseAccessManagement,
+      canViewSignageStatus,
     });
 
     if (!setPage(safePage)) return;
@@ -862,6 +872,10 @@ export default function Dashboard({ theme = "light", onToggleTheme }) {
       );
     }
 
+    if (page === "digital-signage-status" && canViewSignageStatus) {
+      return <SignageStatus />;
+    }
+
     if (page === "digital-signage" && isAdmin) {
       return <DigitalSignageAdmin />;
     }
@@ -1070,6 +1084,7 @@ export default function Dashboard({ theme = "light", onToggleTheme }) {
     canUseEditorial,
     canUseClassroom,
     canUseAccessManagement,
+    canViewSignageStatus,
   }).map((item) => {
     if (item.page === "workspace-dashboard") {
       return { ...item, badgeCount: unreadAnnouncementsCount };
@@ -3626,6 +3641,7 @@ function InternalMessages({
   onRequestNotificationPermission,
 }) {
   const currentUserId = getCurrentUserId(profile);
+  const canSubmitMessage = useWorkspaceSubmissionPermission("messageSubmissionPermissions", currentUserId, isAdmin);
   const [collaborators, setCollaborators] = useState([]);
   const [departments, setDepartments] = useState([]);
   const [presenceByUserId, setPresenceByUserId] = useState({});
@@ -4469,6 +4485,10 @@ function InternalMessages({
   }
 
   async function sendVoiceRecording(type, draftAttachment) {
+    if (!canSubmitMessage) {
+      setMessageError("Tu perfil no tiene permiso para enviar mensajes.");
+      return;
+    }
     if (!draftAttachment) {
       setMessageError("No se pudo preparar el audio.");
       return;
@@ -4685,6 +4705,10 @@ function InternalMessages({
 
   async function handleMessageSubmit(event) {
     event.preventDefault();
+    if (!canSubmitMessage) {
+      setMessageError("Tu perfil no tiene permiso para enviar mensajes.");
+      return;
+    }
     setMessageStatus("");
     setMessageError("");
 
@@ -4753,6 +4777,10 @@ function InternalMessages({
 
   async function handleDepartmentMessageSubmit(event) {
     event.preventDefault();
+    if (!canSubmitMessage) {
+      setMessageError("Tu perfil no tiene permiso para enviar mensajes.");
+      return;
+    }
     setMessageStatus("");
     setMessageError("");
 
@@ -5392,7 +5420,7 @@ function InternalMessages({
                           ? () => (directComposerRecording ? handleStopVoiceRecording() : handleStartVoiceRecording("direct"))
                           : undefined
                       }
-                      disabled={messageSaving || Boolean(voiceRecordingType && voiceRecordingType !== "direct")}
+                      disabled={messageSaving || !canSubmitMessage || Boolean(voiceRecordingType && voiceRecordingType !== "direct")}
                       aria-label={
                         messageSaving
                           ? "Enviando mensaje"
@@ -5619,7 +5647,7 @@ function InternalMessages({
                         ? () => (departmentComposerRecording ? handleStopVoiceRecording() : handleStartVoiceRecording("department"))
                         : undefined
                     }
-                    disabled={messageSaving || Boolean(voiceRecordingType && voiceRecordingType !== "department")}
+                    disabled={messageSaving || !canSubmitMessage || Boolean(voiceRecordingType && voiceRecordingType !== "department")}
                     aria-label={
                       messageSaving
                         ? "Enviando mensaje"

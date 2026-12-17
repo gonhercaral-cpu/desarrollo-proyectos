@@ -25,6 +25,8 @@ on:
       - "src/access-center/**"
       - "tests/access-center.test.cjs"
       - "tests/access-center-editorial.test.cjs"
+      - "tests/access-center-projects.test.cjs"
+      - "functions/materialCorrections.js"
       - "src/active-classroom/**"
       - "tests/active-classroom-studio-emulator.test.cjs"
       - "drive/package.json"
@@ -61,11 +63,13 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             drive/package-lock.json
+            functions/package-lock.json
             active-classroom-desktop/package-lock.json
       - name: Instalar dependencias bloqueadas y CLI de emuladores
         run: |
           npm ci
           npm ci --prefix drive
+          npm ci --prefix functions
           npm ci --prefix active-classroom-desktop
           npm install --prefix "$RUNNER_TEMP/firebase-cli" firebase-tools@15.27.0
           test -x "$JAVA_HOME_21_X64/bin/java"
@@ -75,7 +79,7 @@ jobs:
         run: |
           mapfile -t classroom_tests < <(find tests -maxdepth 1 -type f -name 'active-classroom-*.test.*' ! -name '*-emulator.test.*' | sort)
           node --test "${classroom_tests[@]}"
-          node --test tests/print-routing.test.cjs tests/print-agent.test.cjs tests/access-center.test.cjs tests/access-center-editorial.test.cjs
+          node --test tests/print-routing.test.cjs tests/print-agent.test.cjs tests/access-center.test.cjs tests/access-center-editorial.test.cjs tests/access-center-projects.test.cjs
           npx eslint drive/activeClassroomProcessing*.js drive/activeClassroomProcessorClient.js drive/activeClassroomUnit.js tests/active-classroom-office*.cjs
           npx eslint drive/activeClassroomSlides.js drive/activeClassroomDriveContent.js tests/active-classroom-slides*.cjs
           npx eslint src/active-classroom/components/UnitEditor.jsx src/active-classroom/services/unitEditorService.js src/active-classroom/utils/unitDraft.js

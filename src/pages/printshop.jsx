@@ -1,3 +1,4 @@
+import useWorkspaceSubmissionPermission from "../hooks/useWorkspaceSubmissionPermission";
 import { lazy, Suspense, useDeferredValue, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { flushSync } from "react-dom";
@@ -4056,7 +4057,8 @@ export default function PrintShop({ operationalNotifications = [] }) {
   const { section: routedSection, requestId: detailRequestId, certificateTool } = readPrintshopLocation(location.search);
   const canManagePrintshopOperations = canProfileAccessPrintshop(profile, isAdmin)
     && profile?.active !== false;
-  const canCreatePrintProduct = canProfileCreatePrintProduct(profile, isAdmin);
+  const canRegisterCatalogProduct = useWorkspaceSubmissionPermission("printCatalogCreationPermissions", profile?.uid || profile?.id, isAdmin);
+  const canCreatePrintProduct = canRegisterCatalogProduct && canProfileCreatePrintProduct(profile, isAdmin);
   const canEditPrintProduct = canProfileCreatePrintProduct(profile, isAdmin);
   const canGeneratePrintshopReport =
     canProfileGeneratePrintshopReport(profile, isAdmin) && profile?.active !== false;

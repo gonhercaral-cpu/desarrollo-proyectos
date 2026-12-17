@@ -1481,6 +1481,86 @@ describe("notificaciones operativas", () => {
   });
 });
 
+// Aplica `projectAccessCenterSave` sobre un proyecto en memoria y devuelve el documento resultante para sembrarlo bajo las reglas reales.
+async function projectAfterCenterSave(project, uid, member) {
+  const { createRequire } = await import("node:module");
+  const { createProjectAccessHandlers } = createRequire(import.meta.url)("../drive/accessCenterProjects.js");
+  const store = new Map([
+    ["users/admin", { role: "admin", active: true, name: "Admin", email: "admin@test.local" }],
+    [`users/${uid}`, { role: "collaborator", active: true, name: uid, email: `${uid}@test.local` }],
+    ["projects/centro", structuredClone(project)],
+  ]);
+  const snapshot = path => ({ exists: store.has(path), data: () => structuredClone(store.get(path)) });
+  const db = {
+    collection: base => ({ doc: id => ({ path: `${base}/${id ?? `auto${store.size}`}`, get: async () => snapshot(`${base}/${id}`) }) }),
+    runTransaction: async operation => {
+      const writes = [];
+      const result = await operation({
+        get: async ref => snapshot(ref.path),
+        update: (ref, changes) => writes.push(() => store.set(ref.path, { ...store.get(ref.path), ...changes })),
+        create: (ref, value) => writes.push(() => store.set(ref.path, value)),
+      });
+      writes.forEach((apply) => apply());
+      return result;
+    },
+  };
+  const getProfile = async (id) => ({ uid: id, ...store.get(`users/${id}`) });
+  const handlers = createProjectAccessHandlers({ db, getProfile, timestamp: () => new Date(0) });
+  const request = (data) => ({ auth: { uid: "admin" }, data });
+  const { members: [current] } = await handlers.list(request({ projectId: "centro", uid }));
+  await handlers.save(request({ projectId: "centro", uid, member, revision: current.revision }));
+  return store.get("projects/centro");
+}
+
+describe("pertenencia a proyectos editada desde el Centro de Accesos", () => {
+  const base = {
+    title: "Centro", status: "En proceso", assignedToUid: "someone-else", createdByUid: "admin",
+    requesterArea: "Otra área", deleted: false, archived: false,
+    collaboratorIds: [], collaboratorUids: [], collaboratorNames: [], collaboratorEmails: [],
+  };
+  const seedProject = (data) => testEnv.withSecurityRulesDisabled((context) => setDoc(doc(context.firestore(), "projects", "centro"), data));
+  const upload = (uid) => storageAuth(uid).ref(`evidence/centro/${uid}/prueba.txt`).putString("x", "raw", { contentType: "text/plain" });
+
+  it("añadir da acceso en Firestore y Storage y quitar lo retira", async () => {
+    await seedProject(base);
+    await assertFails(getDoc(doc(auth("requester"), "projects", "centro")));
+    await assertFails(upload("requester"));
+
+    const added = await projectAfterCenterSave(base, "requester", true);
+    await seedProject(added);
+    await assertSucceeds(getDoc(doc(auth("requester"), "projects", "centro")));
+    await assertSucceeds(updateDoc(doc(auth("requester"), "projects", "centro"), { progress: 10, updatedAt: serverTimestamp() }));
+    await assertSucceeds(upload("requester"));
+
+    const removed = await projectAfterCenterSave(added, "requester", false);
+    await seedProject(removed);
+    await assertFails(getDoc(doc(auth("requester"), "projects", "centro")));
+    await assertFails(upload("requester"));
+  });
+
+  it("un colaborador solo en lista heredada conserva Firestore, no Storage, hasta normalizarlo", async () => {
+    const legacy = { ...base, collaborators: ["requester"] };
+    await seedProject(legacy);
+    await assertSucceeds(getDoc(doc(auth("requester"), "projects", "centro")));
+    await assertFails(upload("requester"));
+
+    await seedProject(await projectAfterCenterSave(legacy, "requester", true));
+    await assertSucceeds(upload("requester"));
+
+    await seedProject(await projectAfterCenterSave(legacy, "requester", false));
+    await assertFails(getDoc(doc(auth("requester"), "projects", "centro")));
+  });
+
+  it("editar a un colaborador no cambia el acceso del responsable ni de otros colaboradores", async () => {
+    const shared = { ...base, assignedToUid: "collab", collaboratorIds: ["tech"], collaboratorUids: ["tech"], collaboratorNames: ["tech"], collaboratorEmails: [""] };
+    await seedProject(await projectAfterCenterSave(shared, "requester", true));
+    await assertSucceeds(getDoc(doc(auth("collab"), "projects", "centro")));
+    await assertSucceeds(upload("collab"));
+    await assertSucceeds(getDoc(doc(auth("tech"), "projects", "centro")));
+    await assertSucceeds(upload("tech"));
+  });
+});
+
 describe("proyectos y reportes", () => {
   it("permite query de proyectos por collaboratorIds al colaborador asignado", async () => {
     const q = query(
@@ -2483,6 +2563,65 @@ describe("configuracion de Nube AES", () => {
     });
 
     await assertFails(getDoc(doc(auth("collab"), "driveDepartmentFolders", "operations")));
+  });
+});
+
+describe("Centro de Accesos: altas del catálogo de Imprenta", () => {
+  it("permite heredar altas, revocarlas directamente y restaurarlas sin elevar perfiles", async () => {
+    const printer = auth("printer");
+    const product = (db, id) => doc(db, "printProducts", id);
+    const override = (uid, enabled) => testEnv.withSecurityRulesDisabled(context =>
+      setDoc(doc(context.firestore(), "printCatalogCreationPermissions", uid), { permissions: { submit: enabled } }));
+    await assertSucceeds(setDoc(product(printer, "alta-previa"), validPrintProduct("printer")));
+    await override("printer", false);
+    await assertFails(setDoc(product(printer, "alta-denegada"), validPrintProduct("printer")));
+    await assertSucceeds(getDoc(product(printer, "alta-previa")));
+    await override("printer", true);
+    await assertSucceeds(setDoc(product(printer, "alta-restaurada"), validPrintProduct("printer")));
+    await override("collab", true);
+    await assertFails(setDoc(product(auth("collab"), "alta-ajena"), validPrintProduct("collab")));
+  });
+});
+
+describe("Centro de Accesos: envío de mensajes y revisiones técnicas", () => {
+  const grant = (collection, uid, enabled) => testEnv.withSecurityRulesDisabled(context =>
+    setDoc(doc(context.firestore(), collection, uid), { permissions: { submit: enabled } }));
+
+  it("revoca el envío directo y departamental y conserva las conversaciones anteriores", async () => {
+    const direct = id => doc(auth("collab"), "internalMessages", id);
+    const department = id => doc(auth("deptmember"), "departmentMessages", id);
+    const uploadDirect = id => storageAuth("collab").ref(`dashboard/internalMessages/collab/requester/${id}/file.png`)
+      .putString("image", "raw", { contentType: "image/png" });
+    const uploadDepartment = id => storageAuth("deptmember").ref(`dashboard/departmentMessages/dept-ops/deptmember/${id}/file.png`)
+      .putString("image", "raw", { contentType: "image/png", customMetadata: { uploadedBy: "deptmember" } });
+    await assertSucceeds(setDoc(direct("historico"), validInternalMessage()));
+    await assertSucceeds(setDoc(department("historico"), validDepartmentMessage()));
+    await assertSucceeds(uploadDirect("antes"));
+    await assertSucceeds(uploadDepartment("antes"));
+    await grant("messageSubmissionPermissions", "collab", false);
+    await grant("messageSubmissionPermissions", "deptmember", false);
+    await assertFails(setDoc(direct("denegado"), validInternalMessage()));
+    await assertFails(setDoc(department("denegado"), validDepartmentMessage()));
+    await assertFails(uploadDirect("denegado"));
+    await assertFails(uploadDepartment("denegado"));
+    await assertSucceeds(getDoc(direct("historico")));
+    await assertSucceeds(getDoc(department("historico")));
+    await grant("messageSubmissionPermissions", "collab", true);
+    await assertSucceeds(setDoc(direct("restaurado"), validInternalMessage()));
+    await assertSucceeds(uploadDirect("restaurado"));
+  });
+
+  it("restringe registros nuevos de revisión técnica sin dar acceso a otros perfiles", async () => {
+    const review = (uid, id) => doc(auth(uid), "technicalLocationReviews", id);
+    const payload = { locationId: "qa-lab", locationName: "Laboratorio QA" };
+    await assertSucceeds(setDoc(review("tech", "historica"), payload));
+    await grant("technicalReviewPermissions", "tech", false);
+    await assertFails(setDoc(review("tech", "denegada"), payload));
+    await assertSucceeds(getDoc(review("tech", "historica")));
+    await grant("technicalReviewPermissions", "collab", true);
+    await assertFails(setDoc(review("collab", "ajena"), payload));
+    await grant("technicalReviewPermissions", "tech", true);
+    await assertSucceeds(setDoc(review("tech", "restaurada"), payload));
   });
 });
 

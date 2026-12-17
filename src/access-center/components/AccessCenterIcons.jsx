@@ -142,6 +142,19 @@ function renderIconPath(name) {
           <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
         </>
       );
+    case "folder":
+      return (
+        <path d="M3 6.5A2 2 0 0 1 5 4.5h4.2l2 2.2H19a2 2 0 0 1 2 2v8.8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6.5z" />
+      );
+    case "userPlus":
+      return (
+        <>
+          <circle cx="9" cy="8" r="3" />
+          <path d="M3.5 20a5.5 5.5 0 0 1 11 0" />
+          <path d="M18 8v6" />
+          <path d="M15 11h6" />
+        </>
+      );
     case "info":
       return (
         <>

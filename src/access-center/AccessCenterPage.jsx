@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   EDITORIAL_MODULE_ID,
+  PROJECTS_MODULE_ID,
   applyBulkDraftOperation,
   applyDraftCellChange,
   buildDraftSummary,
@@ -20,6 +21,7 @@ import OverviewTab from "./components/OverviewTab";
 import ModuleMatrixTab from "./components/ModuleMatrixTab";
 import CollaboratorTab from "./components/CollaboratorTab";
 import EditorialAccessTab from "./components/EditorialAccessTab";
+import ProjectAccessTab from "./components/ProjectAccessTab";
 import HistoryTab from "./components/HistoryTab";
 import { ConfirmChangesModal, DraftStickyBar } from "./components/DraftBarAndConfirmModal";
 import "./accessCenter.css";
@@ -28,6 +30,7 @@ const TABS = [
   { id: "overview", label: "Resumen", icon: "grid" },
   { id: "module", label: "Por módulo", icon: "table" },
   { id: "collaborator", label: "Por colaborador", icon: "users" },
+  { id: "projects", label: "Desarrollo de Proyectos", icon: "projects" },
   { id: "editorial", label: "Editor Editorial", icon: "book" },
   { id: "history", label: "Historial", icon: "history" },
 ];
@@ -550,6 +553,17 @@ export default function AccessCenterPage({ currentUser, onDirtyChange }) {
               onResetModuleForCollaborator={handleResetModuleForCollaborator}
               onOpenModule={openModuleTab}
               onOpenCollaboratorHistory={(uid) => openHistoryTab(uid, "all")}
+            />
+          )}
+
+          {activeTab === "projects" && (
+            <ProjectAccessTab
+              collaborators={data.collaborators}
+              collaboratorsByUid={collaboratorsByUid}
+              refreshKey={editorialRefreshKey}
+              onOpenCollaborator={openCollaboratorTab}
+              onOpenProjectsHistory={() => openHistoryTab("all", PROJECTS_MODULE_ID)}
+              onProjectSaved={handleEditorialSaved}
             />
           )}
 

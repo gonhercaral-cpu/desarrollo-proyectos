@@ -2,7 +2,7 @@
 const { HttpsError } = require("firebase-functions/v2/https");
 const classroomCatalog = require("./activeClassroomPermissions.json");
 const { revisionOf, isAdminUser } = require("./accessCenterAudit");
-const { canAccessPrintshopByRules, canCreatePrintProductByRules, qualifiesAsProductionActor } = require("./accessCenterPrintshop");
+const { canAccessPrintshopByRules, canCreatePrintProductByRules, qualifiesAsProductionActor, canAccessTechnicalSupportByRules } = require("./accessCenterPrintshop");
 
 const ADMIN_REASON = "Administrador: acceso completo, no editable.";
 const stale = () => new HttpsError("aborted", "Los permisos cambiaron mientras los editabas. Recarga e inténtalo de nuevo.");
@@ -213,22 +213,34 @@ const membershipOnly = (id, label, description, governance, permissionLabel) => 
   id, label, description, governance, permissions: [{ key: "access", label: permissionLabel, group: "Pertenencia" }],
 });
 
-function submissionAdapter({ id, label, action, collection }) {
+function submissionAdapter({ id, label, action, collection, eligible = () => true, inherited = true, key = "submit", description }) {
   return createPerUserAdapter({
     id, label, collection,
-    description: "Controla el registro de nuevos elementos. Los perfiles activos conservan su autorización histórica al heredar.",
-    permissions: [{ key: "submit", label: action, group: "Registro" }],
+    description: description || "Controla el registro de nuevos elementos. Los perfiles activos conservan su autorización histórica al heredar.",
+    permissions: [{ key, label: action, group: key === "submit" ? "Registro" : "Consulta" }],
     describeUser(user, stored) {
       const active = user.active === true;
       const admin = isAdminUser(user);
-      const configured = typeof stored.submit === "boolean" ? stored.submit : null;
-      const editable = active && !admin;
+      const configured = typeof stored[key] === "boolean" ? stored[key] : null;
+      const qualified = active && (admin || eligible(user));
+      const editable = qualified && !admin;
       return {
-        permissions: { submit: state(admin ? null : configured, active && (admin || configured !== false), editable, admin ? ADMIN_REASON : active ? undefined : "Usuario inactivo.") },
+        permissions: { [key]: state(admin ? null : configured, qualified && (admin || (configured ?? inherited)), editable, admin ? ADMIN_REASON : qualified ? undefined : "El perfil no cumple los requisitos del módulo.") },
         revision: revisionOf(stored),
       };
     },
   });
+}
+
+function qualifiesForMaterialCorrections(user) {
+  if (typeof user.role !== "string" || user.role.trim().toLowerCase() !== "collaborator") return false;
+  const departments = [
+    user.area, user.department, user.departmentName, user.team, user.departmentId,
+    user.primaryDepartmentId, user.areaId,
+    ...["departments", "departmentNames", "departmentIds"].flatMap(key => Array.isArray(user[key]) ? user[key] : []),
+  ];
+  return departments.some(value => String(value || "").normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() === "desarrollo de material");
 }
 
 function createAdapters() {
@@ -238,13 +250,13 @@ function createAdapters() {
     createProductionAdapter(),
     adminOnly("access-management", "Accesos y permisos", "Este Centro. Solo administradores activos; no delegable.", "Administrar accesos y permisos"),
     adminOnly("user-administration", "Administración de colaboradores", "Alta, edición y departamentos de usuarios.", "Administrar colaboradores y departamentos"),
-    adminOnly("digital-signage", "Digital Signage", "Pantallas, campañas y dispositivos.", "Administrar Digital Signage"),
-    membershipOnly("technical-support", "Soporte Técnico", "Acceso por departamento; cliente, reglas, Storage y Functions usan listas distintas de nombres.", "Pertenencia al departamento Soporte Técnico (predicado distinto por capa).", "Acceso a Soporte Técnico"),
-    membershipOnly("material-development", "Desarrollo de Material", "Editor Editorial y Correcciones de material, con niveles por proyecto.", "Pertenencia a Desarrollo de Material más niveles editoriales por proyecto.", "Acceso a Desarrollo de Material"),
-    membershipOnly("drive-manager", "Nube AES", "Carpetas por departamento y compartidos.", "Rol colaborador o administrador y carpetas por departamento (Functions de Nube AES).", "Acceso a Nube AES"),
-    membershipOnly("print-shop", "Imprenta", "Solicitudes, plantillas, credenciales e inventario.", "Rol, departamento y solicitudes asignadas. Cada operación tiene reglas propias.", "Acceso operativo a Imprenta"),
+    submissionAdapter({ id: "digital-signage", label: "Digital Signage", action: "Consultar estado de pantallas", collection: "signageStatusPermissions", key: "view", inherited: false, eligible: user => user.archived !== true && user.deleted !== true, description: "Permite consultar el estado de conexión de las pantallas. Las campañas, la vinculación y los comandos siguen reservados a administración." }),
+    submissionAdapter({ id: "technical-support", label: "Soporte Técnico", action: "Registrar revisiones de ubicaciones", collection: "technicalReviewPermissions", eligible: canAccessTechnicalSupportByRules }),
+    submissionAdapter({ id: "material-development", label: "Correcciones de material", action: "Comentar y solicitar información", collection: "materialCommentPermissions", eligible: qualifiesForMaterialCorrections }),
+    submissionAdapter({ id: "drive-manager", label: "Nube AES", action: "Crear carpetas", collection: "driveFolderCreationPermissions", eligible: user => user.role === "collaborator" }),
+    submissionAdapter({ id: "print-shop", label: "Imprenta", action: "Registrar productos del catálogo", collection: "printCatalogCreationPermissions", eligible: canCreatePrintProductByRules }),
     membershipOnly("projects", "Desarrollo de Proyectos", "Proyectos, evidencias, altas e historial.", "Propiedad, asignaciones, participación, departamento solicitante y administración global.", "Acceso a proyectos"),
-    membershipOnly("messages", "Mensajes y anuncios", "Conversaciones, anuncios y notificaciones.", "Perfil activo, destinatario y pertenencia a la conversación o departamento.", "Acceso a mensajería"),
+    submissionAdapter({ id: "messages", label: "Mensajes y anuncios", action: "Enviar mensajes directos y departamentales", collection: "messageSubmissionPermissions" }),
     submissionAdapter({ id: "team-agenda", label: "Agenda del equipo", action: "Registrar cambios de horario", collection: "agendaSubmissionPermissions" }),
     submissionAdapter({ id: "ideas-incubator", label: "Incubadora de ideas", action: "Registrar ideas", collection: "ideaSubmissionPermissions" }),
     submissionAdapter({ id: "purchase-requests", label: "Solicitudes de compra", action: "Registrar solicitudes", collection: "purchaseSubmissionPermissions" }),
@@ -254,4 +266,4 @@ function createAdapters() {
   ];
 }
 
-module.exports = { createAdapters, createPerUserAdapter, createConsultAdapter, describeClassroom, describeSignatures, describeProduction, PRODUCTION_KEYS, PRODUCTION_OPERATOR_DEFAULTS, SIGNATURE_PERMISSIONS };
+module.exports = { createAdapters, createPerUserAdapter, createConsultAdapter, describeClassroom, describeSignatures, describeProduction, PRODUCTION_KEYS, PRODUCTION_OPERATOR_DEFAULTS, SIGNATURE_PERMISSIONS, qualifiesForMaterialCorrections };

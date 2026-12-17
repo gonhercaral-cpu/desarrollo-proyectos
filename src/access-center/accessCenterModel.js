@@ -1,5 +1,6 @@
 export const MAX_BATCH_ROWS = 25;
 export const EDITORIAL_MODULE_ID = "editorial-projects";
+export const PROJECTS_MODULE_ID = "development-projects";
 
 export const EDITORIAL_CAPABILITY_ITEMS = [
   { key: "read", label: "Lectura" },
@@ -7,6 +8,18 @@ export const EDITORIAL_CAPABILITY_ITEMS = [
   { key: "edit", label: "Edición" },
   { key: "publish", label: "Publicación" },
 ];
+
+export const PROJECT_CAPABILITY_ITEMS = [
+  { key: "read", label: "Lectura" },
+  { key: "work", label: "Trabajo" },
+  { key: "evidence", label: "Evidencias" },
+];
+
+const PROJECT_MEMBERSHIP_STATE_LABELS = {
+  member: "Colaborador",
+  legacy: "Lista heredada",
+  none: "Sin pertenencia",
+};
 
 const EDITORIAL_EXPOSED_LEVEL_LABELS = {
   viewer: "Lector",
@@ -597,6 +610,9 @@ export function formatPermissionValueLabel(value) {
   if (Object.hasOwn(EDITORIAL_EXPOSED_LEVEL_LABELS, normalized)) {
     return EDITORIAL_EXPOSED_LEVEL_LABELS[normalized];
   }
+  if (Object.hasOwn(PROJECT_MEMBERSHIP_STATE_LABELS, normalized)) {
+    return PROJECT_MEMBERSHIP_STATE_LABELS[normalized];
+  }
   return normalized;
 }
 
@@ -604,6 +620,10 @@ export function formatPermissionValueTone(value) {
   if (value === true) return "positive";
   if (value === false) return "negative";
   if (value === null || value === undefined || value === "") return "inherited";
+  const normalized = String(value).trim();
+  if (normalized === "member") return "positive";
+  if (normalized === "legacy") return "warning";
+  if (normalized === "none") return "negative";
   return "neutral";
 }
 
@@ -611,6 +631,7 @@ export function getAuditModuleLabel(moduleId, modulesById) {
   const mod = modulesById?.get?.(moduleId);
   if (mod?.label) return mod.label;
   if (moduleId === EDITORIAL_MODULE_ID) return "Editor Editorial";
+  if (moduleId === PROJECTS_MODULE_ID) return "Desarrollo de Proyectos";
   return moduleId || "Módulo";
 }
 
@@ -621,7 +642,36 @@ export function getAuditPermissionLabel(entry, modulesById) {
   if (entry?.moduleId === EDITORIAL_MODULE_ID && entry?.key === "level") {
     return "Nivel editorial";
   }
+  if (entry?.moduleId === PROJECTS_MODULE_ID && entry?.key === "membership") {
+    return "Pertenencia al proyecto";
+  }
   return entry?.key || "Permiso";
+}
+
+export function getProjectStateLabel(state) {
+  if (Object.hasOwn(PROJECT_MEMBERSHIP_STATE_LABELS, state)) {
+    return PROJECT_MEMBERSHIP_STATE_LABELS[state];
+  }
+  return state ? String(state) : "Sin pertenencia";
+}
+
+export function getProjectStateTone(state) {
+  if (state === "member") return "positive";
+  if (state === "legacy") return "warning";
+  return "neutral";
+}
+
+export function getProjectProtectedLabel(protectedType) {
+  if (protectedType === "assignee") return "Responsable";
+  if (protectedType === "creator") return "Creador";
+  if (protectedType === "admin") return "Administrador";
+  return "";
+}
+
+export function getProjectRetainedViaLabel(via) {
+  if (via === "assignee") return "Responsable";
+  if (via === "creator") return "Creador";
+  return via ? String(via) : "";
 }
 
 export function getEditorialLevelLabel(level, levels = []) {

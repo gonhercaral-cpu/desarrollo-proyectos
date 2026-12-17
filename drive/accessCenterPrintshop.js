@@ -41,4 +41,9 @@ function qualifiesAsProductionActor(profile = {}) {
   return values.some(value => PRODUCTION_LOWER.includes(clean(value).toLowerCase()));
 }
 
-module.exports = { PRINTSHOP_EXACT, PRINTSHOP_LOWER, PRODUCTION_EXACT, PRODUCTION_LOWER, canAccessPrintshopByRules, canCreatePrintProductByRules, qualifiesAsProductionActor };
+const TECHNICAL_EXACT = ["Soporte Técnico", "Soporte tecnico", "Soporte técnico", "Soporte Técnico / Imprenta", "Soporte Tecnico / Imprenta"];
+function canAccessTechnicalSupportByRules(profile) {
+  return hasDepartmentName(profile, TECHNICAL_EXACT, TECHNICAL_EXACT.map(name => name.toLowerCase()));
+}
+
+module.exports = { PRINTSHOP_EXACT, PRINTSHOP_LOWER, PRODUCTION_EXACT, PRODUCTION_LOWER, canAccessPrintshopByRules, canCreatePrintProductByRules, qualifiesAsProductionActor, canAccessTechnicalSupportByRules };

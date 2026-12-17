@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import AccessCenterIcon from "./AccessCenterIcons";
 import {
   EDITORIAL_MODULE_ID,
+  PROJECTS_MODULE_ID,
   buildHistoryServiceFilters,
   formatAuditResultLabel,
   formatAuditResultTone,
@@ -419,6 +420,7 @@ export default function HistoryTab({
           >
             <option value="all">Todos los módulos</option>
             <option value={EDITORIAL_MODULE_ID}>Editor Editorial</option>
+            <option value={PROJECTS_MODULE_ID}>Desarrollo de Proyectos</option>
             {modules.map((mod) => (
               <option key={mod.id} value={mod.id}>
                 {mod.label}
@@ -679,7 +681,7 @@ export default function HistoryTab({
                         </td>
                         <td>
                           <div className="acx-history-cell-stack">
-                            <strong>{mod?.label || (entry.moduleId === EDITORIAL_MODULE_ID ? "Editor Editorial" : entry.moduleId) || "—"}</strong>
+                            <strong>{mod?.label || (entry.moduleId === EDITORIAL_MODULE_ID ? "Editor Editorial" : entry.moduleId === PROJECTS_MODULE_ID ? "Desarrollo de Proyectos" : entry.moduleId) || "—"}</strong>
                             {entry.moduleId && <small>{entry.moduleId}</small>}
                           </div>
                         </td>
