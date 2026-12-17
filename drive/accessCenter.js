@@ -35,7 +35,7 @@ function createAccessCenterHandlers({ db, getProfile, timestamp, logger = {}, ad
 
   function historyEntry(doc) {
     const entry = doc.data();
-    return { id: doc.id, moduleId: entry.moduleId, uid: entry.uid, collaboratorName: entry.collaboratorName, actorUid: entry.actorUid, actorName: entry.actorName, key: entry.key, before: entry.before ?? null, after: entry.after ?? null, changedAt: toIso(entry.changedAt), origin: entry.origin, result: entry.result };
+    return { id: doc.id, moduleId: entry.moduleId, uid: entry.uid, collaboratorName: entry.collaboratorName, actorUid: entry.actorUid, actorName: entry.actorName, key: entry.key, before: entry.before ?? null, after: entry.after ?? null, changedAt: toIso(entry.changedAt), origin: entry.origin, result: entry.result, ...(entry.projectId ? { projectId: entry.projectId, projectName: entry.projectName || "" } : {}) };
   }
 
   async function listHistory(request) {
@@ -164,4 +164,4 @@ function createAccessCenterHandlers({ db, getProfile, timestamp, logger = {}, ad
   return { list, listHistory, save };
 }
 
-module.exports = { createAccessCenterHandlers, MAX_CHANGES };
+module.exports = { createAccessCenterHandlers, MAX_CHANGES, UID_PATTERN, canManageAccess };

@@ -320,3 +320,22 @@ test("el historial exige autorización y pagina sin perder coincidencias despué
   assert.deepEqual(next.history.map(entry => entry.id), ["event0"]);
   assert.equal(next.nextCursor, null);
 });
+
+
+test("Los registros operativos heredan el permiso y admiten revocaciones independientes", async () => {
+  const env = setup();
+  const modules = ["ideas-incubator", "bug-reports", "purchase-requests", "team-agenda"];
+  const overrides = [];
+  for (const moduleId of modules) {
+    const initial = await view(env, "ana", moduleId);
+    assert.deepEqual(initial.permissions.submit, { configured: null, effective: true, inherited: true, editable: true });
+    overrides.push(change("ana", moduleId, initial.revision, { submit: false }));
+  }
+  assert.deepEqual(await env.handlers.save(env.request({ changes: overrides })), { updated: 4 });
+  const revoked = await view(env, "ana", "ideas-incubator");
+  assert.equal(revoked.permissions.submit.effective, false);
+  await env.handlers.save(env.request({ changes: [change("ana", "ideas-incubator", revoked.revision, { submit: null })] }));
+  assert.equal((await view(env, "ana", "ideas-incubator")).permissions.submit.effective, true);
+  assert.equal((await view(env, "ana", "bug-reports")).permissions.submit.effective, false);
+  assert.equal((await view(env, "ana", "purchase-requests")).permissions.submit.effective, false);
+});

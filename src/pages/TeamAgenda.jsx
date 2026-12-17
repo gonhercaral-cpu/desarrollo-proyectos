@@ -14,6 +14,7 @@ import {
 } from "firebase/firestore";
 import { db } from "../services/firebase";
 import { useAuth } from "../context/AuthContext";
+import useWorkspaceSubmissionPermission from "../hooks/useWorkspaceSubmissionPermission";
 import UserAvatar from "../components/UserAvatar";
 
 const DAYS = [
@@ -112,6 +113,7 @@ export default function TeamAgenda({ onMessageUser = () => {} }) {
   const { profile, isAdmin } = useAuth();
   const currentWeek = useMemo(() => getCurrentWeek(), []);
   const currentUserId = profile?.uid || profile?.id || "";
+  const canSubmit = useWorkspaceSubmissionPermission("agendaSubmissionPermissions", currentUserId, isAdmin);
 
   const [teamUsers, setTeamUsers] = useState([]);
   const [workSchedules, setWorkSchedules] = useState([]);
@@ -703,6 +705,7 @@ export default function TeamAgenda({ onMessageUser = () => {} }) {
 
   async function handleSubmit(event) {
     event.preventDefault();
+    if (!canSubmit) return;
 
     if (!currentUserId) {
       setRequestMessage("No se pudo identificar tu usuario. Vuelve a iniciar sesión.");
@@ -1813,7 +1816,7 @@ export default function TeamAgenda({ onMessageUser = () => {} }) {
                 <button
                   type="submit"
                   className="team-agenda-primary-button"
-                  disabled={savingRequest}
+                  disabled={savingRequest || !canSubmit}
                 >
                   {savingRequest ? "Registrando..." : "Registrar solicitud"}
                 </button>

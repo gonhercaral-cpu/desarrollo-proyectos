@@ -12,6 +12,7 @@ import {
   where,
 } from "firebase/firestore";
 import { deleteObject, getDownloadURL, ref, uploadBytes } from "firebase/storage";
+import useWorkspaceSubmissionPermission from "../hooks/useWorkspaceSubmissionPermission";
 import { useAuth } from "../context/AuthContext";
 import { db, storage } from "../services/firebase";
 
@@ -440,6 +441,7 @@ function ReportPreview({ form, files }) {
 
 export default function BugReports() {
   const { profile, firebaseUser, isAdmin } = useAuth();
+  const canSubmit = useWorkspaceSubmissionPermission("bugReportSubmissionPermissions", firebaseUser?.uid, profile?.role === "admin");
   const currentUserId = getCurrentUserId(firebaseUser, profile);
   const currentUserName = getCurrentUserName(profile, firebaseUser);
   const currentUserEmail = getCurrentUserEmail(profile, firebaseUser);
@@ -595,6 +597,7 @@ export default function BugReports() {
 
   async function handleSubmit(event) {
     event.preventDefault();
+    if (!canSubmit) return;
     setMessage("");
     setError("");
 
@@ -782,7 +785,7 @@ export default function BugReports() {
               placeholder="Buscar reporte, módulo o persona"
             />
           </label>
-          <button type="button" className="bug-topbar-button" onClick={openNewReport}>
+          <button type="button" className="bug-topbar-button" onClick={openNewReport} disabled={!canSubmit}>
             <IconPlus />
             Nuevo reporte
           </button>
@@ -1140,7 +1143,7 @@ export default function BugReports() {
 
               <div className="bug-form-actions-redesign">
                 <button type="button" className="visual-outline-button" onClick={resetForm} disabled={saving}>Limpiar</button>
-                <button type="submit" className="visual-primary-button" disabled={saving}>
+                <button type="submit" className="visual-primary-button" disabled={saving || !canSubmit}>
                   {saving ? "Enviando reporte..." : "Enviar reporte"}
                 </button>
               </div>
@@ -1365,7 +1368,7 @@ export default function BugReports() {
     <div className="bug-reports-page bug-reports-redesign visual-page">
       {renderTopbar()}
       {renderMessages()}
-      {activeView === "new" ? renderNewReportView() : activeView === "detail" ? renderDetailView() : renderListView()}
+      {activeView === "new" && canSubmit ? renderNewReportView() : activeView === "detail" ? renderDetailView() : renderListView()}
     </div>
   );
 }

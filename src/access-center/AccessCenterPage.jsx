@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  EDITORIAL_MODULE_ID,
   applyBulkDraftOperation,
   applyDraftCellChange,
   buildDraftSummary,
@@ -18,6 +19,7 @@ import AccessCenterIcon from "./components/AccessCenterIcons";
 import OverviewTab from "./components/OverviewTab";
 import ModuleMatrixTab from "./components/ModuleMatrixTab";
 import CollaboratorTab from "./components/CollaboratorTab";
+import EditorialAccessTab from "./components/EditorialAccessTab";
 import HistoryTab from "./components/HistoryTab";
 import { ConfirmChangesModal, DraftStickyBar } from "./components/DraftBarAndConfirmModal";
 import "./accessCenter.css";
@@ -26,6 +28,7 @@ const TABS = [
   { id: "overview", label: "Resumen", icon: "grid" },
   { id: "module", label: "Por módulo", icon: "table" },
   { id: "collaborator", label: "Por colaborador", icon: "users" },
+  { id: "editorial", label: "Editor Editorial", icon: "book" },
   { id: "history", label: "Historial", icon: "history" },
 ];
 
@@ -51,8 +54,10 @@ export default function AccessCenterPage({ currentUser, onDirtyChange }) {
   const [saveError, setSaveError] = useState(null);
   const [notice, setNotice] = useState(null);
   const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
+  const [editorialRefreshKey, setEditorialRefreshKey] = useState(0);
+  const [editorialDirtyCount, setEditorialDirtyCount] = useState(0);
   const [historySummary, setHistorySummary] = useState(null);
-  const [historySeed, setHistorySeed] = useState({ uid: "all", nonce: 0 });
+  const [historySeed, setHistorySeed] = useState({ uid: "all", moduleId: "all", nonce: 0 });
 
   const mountedRef = useRef(true);
 
@@ -79,6 +84,15 @@ export default function AccessCenterPage({ currentUser, onDirtyChange }) {
 
   const handleHistorySummaryChange = useCallback((summary) => {
     setHistorySummary(summary);
+  }, []);
+
+  const handleEditorialDirtyCountChange = useCallback((count) => {
+    setEditorialDirtyCount(count);
+  }, []);
+
+  const handleEditorialSaved = useCallback(() => {
+    setHistorySummary(null);
+    setHistoryRefreshKey((current) => current + 1);
   }, []);
 
   const loadAccessCenterData = useCallback(async ({ isRefresh = false } = {}) => {
@@ -156,27 +170,28 @@ export default function AccessCenterPage({ currentUser, onDirtyChange }) {
   );
 
   const hasUnsavedDraft = draftSummary.cellCount > 0;
+  const hasAnyUnsavedChanges = hasUnsavedDraft || editorialDirtyCount > 0;
 
   useEffect(() => {
     if (typeof onDirtyChange === "function") {
-      onDirtyChange(hasUnsavedDraft);
+      onDirtyChange(hasAnyUnsavedChanges);
     }
     return () => {
       if (typeof onDirtyChange === "function") {
         onDirtyChange(false);
       }
     };
-  }, [hasUnsavedDraft, onDirtyChange]);
+  }, [hasAnyUnsavedChanges, onDirtyChange]);
 
   useEffect(() => {
-    if (!hasUnsavedDraft) return undefined;
+    if (!hasAnyUnsavedChanges) return undefined;
     function handleBeforeUnload(event) {
       event.preventDefault();
       event.returnValue = "";
     }
     window.addEventListener("beforeunload", handleBeforeUnload);
     return () => window.removeEventListener("beforeunload", handleBeforeUnload);
-  }, [hasUnsavedDraft]);
+  }, [hasAnyUnsavedChanges]);
 
   function handleToggleCell({ module, collaborator, key, nextChecked }) {
     setSaveError(null);
@@ -275,7 +290,7 @@ export default function AccessCenterPage({ currentUser, onDirtyChange }) {
 
   function handleRefreshClick() {
     if (
-      hasUnsavedDraft &&
+      hasAnyUnsavedChanges &&
       !window.confirm(
         "Actualizar desde el servidor descartará los cambios sin confirmar del borrador. ¿Deseas continuar?"
       )
@@ -286,6 +301,7 @@ export default function AccessCenterPage({ currentUser, onDirtyChange }) {
     setSaveError(null);
     setConfirmOpen(false);
     setNotice(null);
+    setEditorialRefreshKey((current) => current + 1);
     void loadAccessCenterData({ isRefresh: true });
   }
 
@@ -353,9 +369,10 @@ export default function AccessCenterPage({ currentUser, onDirtyChange }) {
     setActiveTab("collaborator");
   }
 
-  function openHistoryTab(uid = "all") {
+  function openHistoryTab(uid = "all", moduleId = "all") {
     setHistorySeed((current) => ({
       uid: uid || "all",
+      moduleId: moduleId || "all",
       nonce: current.nonce + 1,
     }));
     setActiveTab("history");
@@ -417,6 +434,7 @@ export default function AccessCenterPage({ currentUser, onDirtyChange }) {
           let count = null;
           if (tab.id === "module") count = data.modules.length;
           if (tab.id === "collaborator") count = data.collaborators.length;
+          if (tab.id === "editorial" && editorialDirtyCount > 0) count = editorialDirtyCount;
           if (tab.id === "history") {
             count = historySummary
               ? historySummary.hasMore
@@ -500,7 +518,7 @@ export default function AccessCenterPage({ currentUser, onDirtyChange }) {
               modulesById={modulesById}
               onOpenModule={openModuleTab}
               onOpenCollaborator={openCollaboratorTab}
-              onOpenHistory={() => openHistoryTab("all")}
+              onOpenHistory={() => openHistoryTab("all", "all")}
             />
           )}
 
@@ -531,7 +549,18 @@ export default function AccessCenterPage({ currentUser, onDirtyChange }) {
               onResetCell={handleResetCell}
               onResetModuleForCollaborator={handleResetModuleForCollaborator}
               onOpenModule={openModuleTab}
-              onOpenCollaboratorHistory={openHistoryTab}
+              onOpenCollaboratorHistory={(uid) => openHistoryTab(uid, "all")}
+            />
+          )}
+
+          {activeTab === "editorial" && (
+            <EditorialAccessTab
+              collaboratorsByUid={collaboratorsByUid}
+              refreshKey={editorialRefreshKey}
+              onOpenCollaborator={openCollaboratorTab}
+              onOpenEditorialHistory={() => openHistoryTab("all", EDITORIAL_MODULE_ID)}
+              onDirtyCountChange={handleEditorialDirtyCountChange}
+              onEditorialSaved={handleEditorialSaved}
             />
           )}
 
@@ -544,6 +573,7 @@ export default function AccessCenterPage({ currentUser, onDirtyChange }) {
               collaboratorsByUid={collaboratorsByUid}
               initialHistory={data.history}
               initialUid={historySeed.uid}
+              initialModuleId={historySeed.moduleId}
               refreshKey={historyRefreshKey}
               onOpenCollaborator={openCollaboratorTab}
               onSummaryChange={handleHistorySummaryChange}

@@ -5,6 +5,8 @@ import { MAX_BATCH_ROWS } from "./accessCenterModel";
 const listAccessCenterCallable = httpsCallable(functions, "listAccessCenter");
 const listAccessCenterHistoryCallable = httpsCallable(functions, "listAccessCenterHistory");
 const saveAccessCenterCallable = httpsCallable(functions, "saveAccessCenter");
+const editorialAccessCenterListCallable = httpsCallable(functions, "editorialAccessCenterList");
+const editorialAccessCenterSaveCallable = httpsCallable(functions, "editorialAccessCenterSave");
 
 const HISTORY_FILTER_KEYS = ["uid", "moduleId", "actorUid", "since", "until"];
 
@@ -110,9 +112,14 @@ function normalizeCollaborator(raw) {
 
 function normalizeHistoryEntry(raw, index, fallbackPrefix = "history") {
   const item = asRecord(raw);
+  const projectId = asString(item.projectId, "").trim();
+  const projectName = asString(item.projectName, "").trim();
+
   return {
     id: asString(item.id) || `${fallbackPrefix}-${index}`,
     moduleId: asString(item.moduleId, ""),
+    projectId: asString(item.projectId),
+    projectName: asString(item.projectName),
     uid: asString(item.uid, ""),
     collaboratorName: asString(item.collaboratorName) || asString(item.uid) || "Colaborador",
     actorUid: asString(item.actorUid, ""),
@@ -123,6 +130,69 @@ function normalizeHistoryEntry(raw, index, fallbackPrefix = "history") {
     changedAt: asString(item.changedAt, ""),
     origin: asString(item.origin, ""),
     result: asString(item.result, ""),
+    ...(projectId ? { projectId, projectName } : {}),
+  };
+}
+
+function normalizeEditorialLevelDef(raw) {
+  const item = asRecord(raw);
+  const value = asString(item.value).trim();
+  if (!value) return null;
+
+  return {
+    value,
+    label: asString(item.label, value),
+    capabilities: Array.isArray(item.capabilities)
+      ? item.capabilities.filter((cap) => typeof cap === "string" && cap.trim())
+      : [],
+  };
+}
+
+function normalizeEditorialProjectSummary(raw) {
+  const item = asRecord(raw);
+  const id = asString(item.id).trim();
+  if (!id) return null;
+
+  return {
+    id,
+    name: asString(item.name, "").trim() || id,
+    ownerUid: asString(item.ownerUid, "").trim(),
+    memberCount: Number.isFinite(Number(item.memberCount)) ? Math.max(0, Number(item.memberCount)) : 0,
+    archived: item.archived === true,
+  };
+}
+
+function normalizeEditorialMember(raw) {
+  const item = asRecord(raw);
+  const uid = asString(item.uid).trim();
+  if (!uid) return null;
+
+  const rawCaps = asRecord(item.capabilities);
+  const configured = typeof item.configured === "string" ? item.configured : null;
+  const protectedType =
+    item.protected === "owner" || item.protected === "admin" ? item.protected : null;
+
+  return {
+    uid,
+    name: asString(item.name) || asString(item.email) || uid,
+    email: asString(item.email, ""),
+    role: asString(item.role, "collaborator"),
+    active: item.active === true,
+    member: item.member === true,
+    protected: protectedType,
+    configured,
+    exposed: item.exposed === true,
+    inherited: item.inherited === true,
+    effectiveLevel: asString(item.effectiveLevel, "none"),
+    capabilities: {
+      read: rawCaps.read === true,
+      comment: rawCaps.comment === true,
+      edit: rawCaps.edit === true,
+      publish: rawCaps.publish === true,
+    },
+    editable: item.editable === true,
+    reason: typeof item.reason === "string" && item.reason.trim() ? item.reason.trim() : undefined,
+    revision: asString(item.revision, ""),
   };
 }
 
@@ -247,6 +317,89 @@ export async function commitAccessCenterChanges(changes) {
   };
 }
 
+export async function fetchEditorialProjects() {
+  const response = await editorialAccessCenterListCallable({});
+  const data = asRecord(response?.data);
+
+  if (!Array.isArray(data.levels) || !Array.isArray(data.projects)) {
+    const error = new Error(
+      "La respuesta de editorialAccessCenterList no cumple con el contrato esperado."
+    );
+    error.code = "invalid-response";
+    throw error;
+  }
+
+  return {
+    levels: data.levels.map(normalizeEditorialLevelDef).filter(Boolean),
+    projects: data.projects.map(normalizeEditorialProjectSummary).filter(Boolean),
+    truncated: data.truncated === true,
+  };
+}
+
+export async function fetchEditorialProjectMembers(projectId) {
+  const cleanProjectId = asString(projectId).trim();
+  if (!cleanProjectId) {
+    const error = new Error("Selecciona un proyecto editorial válido.");
+    error.code = "invalid-argument";
+    throw error;
+  }
+
+  const response = await editorialAccessCenterListCallable({ projectId: cleanProjectId });
+  const data = asRecord(response?.data);
+
+  if (!Array.isArray(data.levels) || !Array.isArray(data.members) || !data.project) {
+    const error = new Error(
+      "La respuesta de editorialAccessCenterList para el proyecto no cumple con el contrato esperado."
+    );
+    error.code = "invalid-response";
+    throw error;
+  }
+
+  const rawProject = asRecord(data.project);
+  const resolvedProjectId = asString(rawProject.id).trim() || cleanProjectId;
+
+  return {
+    levels: data.levels.map(normalizeEditorialLevelDef).filter(Boolean),
+    project: {
+      id: resolvedProjectId,
+      name: asString(rawProject.name, "").trim() || resolvedProjectId,
+      ownerUid: asString(rawProject.ownerUid, "").trim(),
+    },
+    members: data.members.map(normalizeEditorialMember).filter(Boolean),
+  };
+}
+
+export async function saveEditorialProjectAccess({ projectId, uid, level, revision }) {
+  const cleanProjectId = asString(projectId).trim();
+  const cleanUid = asString(uid).trim();
+  const cleanRevision = asString(revision).trim();
+  const cleanLevel = level === null ? null : asString(level).trim();
+
+  if (!cleanProjectId || !cleanUid || !cleanRevision) {
+    const error = new Error("Faltan proyecto, colaborador o revisión vigente para guardar.");
+    error.code = "invalid-argument";
+    throw error;
+  }
+
+  if (cleanLevel !== null && !cleanLevel) {
+    const error = new Error("El nivel editorial seleccionado no es válido.");
+    error.code = "invalid-argument";
+    throw error;
+  }
+
+  const response = await editorialAccessCenterSaveCallable({
+    projectId: cleanProjectId,
+    uid: cleanUid,
+    level: cleanLevel,
+    revision: cleanRevision,
+  });
+  const data = asRecord(response?.data);
+
+  return {
+    updated: Number.isFinite(Number(data.updated)) ? Number(data.updated) : 0,
+  };
+}
+
 export function classifyAccessCenterError(
   error,
   fallbackMessage = "Ocurrió un error al comunicarse con el servidor.",
@@ -256,6 +409,7 @@ export function classifyAccessCenterError(
   const rawMessage = typeof error?.message === "string" ? error.message.trim() : "";
   const lowerMessage = rawMessage.toLowerCase();
   const isHistoryContext = options?.context === "history";
+  const isEditorialContext = options?.context === "editorial";
 
   const isRevisionConflict =
     rawCode === "aborted" ||
@@ -320,12 +474,27 @@ export function classifyAccessCenterError(
       code: rawCode,
       title: isHistoryContext
         ? "Consulta de historial rechazada"
-        : "Cambio rechazado por validación",
+        : isEditorialContext
+          ? "Cambio editorial rechazado"
+          : "Cambio rechazado por validación",
       message:
         rawMessage ||
         (isHistoryContext
           ? "El backend rechazó uno o más filtros o parámetros de paginación del historial."
-          : "El backend rechazó uno o más campos del lote enviado."),
+          : isEditorialContext
+            ? "El backend rechazó la operación para este proyecto o colaborador."
+            : "El backend rechazó uno o más campos del lote enviado."),
+    };
+  }
+
+  if (isEditorialContext && rawCode === "not-found") {
+    return {
+      kind: "not-found",
+      code: rawCode,
+      title: "Proyecto o colaborador no encontrado",
+      message:
+        rawMessage ||
+        "El proyecto editorial o el colaborador ya no existe en el servidor. Actualiza la lista para sincronizar el estado vigente.",
     };
   }
 
@@ -333,10 +502,14 @@ export function classifyAccessCenterError(
     return {
       kind: "unavailable",
       code: rawCode,
-      title: "Servicio del Centro de Accesos no disponible",
+      title: isEditorialContext
+        ? "Servicio editorial no disponible"
+        : "Servicio del Centro de Accesos no disponible",
       message:
         rawMessage ||
-        "No se pudo conectar con los callables listAccessCenter / listAccessCenterHistory / saveAccessCenter. Verifica el despliegue o la conexión e intenta de nuevo.",
+        (isEditorialContext
+          ? "No se pudo conectar con editorialAccessCenterList / editorialAccessCenterSave. Verifica el despliegue o la conexión e intenta de nuevo."
+          : "No se pudo conectar con los callables listAccessCenter / listAccessCenterHistory / saveAccessCenter. Verifica el despliegue o la conexión e intenta de nuevo."),
     };
   }
 

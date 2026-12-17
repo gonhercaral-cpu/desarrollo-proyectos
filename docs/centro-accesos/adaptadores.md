@@ -23,7 +23,11 @@ Backend en `drive/` (codebase `drive`). Callables nuevos: `listAccessCenter` y `
 
 El Editor Editorial guarda las excepciones por usuario en `editorialProjects/{id}.editorialPermissions.users`. Otorgar un nivel no sustituye la membresía del proyecto. El propietario también puede modificar la política localmente. Un adaptador central necesita identificar el proyecto en la solicitud, proteger propietario y administradores, y comprobar la concurrencia sobre la ACL compartida. Para auditar todas las ediciones, ambas interfaces deben pasar por la misma operación protegida.
 
-Las reglas distinguen lectura, comentarios, escritura y publicación. Algunos niveles que distingue la interfaz tienen privilegios equivalentes en Firestore y Storage. Antes de exponerlos por separado, las pruebas deben verificar el permiso efectivo en cada capa. La edición editorial sigue pendiente.
+Las reglas distinguen lectura, comentarios, escritura y publicación. Algunos niveles que distingue la interfaz tienen privilegios equivalentes en Firestore y Storage. Antes de exponerlos por separado, las pruebas deben verificar el permiso efectivo en cada capa. Solo se editan lector, comentarista y editor de contenido, mediante los callables `editorialAccessCenterList` y `editorialAccessCenterSave` (contrato en [editorial.md](editorial.md)); `designer`, `reviewer`, `publisher` y `manager` no se exponen.
+
+## Registro de Ideas, Reportes, Compras y Agenda
+
+Estos adaptadores gestionan el alta de registros, no su revisión ni los datos históricos. Una excepción negativa impide crear ideas, reportes de errores, solicitudes de compra o cambios de horario, según el módulo. La regla de Storage de Reportes bloquea también la carga previa de evidencias. Las solicitudes de Agenda ya admitidas mantienen su flujo de aprobación y las reglas de sus registros derivados. Cada concesión se almacena por usuario y módulo, y al quitarla se recupera la autorización histórica.
 
 ## Consulta del historial
 

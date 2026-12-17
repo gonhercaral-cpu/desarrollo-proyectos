@@ -1,4 +1,27 @@
 export const MAX_BATCH_ROWS = 25;
+export const EDITORIAL_MODULE_ID = "editorial-projects";
+
+export const EDITORIAL_CAPABILITY_ITEMS = [
+  { key: "read", label: "Lectura" },
+  { key: "comment", label: "Comentarios" },
+  { key: "edit", label: "Edición" },
+  { key: "publish", label: "Publicación" },
+];
+
+const EDITORIAL_EXPOSED_LEVEL_LABELS = {
+  viewer: "Lector",
+  commenter: "Comentarista",
+  content_editor: "Editor de contenido",
+};
+
+const EDITORIAL_EFFECTIVE_LEVEL_LABELS = {
+  viewer: "Lector",
+  commenter: "Comentarista",
+  content_editor: "Editor de contenido",
+  publisher: "Publicador",
+  blocked: "Bloqueado",
+  none: "Sin acceso",
+};
 
 export function normalizeRoleValue(role) {
   return String(role || "").trim().toLowerCase();
@@ -570,7 +593,11 @@ export function formatPermissionValueLabel(value) {
   if (value === true) return "Permitido";
   if (value === false) return "Denegado";
   if (value === null || value === undefined || value === "") return "Heredado";
-  return String(value);
+  const normalized = String(value).trim();
+  if (Object.hasOwn(EDITORIAL_EXPOSED_LEVEL_LABELS, normalized)) {
+    return EDITORIAL_EXPOSED_LEVEL_LABELS[normalized];
+  }
+  return normalized;
 }
 
 export function formatPermissionValueTone(value) {
@@ -578,6 +605,103 @@ export function formatPermissionValueTone(value) {
   if (value === false) return "negative";
   if (value === null || value === undefined || value === "") return "inherited";
   return "neutral";
+}
+
+export function getAuditModuleLabel(moduleId, modulesById) {
+  const mod = modulesById?.get?.(moduleId);
+  if (mod?.label) return mod.label;
+  if (moduleId === EDITORIAL_MODULE_ID) return "Editor Editorial";
+  return moduleId || "Módulo";
+}
+
+export function getAuditPermissionLabel(entry, modulesById) {
+  const mod = modulesById?.get?.(entry?.moduleId);
+  const perm = mod?.permissions?.find((item) => item.key === entry?.key);
+  if (perm?.label) return perm.label;
+  if (entry?.moduleId === EDITORIAL_MODULE_ID && entry?.key === "level") {
+    return "Nivel editorial";
+  }
+  return entry?.key || "Permiso";
+}
+
+export function getEditorialLevelLabel(level, levels = []) {
+  if (level === null || level === undefined || level === "") return "Heredado";
+  const fromBackend = levels.find((item) => item.value === level);
+  if (fromBackend?.label) return fromBackend.label;
+  if (Object.hasOwn(EDITORIAL_EXPOSED_LEVEL_LABELS, level)) {
+    return EDITORIAL_EXPOSED_LEVEL_LABELS[level];
+  }
+  if (level === "invalid") return "Valor inválido";
+  return String(level);
+}
+
+export function getEditorialEffectiveLevelLabel(effectiveLevel, levels = []) {
+  const fromBackend = levels.find((item) => item.value === effectiveLevel);
+  if (fromBackend?.label) return fromBackend.label;
+  if (Object.hasOwn(EDITORIAL_EFFECTIVE_LEVEL_LABELS, effectiveLevel)) {
+    return EDITORIAL_EFFECTIVE_LEVEL_LABELS[effectiveLevel];
+  }
+  return effectiveLevel ? String(effectiveLevel) : "Sin acceso";
+}
+
+export function getEditorialEffectiveLevelTone(effectiveLevel) {
+  if (effectiveLevel === "publisher" || effectiveLevel === "content_editor") return "positive";
+  if (effectiveLevel === "commenter" || effectiveLevel === "viewer") return "blue";
+  if (effectiveLevel === "blocked") return "negative";
+  return "neutral";
+}
+
+export function getEditorialProtectedLabel(protectedType) {
+  if (protectedType === "owner") return "Propietario";
+  if (protectedType === "admin") return "Administrador";
+  return "";
+}
+
+export function resolveEditorialMemberDisplay(member, draftEntry, levels = []) {
+  const hasDraft = Boolean(draftEntry) && draftEntry.level !== member.configured;
+
+  if (!hasDraft) {
+    return {
+      configured: member.configured,
+      exposed: member.exposed,
+      inherited: member.inherited,
+      effectiveLevel: member.effectiveLevel,
+      capabilities: member.capabilities,
+      dirty: false,
+    };
+  }
+
+  const nextLevel = draftEntry.level;
+  const inherited = nextLevel === null;
+
+  if (!member.active || !member.member) {
+    return {
+      configured: nextLevel,
+      exposed: true,
+      inherited,
+      effectiveLevel: "none",
+      capabilities: { read: false, comment: false, edit: false, publish: false },
+      dirty: true,
+    };
+  }
+
+  const targetValue = nextLevel === null ? "content_editor" : nextLevel;
+  const levelDef = levels.find((item) => item.value === targetValue);
+  const capList = Array.isArray(levelDef?.capabilities) ? levelDef.capabilities : [];
+
+  return {
+    configured: nextLevel,
+    exposed: true,
+    inherited,
+    effectiveLevel: levelDef ? levelDef.value : targetValue,
+    capabilities: {
+      read: capList.includes("read"),
+      comment: capList.includes("comment"),
+      edit: capList.includes("edit"),
+      publish: capList.includes("publish"),
+    },
+    dirty: true,
+  };
 }
 
 export function formatAuditResultTone(result) {

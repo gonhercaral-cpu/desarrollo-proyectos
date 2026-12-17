@@ -299,6 +299,26 @@ async function seedBaseData() {
         createdAt: Timestamp.now(),
         updatedAt: Timestamp.now(),
       }),
+      // Niveles que expone el Centro de Accesos: lector, comentarista, editor explícito y sin nivel (heredado).
+      setDoc(doc(db, "editorialProjects", "editorial-levels"), {
+        name: "Libro por niveles",
+        type: "book",
+        size: "8x10",
+        orientation: "portrait",
+        margins: { top: 0.5, right: 0.5, bottom: 0.5, left: 0.5 },
+        bleedIn: 0.125,
+        ownerUid: "requester",
+        collaboratorUids: ["collab", "deptmember", "tech", "material"],
+        editorialPermissions: { users: { collab: "viewer", deptmember: "commenter", tech: "content_editor" } },
+        centralEditorialRestrictions: { collab: true, deptmember: true },
+        archived: false,
+        status: "active",
+        createdAt: Timestamp.now(),
+        updatedAt: Timestamp.now(),
+      }),
+      setDoc(doc(db, "editorialTemplates", "levels-template"), {
+        name: "Plantilla", visibility: "project", projectId: "editorial-levels", ownerUid: "collab",
+      }),
       setDoc(doc(db, "materialCorrectionReports", "material-report-1"), {
         folio: "MAT-2026-000001",
         publicTrackingTokenHash: "a".repeat(64),
@@ -1517,6 +1537,62 @@ describe("mass assignment", () => {
   });
 });
 
+describe("Centro de Accesos: registro de ideas y reportes", () => {
+  it("revoca y restaura el registro sin alterar el acceso a los registros anteriores", async () => {
+    const store = auth("requester");
+    const idea = id => doc(store, "ideas", id);
+    const bug = id => doc(store, "bugReports", id);
+    const purchase = id => doc(store, "purchaseRequests", id);
+    const agenda = id => doc(store, "scheduleRequests", id);
+    const changeRequest = { userId: "requester", status: "pending" };
+    const request = {
+      itemName: "Papel", description: "Papel para oficina", department: "Operación",
+      priority: "normal", quantity: 1, suggestedLink: "", projectName: "", requesterComment: "",
+      status: "pending_review", adminComment: "", rejectionReason: "",
+      requestedByUid: "requester", requestedByName: "Requester", requestedByEmail: "requester@test.local",
+      createdByUid: "requester", createdByName: "Requester", createdByEmail: "requester@test.local",
+      updatedByUid: "requester", updatedByName: "Requester", updatedByEmail: "requester@test.local",
+    };
+    const upload = name => storageAuth("requester").ref(`bugReports/requester/report-new/${name}.png`)
+      .putString("png-fixture", "raw", { contentType: "image/png" });
+    await assertSucceeds(setDoc(idea("historica"), validIdea()));
+    await assertSucceeds(setDoc(bug("historico"), validBugReport()));
+    await assertSucceeds(setDoc(purchase("historica"), request));
+    await assertSucceeds(setDoc(agenda("historico"), changeRequest));
+    await assertSucceeds(upload("heredado"));
+    const collections = ["ideaSubmissionPermissions", "bugReportSubmissionPermissions", "purchaseSubmissionPermissions", "agendaSubmissionPermissions"];
+    const setOverrides = value => testEnv.withSecurityRulesDisabled(async context => {
+      for (const collection of collections) {
+        const ref = doc(context.firestore(), collection, "requester");
+        if (value === null) await deleteDoc(ref);
+        else await setDoc(ref, { permissions: { submit: value } });
+      }
+    });
+    await setOverrides(false);
+    await assertFails(setDoc(idea("revocada"), validIdea()));
+    await assertFails(setDoc(bug("revocado"), validBugReport()));
+    await assertFails(setDoc(purchase("revocada"), request));
+    await assertFails(setDoc(agenda("revocado"), changeRequest));
+    await assertFails(upload("revocado"));
+    await assertSucceeds(getDoc(idea("historica")));
+    await assertSucceeds(getDoc(bug("historico")));
+    await assertSucceeds(getDoc(purchase("historica")));
+    await assertSucceeds(getDoc(agenda("historico")));
+    for (const collection of collections) {
+      const own = doc(store, collection, "requester");
+      await assertSucceeds(getDoc(own));
+      await assertFails(getDoc(doc(auth("collab"), collection, "requester")));
+      await assertFails(setDoc(own, { permissions: { submit: true } }));
+    }
+    await setOverrides(null);
+    await assertSucceeds(setDoc(idea("restaurada"), validIdea()));
+    await assertSucceeds(setDoc(bug("restaurado"), validBugReport()));
+    await assertSucceeds(setDoc(purchase("restaurada"), request));
+    await assertSucceeds(setDoc(agenda("restaurado"), changeRequest));
+    await assertSucceeds(upload("restaurado"));
+  });
+});
+
 describe("incubadora de ideas", () => {
   for (const uid of ["collab", "admin", "printer", "tech"]) {
     it(`${uid}: servicio real guarda, asocia autor y aparece tras recargar la suscripción`, { timeout: 20000 }, async () => {
@@ -2710,6 +2786,43 @@ describe("editor editorial", () => {
     await assertSucceeds(getDoc(doc(auth("deptmember"), "editorialProjects", "editorial-perms")));
   });
 
+  it("Centro de Accesos: lector, comentarista y editor se aplican igual en comentarios, plantillas, recursos y metadatos", async () => {
+    const levels = ["editorialProjects", "editorial-levels"];
+    const comment = (uid) => doc(auth(uid), ...levels, "documents", "doc-1", "comments", `c-${uid}`);
+    // comentarios: lector bloqueado; comentarista, editor y heredado permitidos
+    await assertFails(setDoc(comment("collab"), { text: "x" }));
+    for (const uid of ["deptmember", "tech", "material"]) await assertSucceeds(setDoc(comment(uid), { text: "x" }));
+    // contenido: solo editor explícito y heredado
+    const page = (uid) => doc(auth(uid), ...levels, "documents", "doc-1", "pages", `p-${uid}`);
+    await assertFails(setDoc(page("collab"), { name: "P", number: 1, position: 0 }));
+    await assertFails(setDoc(page("deptmember"), { name: "P", number: 1, position: 0 }));
+    for (const uid of ["tech", "material"]) await assertSucceeds(setDoc(page(uid), { name: "P", number: 1, position: 0 }));
+    // recursos del proyecto (editorialAssets) y plantillas de proyecto
+    const asset = (uid) => doc(auth(uid), "editorialAssets", `a-${uid}`);
+    const assetData = (uid) => ({ projectId: "editorial-levels", ownerUid: uid, name: "Imagen" });
+    await assertFails(setDoc(asset("collab"), assetData("collab")));
+    await assertFails(setDoc(asset("deptmember"), assetData("deptmember")));
+    for (const uid of ["tech", "material"]) await assertSucceeds(setDoc(asset(uid), assetData(uid)));
+    await assertFails(setDoc(doc(auth("deptmember"), "editorialTemplates", "t-comm"), { name: "T", visibility: "project", projectId: "editorial-levels", ownerUid: "deptmember" }));
+    await assertSucceeds(setDoc(doc(auth("tech"), "editorialTemplates", "t-edit"), { name: "T", visibility: "project", projectId: "editorial-levels", ownerUid: "tech" }));
+    await assertFails(updateDoc(doc(auth("collab"), "editorialTemplates", "levels-template"), { name: "Cambiada" }));
+    // metadatos del proyecto: lector y comentarista no los cambian; editor sí
+    await assertFails(updateDoc(doc(auth("collab"), ...levels), { name: "Otro", updatedAt: Timestamp.now() }));
+    await assertFails(updateDoc(doc(auth("deptmember"), ...levels), { name: "Otro", updatedAt: Timestamp.now() }));
+    await assertSucceeds(updateDoc(doc(auth("tech"), ...levels), { name: "Otro", updatedAt: Timestamp.now() }));
+    await assertSucceeds(updateDoc(doc(auth("material"), ...levels), { name: "Otro", updatedAt: Timestamp.now() }));
+    // lectura intacta para todos; propietario y administrador no dependen de la ACL
+    for (const uid of ["collab", "deptmember", "tech", "material", "requester", "admin"]) await assertSucceeds(getDoc(doc(auth(uid), ...levels)));
+    await assertSucceeds(setDoc(comment("requester"), { text: "x" }));
+    await assertSucceeds(setDoc(page("admin"), { name: "P", number: 1, position: 0 }));
+    // la ACL no la puede cambiar un colaborador, ni siquiera el editor
+    await assertFails(updateDoc(doc(auth("tech"), ...levels), { editorialPermissions: { users: { tech: "manager" } }, updatedAt: Timestamp.now() }));
+    await assertFails(updateDoc(doc(auth("requester"), ...levels), { centralEditorialRestrictions: {}, updatedAt: Timestamp.now() }));
+    await assertSucceeds(updateDoc(doc(auth("deptmember"), "editorialProjects", "editorial-perms"), { name: "Nivel histórico", updatedAt: Timestamp.now() }));
+    await assertSucceeds(updateDoc(doc(auth("requester"), ...levels), { editorialPermissions: { users: { collab: "content_editor" } }, updatedAt: Timestamp.now() }));
+    await assertSucceeds(setDoc(page("collab"), { name: "P", number: 1, position: 0 }));
+  });
+
   it("protege secciones editoriales por membresía del proyecto", async () => {
     const sectionRef = doc(auth("collab"), "editorialProjects", "editorial-owned", "documents", "doc-1", "sections", "section-1");
     await assertSucceeds(setDoc(sectionRef, {
@@ -2974,6 +3087,24 @@ describe("storage", () => {
       storageAuth("collab").ref("editorial/editorial-owned/fonts/collab/falsa.exe")
         .putString("code", "raw", { contentType: "font/ttf" })
     );
+  });
+
+  it("Centro de Accesos: Storage editorial respeta lector, comentarista y editor", async () => {
+    const png = { contentType: "image/png" };
+    for (const uid of ["collab", "deptmember"]) {
+      await assertFails(storageAuth(uid).ref(`editorial/editorial-levels/images/${uid}/n.png`).putString("image", "raw", png));
+    }
+    for (const uid of ["tech", "material", "requester"]) {
+      await assertSucceeds(storageAuth(uid).ref(`editorial/editorial-levels/images/${uid}/n.png`).putString("image", "raw", png));
+    }
+    // un lector no puede borrar archivos que subió antes de ser degradado, pero sí leerlos
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await context.storage().ref("editorial/editorial-levels/images/collab/previo.png").putString("image", "raw", png);
+    });
+    await assertSucceeds(storageAuth("collab").ref("editorial/editorial-levels/images/collab/previo.png").getDownloadURL());
+    await assertFails(storageAuth("collab").ref("editorial/editorial-levels/images/collab/previo.png").delete());
+    // imágenes de plantillas de proyecto
+    await assertFails(storageAuth("collab").ref("editorialTemplates/levels-template/collab/t.png").putString("image", "raw", png));
   });
 
   it("protege recursos editoriales por membresía y tipo de archivo", async () => {

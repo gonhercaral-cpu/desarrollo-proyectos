@@ -135,6 +135,13 @@ function renderIconPath(name) {
           <path d="M13 6l6 6-6 6" />
         </>
       );
+    case "book":
+      return (
+        <>
+          <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16.5H6.5A2.5 2.5 0 0 0 4 22V5.5z" />
+          <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+        </>
+      );
     case "info":
       return (
         <>

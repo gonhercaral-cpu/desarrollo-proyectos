@@ -24,6 +24,7 @@ on:
       - "drive/accessCenter*.js"
       - "src/access-center/**"
       - "tests/access-center.test.cjs"
+      - "tests/access-center-editorial.test.cjs"
       - "src/active-classroom/**"
       - "tests/active-classroom-studio-emulator.test.cjs"
       - "drive/package.json"
@@ -74,7 +75,7 @@ jobs:
         run: |
           mapfile -t classroom_tests < <(find tests -maxdepth 1 -type f -name 'active-classroom-*.test.*' ! -name '*-emulator.test.*' | sort)
           node --test "${classroom_tests[@]}"
-          node --test tests/print-routing.test.cjs tests/print-agent.test.cjs tests/access-center.test.cjs
+          node --test tests/print-routing.test.cjs tests/print-agent.test.cjs tests/access-center.test.cjs tests/access-center-editorial.test.cjs
           npx eslint drive/activeClassroomProcessing*.js drive/activeClassroomProcessorClient.js drive/activeClassroomUnit.js tests/active-classroom-office*.cjs
           npx eslint drive/activeClassroomSlides.js drive/activeClassroomDriveContent.js tests/active-classroom-slides*.cjs
           npx eslint src/active-classroom/components/UnitEditor.jsx src/active-classroom/services/unitEditorService.js src/active-classroom/utils/unitDraft.js

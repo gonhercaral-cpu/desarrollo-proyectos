@@ -324,8 +324,16 @@ try {
   if (fixture.musicFixture) { await checkpoint("background-music"); await backgroundMusic(fixture.musicFixture, fixture.source); }
   if (fixture.performance) { await checkpoint("performance-stress"); observations.push({ performance: await mediaPerformance(fixture) }); }
   for (const [width, height] of [[1366, 768], [1440, 900], [1920, 1080], [920, 640]]) {
-    await checkpoint(`layout-${width}-${height}`); await invoke("fixture_size", { width, height }); await delay(200); await scroll(fixture.manifest);
-    for (const count of [10, 50, 120]) await scroll(fixture.manifest, count, true);
+    const layout = `layout-${width}-${height}`;
+    await checkpoint(`${layout}:resize`);
+    await invoke("fixture_size", { width, height });
+    await delay(200);
+    await checkpoint(`${layout}:scroll-80`);
+    await scroll(fixture.manifest);
+    for (const count of [10, 50, 120]) {
+      await checkpoint(`${layout}:scroll-${count}`);
+      await scroll(fixture.manifest, count, true);
+    }
   }
   await invoke("fixture_report", { ok: true, result: observations });
 } catch (error) {

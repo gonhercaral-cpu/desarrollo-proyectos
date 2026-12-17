@@ -420,8 +420,18 @@ service cloud.firestore {
       return canAccessEditorialProjectData(editorialProjectData(projectId));
     }
 
+    function centralEditorialWriteAllowed(data) {
+      let uid = request.auth.uid;
+      return data.get("centralEditorialRestrictions", {}).get(uid, false) != true
+        || (
+          data.get("editorialPermissions", {}).get("users", {}).get(uid, "") != "viewer"
+          && data.get("editorialPermissions", {}).get("users", {}).get(uid, "") != "commenter"
+        );
+    }
+
     function canEditEditorialProject(projectId) {
-      return canAccessEditorialProject(projectId);
+      return canAccessEditorialProject(projectId)
+        && (isEditorialOwnerOrAdmin(projectId) || centralEditorialWriteAllowed(editorialProjectData(projectId)));
     }
 
     function canCreateEditorialProjectChild(projectId) {
@@ -449,7 +459,7 @@ service cloud.firestore {
     // viewer ni commenter (sin nivel explícito = editor de contenido por
     // compatibilidad con Fases 1–6).
     function canEditEditorialContent(projectId) {
-      return canEditEditorialProject(projectId)
+      return canAccessEditorialProject(projectId)
         && (
           isEditorialOwnerOrAdmin(projectId)
           || (editorialUserLevel(projectId) != "viewer" && editorialUserLevel(projectId) != "commenter")
@@ -2985,7 +2995,7 @@ service cloud.firestore {
       allow read: if (hasProfile()
         && resource.data.userId == request.auth.uid);
 
-      allow create: if validScheduleRequestCreate();
+      allow create: if validScheduleRequestCreate() && canSubmitWorkspaceItem("agendaSubmissionPermissions");
 
 
 
@@ -3664,6 +3674,16 @@ service cloud.firestore {
 
 
 
+    function canSubmitWorkspaceItem(collection) {
+      let grantPath = /databases/$(database)/documents/$(collection)/$(request.auth.uid);
+      return isAdmin() || !exists(grantPath) || get(grantPath).data.get("permissions", {}).get("submit", true) != false;
+    }
+
+    match /{submissionGrants}/{uid} {
+      allow get: if submissionGrants in ["ideaSubmissionPermissions", "bugReportSubmissionPermissions", "purchaseSubmissionPermissions", "agendaSubmissionPermissions"]
+        && hasProfile() && request.auth.uid == uid;
+    }
+
     match /ideas/{ideaId} {
       allow get, list: if (isAdmin()
         || (
@@ -3671,7 +3691,7 @@ service cloud.firestore {
           && resource.data.createdByUid == request.auth.uid
         ));
 
-      allow create: if validIdeaCreate();
+      allow create: if validIdeaCreate() && canSubmitWorkspaceItem("ideaSubmissionPermissions");
 
       allow update: if (hasProfile()
         && resource.data.createdByUid == request.auth.uid
@@ -3711,7 +3731,7 @@ service cloud.firestore {
           && resource.data.reporterUid == request.auth.uid
         ));
 
-      allow create: if validBugReportCreate();
+      allow create: if validBugReportCreate() && canSubmitWorkspaceItem("bugReportSubmissionPermissions");
 
       allow update: if isAdmin()
         && request.resource.data.status is string
@@ -3733,7 +3753,7 @@ service cloud.firestore {
 
       allow list: if canReadPurchaseRequest();
 
-      allow create: if validPurchaseRequestCreate();
+      allow create: if validPurchaseRequestCreate() && canSubmitWorkspaceItem("purchaseSubmissionPermissions");
 
       allow update: if validPurchaseAdminUpdate()
         || validPurchaseRequesterCancel();
@@ -3897,14 +3917,17 @@ service cloud.firestore {
         && resource.data.ownerUid == request.auth.uid;
       allow list: if hasProfile()
         && request.auth.uid in resource.data.collaboratorUids;
-      allow create: if validEditorialProjectCreate();
+      allow create: if validEditorialProjectCreate()
+        && !request.resource.data.keys().hasAny(["centralEditorialRestrictions"]);
       allow update: if request.resource.data.ownerUid == resource.data.ownerUid
         && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.get("centralEditorialRestrictions", {}) == resource.data.get("centralEditorialRestrictions", {})
         && (
           isAdmin()
           || (hasProfile() && resource.data.ownerUid == request.auth.uid)
           || (
             (hasProfile() && matchesEditorialProjectCollaborator((resource.data)))
+            && centralEditorialWriteAllowed(resource.data)
             && changesOnly(request.resource.data, resource.data, [
               "name",
               "type",
@@ -3970,7 +3993,7 @@ service cloud.firestore {
 
         match /comments/{commentId} {
           allow read: if canAccessEditorialProject(projectId);
-          allow create, update, delete: if (canEditEditorialProject((projectId))
+          allow create, update, delete: if (canAccessEditorialProject((projectId))
         && (isEditorialOwnerOrAdmin((projectId)) || editorialUserLevel((projectId)) != "viewer"));
         }
 

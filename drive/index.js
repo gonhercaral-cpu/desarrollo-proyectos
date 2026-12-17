@@ -1361,6 +1361,9 @@ const accessCenter = require("./accessCenter").createAccessCenterHandlers({ db: 
 exports.listAccessCenter = onCall(accessCenter.list);
 exports.listAccessCenterHistory = onCall(accessCenter.listHistory);
 exports.saveAccessCenter = onCall(accessCenter.save);
+const editorialAccess = require("./accessCenterEditorial").createEditorialAccessHandlers({ db: admin.firestore(), getProfile: getUserProfile, timestamp: () => AccessAuditFieldValue.serverTimestamp(), deleteField: () => AccessAuditFieldValue.delete(), logger: require("firebase-functions/logger") });
+exports.editorialAccessCenterList = onCall(editorialAccess.list);
+exports.editorialAccessCenterSave = onCall(editorialAccess.save);
 exports.discardActiveClassroomUpload = onCall(require("./activeClassroomUploadCleanup").createUploadCleanup({ db: admin.firestore(), bucket: admin.storage().bucket(), getProfile: getClassroomProfile, timestamp: () => admin.firestore.FieldValue.serverTimestamp() }));
 async function assertClassroomDriveRead(profile, drive, fileId) {
   try { return await assertCanAccessDriveItem({ profile, drive, fileId, requireWrite: false }); }

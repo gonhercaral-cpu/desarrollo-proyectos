@@ -194,6 +194,13 @@ service firebase.storage {
         );
     }
 
+    function centralEditorialStorageWriteAllowed(projectId) {
+      let data = editorialProjectData(projectId);
+      return canAccessEditorialProject(projectId)
+        && (data.get("centralEditorialRestrictions", {}).get(request.auth.uid, false) != true
+          || canWriteEditorialStorage(projectId));
+    }
+
     function editorialTemplatePath(templateId) {
       return /databases/(default)/documents/editorialTemplates/$(templateId);
     }
@@ -227,7 +234,7 @@ service firebase.storage {
           || (
             editorialTemplateData(templateId).visibility == "project"
             && editorialTemplateData(templateId).ownerUid == request.auth.uid
-            && canAccessEditorialProject(editorialTemplateData(templateId).projectId)
+            && centralEditorialStorageWriteAllowed(editorialTemplateData(templateId).projectId)
           )
         );
     }
@@ -951,6 +958,12 @@ service firebase.storage {
       Evidencias de reportes de errores:
       bugReports/{userUid}/{reportId}/{fileName}
     */
+    function bugReportSubmissionAllowed() {
+      let grantPath = /databases/(default)/documents/bugReportSubmissionPermissions/$(request.auth.uid);
+      return isAdmin() || !firestore.exists(grantPath)
+        || firestore.get(grantPath).data.get("permissions", {}).get("submit", true) != false;
+    }
+
     match /bugReports/{userUid}/{reportId}/{fileName} {
       allow read: if signedIn()
         && hasProfile()
@@ -959,6 +972,7 @@ service firebase.storage {
       allow create: if signedIn()
         && hasProfile()
         && request.auth.uid == userUid
+        && bugReportSubmissionAllowed()
         && validBugReportEvidenceFile(fileName);
 
       allow update: if false;
@@ -1013,7 +1027,7 @@ service firebase.storage {
           || (category == "versions" && request.resource.contentType == 'application/json')
         );
 
-      allow delete: if canAccessEditorialProject(projectId)
+      allow delete: if centralEditorialStorageWriteAllowed(projectId)
         && (isAdmin() || request.auth.uid == userUid);
     }
 

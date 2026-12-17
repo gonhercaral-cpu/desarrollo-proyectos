@@ -27,9 +27,10 @@ function userName(user) {
 }
 
 // Una fila por cambio, creada dentro de la misma transacción que la concesión.
-function stageAudit(tx, db, { moduleId, uid, collaboratorName, actorUid, actorName, key, before, after, origin, now }) {
+function stageAudit(tx, db, { moduleId, uid, collaboratorName, actorUid, actorName, key, before, after, origin, now, projectId, projectName }) {
   tx.create(db.collection(AUDIT_COLLECTION).doc(), {
     moduleId, uid, collaboratorName, actorUid, actorName, key,
+    ...(projectId ? { projectId, projectName: String(projectName || "").slice(0, 200) } : {}),
     before: before === undefined ? null : before,
     after: after === undefined ? null : after,
     changedAt: now, origin, result: "success",

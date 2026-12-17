@@ -213,6 +213,24 @@ const membershipOnly = (id, label, description, governance, permissionLabel) => 
   id, label, description, governance, permissions: [{ key: "access", label: permissionLabel, group: "Pertenencia" }],
 });
 
+function submissionAdapter({ id, label, action, collection }) {
+  return createPerUserAdapter({
+    id, label, collection,
+    description: "Controla el registro de nuevos elementos. Los perfiles activos conservan su autorización histórica al heredar.",
+    permissions: [{ key: "submit", label: action, group: "Registro" }],
+    describeUser(user, stored) {
+      const active = user.active === true;
+      const admin = isAdminUser(user);
+      const configured = typeof stored.submit === "boolean" ? stored.submit : null;
+      const editable = active && !admin;
+      return {
+        permissions: { submit: state(admin ? null : configured, active && (admin || configured !== false), editable, admin ? ADMIN_REASON : active ? undefined : "Usuario inactivo.") },
+        revision: revisionOf(stored),
+      };
+    },
+  });
+}
+
 function createAdapters() {
   return [
     createPerUserAdapter({ id: "active-classroom", label: "Active Classroom", description: "Acceso y acciones delegadas del módulo. Sin concesión, cada permiso queda en no concedido (heredado = false).", permissions: classroomPermissions, collection: "activeClassroomPermissions", describeUser: describeClassroom }),
@@ -227,10 +245,10 @@ function createAdapters() {
     membershipOnly("print-shop", "Imprenta", "Solicitudes, plantillas, credenciales e inventario.", "Rol, departamento y solicitudes asignadas. Cada operación tiene reglas propias.", "Acceso operativo a Imprenta"),
     membershipOnly("projects", "Desarrollo de Proyectos", "Proyectos, evidencias, altas e historial.", "Propiedad, asignaciones, participación, departamento solicitante y administración global.", "Acceso a proyectos"),
     membershipOnly("messages", "Mensajes y anuncios", "Conversaciones, anuncios y notificaciones.", "Perfil activo, destinatario y pertenencia a la conversación o departamento.", "Acceso a mensajería"),
-    membershipOnly("team-agenda", "Agenda del equipo", "Horarios y solicitudes del equipo.", "Perfil activo, titular y permisos de administración.", "Acceso a agenda"),
-    membershipOnly("ideas-incubator", "Incubadora de ideas", "Registro y evaluación de ideas.", "Perfil activo, autoría y rol de administración.", "Acceso a ideas"),
-    membershipOnly("purchase-requests", "Solicitudes de compra", "Solicitudes, autorizaciones y seguimiento.", "Solicitante, participantes y validaciones de autorización de compra.", "Acceso a compras"),
-    membershipOnly("bug-reports", "Reporte de errores", "Registro y seguimiento de incidencias.", "Perfil activo, autoría y rol de administración.", "Acceso a reportes"),
+    submissionAdapter({ id: "team-agenda", label: "Agenda del equipo", action: "Registrar cambios de horario", collection: "agendaSubmissionPermissions" }),
+    submissionAdapter({ id: "ideas-incubator", label: "Incubadora de ideas", action: "Registrar ideas", collection: "ideaSubmissionPermissions" }),
+    submissionAdapter({ id: "purchase-requests", label: "Solicitudes de compra", action: "Registrar solicitudes", collection: "purchaseSubmissionPermissions" }),
+    submissionAdapter({ id: "bug-reports", label: "Reporte de errores", action: "Registrar reportes", collection: "bugReportSubmissionPermissions" }),
     adminOnly("subscription-manager", "Gestor de suscripciones", "Control administrativo de suscripciones.", "Administrar suscripciones"),
     membershipOnly("protect-cameras", "UniFi Protect", "Acceso a cámaras cuando el módulo está habilitado.", "Disponibilidad global de la función y rol de administración validado por el backend de Protect.", "Acceso administrativo a cámaras"),
   ];
