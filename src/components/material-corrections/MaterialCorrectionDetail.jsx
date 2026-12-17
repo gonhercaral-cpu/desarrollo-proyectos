@@ -1,3 +1,4 @@
+import useWorkspaceSubmissionPermission from "../../hooks/useWorkspaceSubmissionPermission";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   MATERIAL_CORRECTION_PRIORITY_OPTIONS,
@@ -45,6 +46,7 @@ export default function MaterialCorrectionDetail({
   onBack,
   onDeleted,
 }) {
+  const canSubmitComment = useWorkspaceSubmissionPermission("materialCommentPermissions", currentUserId, isAdmin);
   const [report, setReport] = useState(null);
   const [comments, setComments] = useState([]);
   const [history, setHistory] = useState([]);
@@ -329,7 +331,7 @@ export default function MaterialCorrectionDetail({
 
   function submitComment(event) {
     event.preventDefault();
-    if (!comment.trim()) return;
+    if (!canSubmitComment || !comment.trim()) return;
     runAction("comment", async () => {
       await addMaterialCorrectionComment(reportId, {
         message: comment,
@@ -342,7 +344,7 @@ export default function MaterialCorrectionDetail({
 
   function requestInformation(event) {
     event.preventDefault();
-    if (!informationRequest.trim()) return;
+    if (!canSubmitComment || !informationRequest.trim()) return;
     runAction("request-information", async () => {
       await addMaterialCorrectionComment(reportId, {
         message: informationRequest,
@@ -825,7 +827,7 @@ export default function MaterialCorrectionDetail({
             comment={comment}
             informationRequest={informationRequest}
             busy={busy}
-            canComment={permissions.canComment}
+            canComment={permissions.canComment && canSubmitComment}
             onTabChange={(nextTab) => {
               setCommentTab(nextTab);
               setCommentsExpanded(false);

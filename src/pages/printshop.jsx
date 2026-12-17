@@ -1,3 +1,4 @@
+import useWorkspaceSubmissionPermission from "../hooks/useWorkspaceSubmissionPermission";
 import { lazy, Suspense, useDeferredValue, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { flushSync } from "react-dom";
@@ -4056,7 +4057,8 @@ export default function PrintShop({ operationalNotifications = [] }) {
   const { section: routedSection, requestId: detailRequestId, certificateTool } = readPrintshopLocation(location.search);
   const canManagePrintshopOperations = canProfileAccessPrintshop(profile, isAdmin)
     && profile?.active !== false;
-  const canCreatePrintProduct = canProfileCreatePrintProduct(profile, isAdmin);
+  const canRegisterCatalogProduct = useWorkspaceSubmissionPermission("printCatalogCreationPermissions", profile?.uid || profile?.id, isAdmin);
+  const canCreatePrintProduct = canRegisterCatalogProduct && canProfileCreatePrintProduct(profile, isAdmin);
   const canEditPrintProduct = canProfileCreatePrintProduct(profile, isAdmin);
   const canGeneratePrintshopReport =
     canProfileGeneratePrintshopReport(profile, isAdmin) && profile?.active !== false;
@@ -4080,7 +4082,20 @@ export default function PrintShop({ operationalNotifications = [] }) {
 
   const canUseProduction = canProfileCreatePrintProduct(profile, isAdmin)
     && profile?.active === true && !profile?.archived && !profile?.deleted;
-  const canManageSigners = isAdmin || canUseProduction;
+  const signerPermissionUid = !isAdmin && profile?.active === true ? user?.uid : null;
+  const [signerGrant, setSignerGrant] = useState(null);
+  useEffect(() => {
+    if (!signerPermissionUid) return undefined;
+    return onSnapshot(doc(db, "printshopSignaturePermissions", signerPermissionUid), (snapshot) => {
+      setSignerGrant({ uid: signerPermissionUid, permissions: snapshot.data()?.permissions || {} });
+    }, () => {
+      setSignerGrant({ uid: signerPermissionUid, permissions: { view: false, manage: false } });
+    });
+  }, [signerPermissionUid]);
+  const signerPermissions = signerPermissionUid && signerGrant?.uid === signerPermissionUid
+    ? signerGrant.permissions : null;
+  const canViewSigners = isAdmin || (canUseProduction && signerPermissions !== null && signerPermissions.view !== false);
+  const canManageSigners = canViewSigners && (isAdmin || signerPermissions.manage !== false);
   const [productionSource, setProductionSource] = useState(null);
   const openProductionRoute = useEffectEvent((source) => {
     if (!mayLeaveRequest()) return;
@@ -4094,7 +4109,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
     return () => window.removeEventListener("print-production-source", openProduction);
   }, [canUseProduction]);
   const activeSection = (routedSection === "production" && !canUseProduction) ||
-    (routedSection === "templates" && !isAdmin) || (routedSection === "signers" && !canManageSigners) ? "dashboard" : routedSection;
+    (routedSection === "templates" && !isAdmin) || (routedSection === "signers" && !canViewSigners) ? "dashboard" : routedSection;
   const [dashboardShortcut, setDashboardShortcut] = useState({});
   const [dashboardRetry, setDashboardRetry] = useState(0);
   const [products, setProducts] = useState([]);
@@ -4612,7 +4627,13 @@ export default function PrintShop({ operationalNotifications = [] }) {
     return () => unsubscribe();
   }, [dashboardRetry, requestRetry]);
 
+  const signerReadDenied = signerPermissions?.view === false;
   useEffect(() => {
+    if (signerReadDenied) {
+      setCertificateSigners([]);
+      setLoadingSigners(false);
+      return undefined;
+    }
     setLoadingSigners(true);
     setSignersError("");
 
@@ -4644,7 +4665,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
     );
 
     return () => unsubscribe();
-  }, []);
+  }, [signerReadDenied]);
 
   useEffect(() => {
     setLoadingTemplates(true);
@@ -11821,7 +11842,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
     moveWithinPrintshop({ section });
   }
 
-  const moduleTabs = getPrintshopTabs(isAdmin, canUseProduction, canManageSigners).map((tab) => ({
+  const moduleTabs = getPrintshopTabs(isAdmin, canUseProduction, canViewSigners).map((tab) => ({
     ...tab,
     badge: tab.key === "requests" ? requestNotificationIds.size
       : tab.key === "batches" ? batchNotificationIds.size : undefined,
@@ -11907,7 +11928,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
       </section>
 
       <section className="printshop-section-tabs">
-        {getPrintshopTabs(isAdmin, canUseProduction, canManageSigners).map((tab) => (
+        {getPrintshopTabs(isAdmin, canUseProduction, canViewSigners).map((tab) => (
           <button
             key={tab.key}
             type="button"
@@ -12440,7 +12461,7 @@ export default function PrintShop({ operationalNotifications = [] }) {
             }),
           }}
         />
-      ) : activeSection === "signers" && canManageSigners ? (
+      ) : activeSection === "signers" && canViewSigners ? (
         <CertificateSignersView
           tabs={moduleTabs}
           onNavigate={navigateFromDashboard}
@@ -27589,7 +27610,7 @@ function ProductCatalogView({
   );
 }
 
-function getPrintshopTabs(isAdmin, canUseProduction, canManageSigners) {
+function getPrintshopTabs(isAdmin, canUseProduction, canViewSigners) {
   return [
     { key: "dashboard", label: "Inicio", icon: "dashboard" },
     ...(canUseProduction ? [{ key: "production", label: "Gestor de Impresiones", icon: "printshop" }] : []),
@@ -27600,7 +27621,7 @@ function getPrintshopTabs(isAdmin, canUseProduction, canManageSigners) {
     { key: "supplies", label: "Insumos", icon: "supplies" },
     { key: "catalog", label: "Cat\u00e1logo de productos", icon: "catalog" },
     { key: "templates", label: "Plantillas", icon: "templates", adminOnly: true },
-    ...(canManageSigners ? [{ key: "signers", label: "Firmas", icon: "signers" }] : []),
+    ...(canViewSigners ? [{ key: "signers", label: "Firmas", icon: "signers" }] : []),
     { key: "logs", label: "Bit\u00e1cora", icon: "logs" },
   ].filter((tab) => !tab.adminOnly || isAdmin);
 }

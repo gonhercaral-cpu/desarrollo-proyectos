@@ -194,6 +194,13 @@ service firebase.storage {
         );
     }
 
+    function centralEditorialStorageWriteAllowed(projectId) {
+      let data = editorialProjectData(projectId);
+      return canAccessEditorialProject(projectId)
+        && (data.get("centralEditorialRestrictions", {}).get(request.auth.uid, false) != true
+          || canWriteEditorialStorage(projectId));
+    }
+
     function editorialTemplatePath(templateId) {
       return /databases/(default)/documents/editorialTemplates/$(templateId);
     }
@@ -227,7 +234,7 @@ service firebase.storage {
           || (
             editorialTemplateData(templateId).visibility == "project"
             && editorialTemplateData(templateId).ownerUid == request.auth.uid
-            && canAccessEditorialProject(editorialTemplateData(templateId).projectId)
+            && centralEditorialStorageWriteAllowed(editorialTemplateData(templateId).projectId)
           )
         );
     }
@@ -276,6 +283,21 @@ service firebase.storage {
           && (userHasDepartmentName("Imprenta")
             || userHasDepartmentName("Impresión")
             || userHasDepartmentName("Impresion"))
+        );
+    }
+
+    // Centro de Accesos · Firmas: igual que firestore.rules, solo restringe (nunca concede) y "manage" requiere "view".
+    function signatureOverridePermissions() {
+      let path = /databases/(default)/documents/printshopSignaturePermissions/$(request.auth.uid);
+      return firestore.exists(path) ? firestore.get(path).data.get("permissions", {}) : {};
+    }
+
+    function canWritePrintshopSignatures() {
+      return isAdmin()
+        || (
+          canManagePrintshopSignatures()
+          && signatureOverridePermissions().get("view", true) != false
+          && signatureOverridePermissions().get("manage", true) != false
         );
     }
 
@@ -660,6 +682,12 @@ service firebase.storage {
       Solo el remitente y destinatario pueden leerlos.
       Solo el remitente puede subirlos o eliminarlos.
     */
+    function messageSubmissionAllowed() {
+      let grantPath = /databases/(default)/documents/messageSubmissionPermissions/$(request.auth.uid);
+      return isAdmin() || !firestore.exists(grantPath)
+        || firestore.get(grantPath).data.get("permissions", {}).get("submit", true) != false;
+    }
+
     match /dashboard/internalMessages/{fromUid}/{toUid}/{messageId}/{fileName} {
       allow read: if signedIn()
         && hasProfile()
@@ -668,6 +696,7 @@ service firebase.storage {
       allow create, update: if signedIn()
         && hasProfile()
         && request.auth.uid == fromUid
+        && messageSubmissionAllowed()
         && validDashboardAttachmentFile();
 
       allow delete: if signedIn()
@@ -699,6 +728,7 @@ service firebase.storage {
         && request.auth.uid == fromUid
         && userMatchesDepartmentId(departmentId)
         && request.resource.metadata.uploadedBy == request.auth.uid
+        && messageSubmissionAllowed()
         && validDashboardAttachmentFile();
 
       allow delete: if signedIn()
@@ -761,10 +791,13 @@ service firebase.storage {
       printshop/signatures/reception-managers/{userUid}/{fileName}
     */
     match /printshop/signatures/{signerType}/{userUid}/{fileName} {
-      allow read: if canAccessPrintshop() || canManagePrintshopSignatures();
+      allow read: if isAdmin() || (
+        (canAccessPrintshop() || canManagePrintshopSignatures())
+        && signatureOverridePermissions().get("view", true) != false
+      );
 
       allow create, update: if signedIn()
-        && canManagePrintshopSignatures()
+        && canWritePrintshopSignatures()
         && request.auth.uid == userUid
         && signerType in ["principals", "teachers", "reception-managers"]
         && validSignatureImage();
@@ -933,6 +966,12 @@ service firebase.storage {
       Evidencias de reportes de errores:
       bugReports/{userUid}/{reportId}/{fileName}
     */
+    function bugReportSubmissionAllowed() {
+      let grantPath = /databases/(default)/documents/bugReportSubmissionPermissions/$(request.auth.uid);
+      return isAdmin() || !firestore.exists(grantPath)
+        || firestore.get(grantPath).data.get("permissions", {}).get("submit", true) != false;
+    }
+
     match /bugReports/{userUid}/{reportId}/{fileName} {
       allow read: if signedIn()
         && hasProfile()
@@ -941,6 +980,7 @@ service firebase.storage {
       allow create: if signedIn()
         && hasProfile()
         && request.auth.uid == userUid
+        && bugReportSubmissionAllowed()
         && validBugReportEvidenceFile(fileName);
 
       allow update: if false;
@@ -995,7 +1035,7 @@ service firebase.storage {
           || (category == "versions" && request.resource.contentType == 'application/json')
         );
 
-      allow delete: if canAccessEditorialProject(projectId)
+      allow delete: if centralEditorialStorageWriteAllowed(projectId)
         && (isAdmin() || request.auth.uid == userUid);
     }
 

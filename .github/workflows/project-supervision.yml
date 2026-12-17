@@ -14,6 +14,10 @@ on:
       - "functions/index.js"
       - "functions/package.json"
       - "functions/package-lock.json"
+      - "drive/accessCenterProjects.js"
+      - "drive/accessCenterAudit.js"
+      - "drive/package.json"
+      - "drive/package-lock.json"
       - "src/components/ProjectSupervision.jsx"
       - "src/services/projectSupervisionService.js"
       - "src/pages/AllProjects.jsx"
@@ -64,10 +68,12 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             functions/package-lock.json
+            drive/package-lock.json
       - name: Dependencias web, backend y emuladores
         run: |
           npm ci
           npm ci --prefix functions
+          npm ci --prefix drive
           npm install --prefix "$RUNNER_TEMP/firebase-cli" firebase-tools@15.27.0
           test -x "$JAVA_HOME_21_X64/bin/java"
           echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"

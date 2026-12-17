@@ -36,3 +36,7 @@ Recent history uses short Spanish summaries, for example `Correcciones Imprenta`
 ## Security & Configuration Tips
 
 Do not commit Firebase credentials, service account files, local emulator data, or generated `dist/` artifacts. Treat `firestore.rules` and `storage.rules` as production-sensitive code and keep tests aligned with the role model.
+
+## Centro de Accesos y Permisos
+
+Al añadir un módulo o una operación protegida, registrar su catálogo y su fuente de autorización siguiendo [la guía de adaptadores](docs/centro-accesos/adaptadores.md). Probar que cambios de permiso y dependencias se aplican a llamadas directas y que introducir el adaptador conserva los accesos efectivos de perfiles existentes.

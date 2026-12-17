@@ -12,6 +12,7 @@ import {
   where,
 } from "firebase/firestore";
 import { useAuth } from "../context/AuthContext";
+import useWorkspaceSubmissionPermission from "../hooks/useWorkspaceSubmissionPermission";
 
 const db = getFirestore();
 
@@ -244,6 +245,7 @@ function PurchaseModuleIcon({ name }) {
 
 export default function PurchaseRequests() {
   const { firebaseUser, profile } = useAuth();
+  const canSubmit = useWorkspaceSubmissionPermission("purchaseSubmissionPermissions", firebaseUser?.uid, profile?.role === "admin");
   const isAdmin = profile?.role === "admin";
   const requesterName = getProfileName(profile, firebaseUser);
   const requesterEmail = getProfileEmail(profile, firebaseUser);
@@ -423,6 +425,7 @@ export default function PurchaseRequests() {
 
   async function handleCreateRequest(event) {
     event.preventDefault();
+    if (!canSubmit) return;
     setMessage("");
     setError("");
 
@@ -1070,7 +1073,7 @@ export default function PurchaseRequests() {
             />
           </div>
 
-          <button type="button" className="module-topbar-button primary purchase-topbar-button" onClick={openCreateView}>
+          <button type="button" className="module-topbar-button primary purchase-topbar-button" onClick={openCreateView} disabled={!canSubmit}>
             <PurchaseModuleIcon name="plus" />
             Nueva solicitud
           </button>
@@ -1290,7 +1293,7 @@ export default function PurchaseRequests() {
       {message && <div className="message-box">{message}</div>}
       {error && <div className="error-box">{error}</div>}
 
-      {focusedView === "create" && renderCreateView()}
+      {focusedView === "create" && canSubmit && renderCreateView()}
       {focusedView === "detail" && renderDetailView()}
       {focusedView === "list" && renderListView()}
     </section>

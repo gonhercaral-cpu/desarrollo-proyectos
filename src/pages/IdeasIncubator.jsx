@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import useWorkspaceSubmissionPermission from "../hooks/useWorkspaceSubmissionPermission";
 import { useAuth } from "../context/AuthContext";
 import UserAvatar from "../components/UserAvatar";
 import {
@@ -166,6 +167,7 @@ function IdeasModuleIcon() {
 
 export default function IdeasIncubator() {
   const { firebaseUser, profile } = useAuth();
+  const canSubmit = useWorkspaceSubmissionPermission("ideaSubmissionPermissions", firebaseUser?.uid, profile?.role === "admin");
   const isAdmin = profile?.role === "admin";
 
   const [ideas, setIdeas] = useState([]);
@@ -323,6 +325,7 @@ export default function IdeasIncubator() {
 
   async function handleCreateIdea(event) {
     event.preventDefault();
+    if (!canSubmit) return;
     if (savingRef.current) return;
     savingRef.current = true;
     setMessage("");
@@ -499,7 +502,7 @@ export default function IdeasIncubator() {
         <div className="module-topbar-actions compact">
           <button
             type="button"
-            className="module-topbar-button primary"
+            className="module-topbar-button primary" disabled={!canSubmit}
             onClick={() => {
               setShowForm(true);
               setMessage("");
@@ -683,7 +686,7 @@ export default function IdeasIncubator() {
         </aside>
       </div>
 
-      {showForm && (
+      {showForm && canSubmit && (
         <FocusedIdeaForm
           form={form}
           files={formFiles}

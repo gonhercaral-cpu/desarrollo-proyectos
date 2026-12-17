@@ -37,7 +37,7 @@ export default function SettingsPanel({ profile, catalog = [], resources = [] })
   useEffect(() => { let live = true; if (allowed) httpsCallable(functions, "listActiveClassroomCollaborators")({}).then(result => { if (live) setCollaborators(result.data.collaborators); }).catch(() => { if (live) setError("No se pudieron consultar permisos."); }); return () => { live = false; }; }, [allowed]);
   async function save(user, permissions) {
     if (busy) return; setBusy(user.uid); setError(""); setNotice("");
-    try { const result = (await httpsCallable(functions, "setActiveClassroomPermissions")({ uid: user.uid, permissions })).data; setCollaborators(current => current.map(item => item.uid === user.uid ? { ...item, permissions: result.permissions } : item)); setAdding(false); setNotice("Permisos guardados. Se aplican en backend y reglas inmediatamente."); }
+    try { const result = (await httpsCallable(functions, "setActiveClassroomPermissions")({ uid: user.uid, permissions, revision: user.revision })).data; setCollaborators(current => current.map(item => item.uid === user.uid ? { ...item, permissions: result.permissions, revision: result.revision } : item)); setAdding(false); setNotice("Permisos guardados. Se aplican en backend y reglas inmediatamente."); }
     catch (failure) { setError(failure.message || "No se pudieron guardar permisos."); }
     finally { setBusy(""); }
   }

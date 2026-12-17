@@ -1,3 +1,4 @@
+import useWorkspaceSubmissionPermission from "../hooks/useWorkspaceSubmissionPermission";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { useAuth } from "../context/AuthContext";
@@ -759,6 +760,7 @@ function buildInstallationFilterOptions(items, getValue, getLabel) {
 
 export default function TechnicalSupport() {
   const { profile } = useAuth();
+  const canRecordReview = useWorkspaceSubmissionPermission("technicalReviewPermissions", profile?.uid || profile?.id, profile?.role === "admin");
 
   const [assets, setAssets] = useState([]);
   const [maintenances, setMaintenances] = useState([]);
@@ -4015,6 +4017,10 @@ function closeCompletionForm(options = {}) {
 
   async function handleSaveLocationReview(event) {
     event.preventDefault();
+    if (!canRecordReview) {
+      setLocationReviewError("Tu perfil no tiene permiso para registrar revisiones.");
+      return;
+    }
 
     if (!selectedTechnicalLocation?.id) {
       setLocationReviewError("Selecciona una ubicación técnica.");

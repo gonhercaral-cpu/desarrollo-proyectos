@@ -299,6 +299,26 @@ async function seedBaseData() {
         createdAt: Timestamp.now(),
         updatedAt: Timestamp.now(),
       }),
+      // Niveles que expone el Centro de Accesos: lector, comentarista, editor explícito y sin nivel (heredado).
+      setDoc(doc(db, "editorialProjects", "editorial-levels"), {
+        name: "Libro por niveles",
+        type: "book",
+        size: "8x10",
+        orientation: "portrait",
+        margins: { top: 0.5, right: 0.5, bottom: 0.5, left: 0.5 },
+        bleedIn: 0.125,
+        ownerUid: "requester",
+        collaboratorUids: ["collab", "deptmember", "tech", "material"],
+        editorialPermissions: { users: { collab: "viewer", deptmember: "commenter", tech: "content_editor" } },
+        centralEditorialRestrictions: { collab: true, deptmember: true },
+        archived: false,
+        status: "active",
+        createdAt: Timestamp.now(),
+        updatedAt: Timestamp.now(),
+      }),
+      setDoc(doc(db, "editorialTemplates", "levels-template"), {
+        name: "Plantilla", visibility: "project", projectId: "editorial-levels", ownerUid: "collab",
+      }),
       setDoc(doc(db, "materialCorrectionReports", "material-report-1"), {
         folio: "MAT-2026-000001",
         publicTrackingTokenHash: "a".repeat(64),
@@ -1461,6 +1481,86 @@ describe("notificaciones operativas", () => {
   });
 });
 
+// Aplica `projectAccessCenterSave` sobre un proyecto en memoria y devuelve el documento resultante para sembrarlo bajo las reglas reales.
+async function projectAfterCenterSave(project, uid, member) {
+  const { createRequire } = await import("node:module");
+  const { createProjectAccessHandlers } = createRequire(import.meta.url)("../drive/accessCenterProjects.js");
+  const store = new Map([
+    ["users/admin", { role: "admin", active: true, name: "Admin", email: "admin@test.local" }],
+    [`users/${uid}`, { role: "collaborator", active: true, name: uid, email: `${uid}@test.local` }],
+    ["projects/centro", structuredClone(project)],
+  ]);
+  const snapshot = path => ({ exists: store.has(path), data: () => structuredClone(store.get(path)) });
+  const db = {
+    collection: base => ({ doc: id => ({ path: `${base}/${id ?? `auto${store.size}`}`, get: async () => snapshot(`${base}/${id}`) }) }),
+    runTransaction: async operation => {
+      const writes = [];
+      const result = await operation({
+        get: async ref => snapshot(ref.path),
+        update: (ref, changes) => writes.push(() => store.set(ref.path, { ...store.get(ref.path), ...changes })),
+        create: (ref, value) => writes.push(() => store.set(ref.path, value)),
+      });
+      writes.forEach((apply) => apply());
+      return result;
+    },
+  };
+  const getProfile = async (id) => ({ uid: id, ...store.get(`users/${id}`) });
+  const handlers = createProjectAccessHandlers({ db, getProfile, timestamp: () => new Date(0) });
+  const request = (data) => ({ auth: { uid: "admin" }, data });
+  const { members: [current] } = await handlers.list(request({ projectId: "centro", uid }));
+  await handlers.save(request({ projectId: "centro", uid, member, revision: current.revision }));
+  return store.get("projects/centro");
+}
+
+describe("pertenencia a proyectos editada desde el Centro de Accesos", () => {
+  const base = {
+    title: "Centro", status: "En proceso", assignedToUid: "someone-else", createdByUid: "admin",
+    requesterArea: "Otra área", deleted: false, archived: false,
+    collaboratorIds: [], collaboratorUids: [], collaboratorNames: [], collaboratorEmails: [],
+  };
+  const seedProject = (data) => testEnv.withSecurityRulesDisabled((context) => setDoc(doc(context.firestore(), "projects", "centro"), data));
+  const upload = (uid) => storageAuth(uid).ref(`evidence/centro/${uid}/prueba.txt`).putString("x", "raw", { contentType: "text/plain" });
+
+  it("añadir da acceso en Firestore y Storage y quitar lo retira", async () => {
+    await seedProject(base);
+    await assertFails(getDoc(doc(auth("requester"), "projects", "centro")));
+    await assertFails(upload("requester"));
+
+    const added = await projectAfterCenterSave(base, "requester", true);
+    await seedProject(added);
+    await assertSucceeds(getDoc(doc(auth("requester"), "projects", "centro")));
+    await assertSucceeds(updateDoc(doc(auth("requester"), "projects", "centro"), { progress: 10, updatedAt: serverTimestamp() }));
+    await assertSucceeds(upload("requester"));
+
+    const removed = await projectAfterCenterSave(added, "requester", false);
+    await seedProject(removed);
+    await assertFails(getDoc(doc(auth("requester"), "projects", "centro")));
+    await assertFails(upload("requester"));
+  });
+
+  it("un colaborador solo en lista heredada conserva Firestore, no Storage, hasta normalizarlo", async () => {
+    const legacy = { ...base, collaborators: ["requester"] };
+    await seedProject(legacy);
+    await assertSucceeds(getDoc(doc(auth("requester"), "projects", "centro")));
+    await assertFails(upload("requester"));
+
+    await seedProject(await projectAfterCenterSave(legacy, "requester", true));
+    await assertSucceeds(upload("requester"));
+
+    await seedProject(await projectAfterCenterSave(legacy, "requester", false));
+    await assertFails(getDoc(doc(auth("requester"), "projects", "centro")));
+  });
+
+  it("editar a un colaborador no cambia el acceso del responsable ni de otros colaboradores", async () => {
+    const shared = { ...base, assignedToUid: "collab", collaboratorIds: ["tech"], collaboratorUids: ["tech"], collaboratorNames: ["tech"], collaboratorEmails: [""] };
+    await seedProject(await projectAfterCenterSave(shared, "requester", true));
+    await assertSucceeds(getDoc(doc(auth("collab"), "projects", "centro")));
+    await assertSucceeds(upload("collab"));
+    await assertSucceeds(getDoc(doc(auth("tech"), "projects", "centro")));
+    await assertSucceeds(upload("tech"));
+  });
+});
+
 describe("proyectos y reportes", () => {
   it("permite query de proyectos por collaboratorIds al colaborador asignado", async () => {
     const q = query(
@@ -1514,6 +1614,62 @@ describe("mass assignment", () => {
         deleted: true,
       })
     );
+  });
+});
+
+describe("Centro de Accesos: registro de ideas y reportes", () => {
+  it("revoca y restaura el registro sin alterar el acceso a los registros anteriores", async () => {
+    const store = auth("requester");
+    const idea = id => doc(store, "ideas", id);
+    const bug = id => doc(store, "bugReports", id);
+    const purchase = id => doc(store, "purchaseRequests", id);
+    const agenda = id => doc(store, "scheduleRequests", id);
+    const changeRequest = { userId: "requester", status: "pending" };
+    const request = {
+      itemName: "Papel", description: "Papel para oficina", department: "Operación",
+      priority: "normal", quantity: 1, suggestedLink: "", projectName: "", requesterComment: "",
+      status: "pending_review", adminComment: "", rejectionReason: "",
+      requestedByUid: "requester", requestedByName: "Requester", requestedByEmail: "requester@test.local",
+      createdByUid: "requester", createdByName: "Requester", createdByEmail: "requester@test.local",
+      updatedByUid: "requester", updatedByName: "Requester", updatedByEmail: "requester@test.local",
+    };
+    const upload = name => storageAuth("requester").ref(`bugReports/requester/report-new/${name}.png`)
+      .putString("png-fixture", "raw", { contentType: "image/png" });
+    await assertSucceeds(setDoc(idea("historica"), validIdea()));
+    await assertSucceeds(setDoc(bug("historico"), validBugReport()));
+    await assertSucceeds(setDoc(purchase("historica"), request));
+    await assertSucceeds(setDoc(agenda("historico"), changeRequest));
+    await assertSucceeds(upload("heredado"));
+    const collections = ["ideaSubmissionPermissions", "bugReportSubmissionPermissions", "purchaseSubmissionPermissions", "agendaSubmissionPermissions"];
+    const setOverrides = value => testEnv.withSecurityRulesDisabled(async context => {
+      for (const collection of collections) {
+        const ref = doc(context.firestore(), collection, "requester");
+        if (value === null) await deleteDoc(ref);
+        else await setDoc(ref, { permissions: { submit: value } });
+      }
+    });
+    await setOverrides(false);
+    await assertFails(setDoc(idea("revocada"), validIdea()));
+    await assertFails(setDoc(bug("revocado"), validBugReport()));
+    await assertFails(setDoc(purchase("revocada"), request));
+    await assertFails(setDoc(agenda("revocado"), changeRequest));
+    await assertFails(upload("revocado"));
+    await assertSucceeds(getDoc(idea("historica")));
+    await assertSucceeds(getDoc(bug("historico")));
+    await assertSucceeds(getDoc(purchase("historica")));
+    await assertSucceeds(getDoc(agenda("historico")));
+    for (const collection of collections) {
+      const own = doc(store, collection, "requester");
+      await assertSucceeds(getDoc(own));
+      await assertFails(getDoc(doc(auth("collab"), collection, "requester")));
+      await assertFails(setDoc(own, { permissions: { submit: true } }));
+    }
+    await setOverrides(null);
+    await assertSucceeds(setDoc(idea("restaurada"), validIdea()));
+    await assertSucceeds(setDoc(bug("restaurado"), validBugReport()));
+    await assertSucceeds(setDoc(purchase("restaurada"), request));
+    await assertSucceeds(setDoc(agenda("restaurado"), changeRequest));
+    await assertSucceeds(upload("restaurado"));
   });
 });
 
@@ -1759,6 +1915,69 @@ describe("firmantes: encargado de recepcion", () => {
     await assertFails(storageAuth("requester").ref(path).getMetadata());
     await assertFails(storageAuth("printer").ref(path).delete());
     await assertSucceeds(storageAuth("admin").ref(path).delete());
+  });
+
+  describe("Centro de Accesos: override de Firmas", () => {
+    const override = async (uid, permissions) => testEnv.withSecurityRulesDisabled(async context => { await setDoc(doc(context.firestore(), "printshopSignaturePermissions", uid), { schemaVersion: 1, permissions }); });
+    const upload = (uid, name) => storageAuth(uid).ref(`printshop/signatures/principals/${uid}/${name}`).putString("png", "raw", { contentType: "image/png" });
+
+    it("sin documento conserva exactamente los permisos historicos", async () => {
+      await assertSucceeds(setDoc(doc(auth("printer"), "certificateSigners", "base-1"), signer()));
+      await assertSucceeds(updateDoc(doc(auth("printer"), "certificateSigners", "base-1"), { name: "Cambio" }));
+      await assertSucceeds(upload("printer", "base.png"));
+      await assertFails(setDoc(doc(auth("tech"), "certificateSigners", "base-2"), signer()));
+    });
+
+    it("manage=false bloquea crear, editar y cargar para Imprenta, pero conserva la lectura del catalogo", async () => {
+      await assertSucceeds(setDoc(doc(auth("admin"), "certificateSigners", "ov-1"), signer()));
+      await override("printer", { view: true, manage: false });
+      await assertFails(setDoc(doc(auth("printer"), "certificateSigners", "ov-2"), signer()));
+      await assertFails(updateDoc(doc(auth("printer"), "certificateSigners", "ov-1"), { name: "Cambio" }));
+      await assertFails(upload("printer", "ov.png"));
+      await assertSucceeds(getDoc(doc(auth("printer"), "certificateSigners", "ov-1")));
+      await assertSucceeds(getDocs(collection(auth("printer"), "certificateSigners")));
+    });
+
+    it("view=false bloquea consultar el catalogo, leer imagenes y gestionar aunque manage sea true", async () => {
+      const path = "printshop/signatures/principals/admin/ov3.png";
+      await assertSucceeds(setDoc(doc(auth("admin"), "certificateSigners", "ov-3"), signer()));
+      await assertSucceeds(upload("admin", "ov3.png"));
+      await assertSucceeds(storageAuth("printer").ref(path).getMetadata());
+      await override("printer", { view: false, manage: true });
+      await assertFails(getDoc(doc(auth("printer"), "certificateSigners", "ov-3")));
+      await assertFails(getDocs(collection(auth("printer"), "certificateSigners")));
+      await assertFails(storageAuth("printer").ref(path).getMetadata());
+      await assertFails(updateDoc(doc(auth("printer"), "certificateSigners", "ov-3"), { name: "Cambio" }));
+      await assertFails(upload("printer", "ov3.png"));
+    });
+
+    it("un override verdadero nunca concede a quien no cumple los requisitos", async () => {
+      for (const uid of ["tech", "collab", "requester"]) await override(uid, { view: true, manage: true });
+      await assertFails(setDoc(doc(auth("tech"), "certificateSigners", "ov-4"), signer()));
+      await assertFails(setDoc(doc(auth("collab"), "certificateSigners", "ov-5"), signer()));
+      await assertFails(upload("tech", "t.png"));
+      await assertFails(upload("collab", "c.png"));
+    });
+
+    it("el administrador no depende de overrides y conserva activar y borrar", async () => {
+      await override("admin", { view: false, manage: false });
+      await assertSucceeds(setDoc(doc(auth("admin"), "certificateSigners", "ov-6"), signer()));
+      await assertSucceeds(upload("admin", "a.png"));
+      await assertSucceeds(updateDoc(doc(auth("admin"), "certificateSigners", "ov-6"), { active: false }));
+    });
+
+    it("las concesiones y la auditoria solo se escriben desde backend", async () => {
+      await override("printer", { manage: false });
+      await assertSucceeds(getDoc(doc(auth("printer"), "printshopSignaturePermissions", "printer")));
+      await assertFails(getDoc(doc(auth("printer"), "printshopSignaturePermissions", "admin")));
+      await assertSucceeds(getDoc(doc(auth("admin"), "printshopSignaturePermissions", "printer")));
+      await assertFails(setDoc(doc(auth("admin"), "printshopSignaturePermissions", "printer"), { permissions: { manage: true } }));
+      await assertFails(setDoc(doc(auth("printer"), "printshopSignaturePermissions", "printer"), { permissions: { manage: true } }));
+      await assertFails(deleteDoc(doc(auth("printer"), "printshopSignaturePermissions", "printer")));
+      await assertFails(getDocs(collection(auth("printer"), "printshopSignaturePermissions")));
+      await assertFails(getDoc(doc(auth("admin"), "accessCenterAudit", "x")));
+      await assertFails(setDoc(doc(auth("admin"), "accessCenterAudit", "x"), { key: "a" }));
+    });
   });
 
   it("no expone reception_manager en la proyeccion publica", async () => {
@@ -2347,6 +2566,65 @@ describe("configuracion de Nube AES", () => {
   });
 });
 
+describe("Centro de Accesos: altas del catálogo de Imprenta", () => {
+  it("permite heredar altas, revocarlas directamente y restaurarlas sin elevar perfiles", async () => {
+    const printer = auth("printer");
+    const product = (db, id) => doc(db, "printProducts", id);
+    const override = (uid, enabled) => testEnv.withSecurityRulesDisabled(context =>
+      setDoc(doc(context.firestore(), "printCatalogCreationPermissions", uid), { permissions: { submit: enabled } }));
+    await assertSucceeds(setDoc(product(printer, "alta-previa"), validPrintProduct("printer")));
+    await override("printer", false);
+    await assertFails(setDoc(product(printer, "alta-denegada"), validPrintProduct("printer")));
+    await assertSucceeds(getDoc(product(printer, "alta-previa")));
+    await override("printer", true);
+    await assertSucceeds(setDoc(product(printer, "alta-restaurada"), validPrintProduct("printer")));
+    await override("collab", true);
+    await assertFails(setDoc(product(auth("collab"), "alta-ajena"), validPrintProduct("collab")));
+  });
+});
+
+describe("Centro de Accesos: envío de mensajes y revisiones técnicas", () => {
+  const grant = (collection, uid, enabled) => testEnv.withSecurityRulesDisabled(context =>
+    setDoc(doc(context.firestore(), collection, uid), { permissions: { submit: enabled } }));
+
+  it("revoca el envío directo y departamental y conserva las conversaciones anteriores", async () => {
+    const direct = id => doc(auth("collab"), "internalMessages", id);
+    const department = id => doc(auth("deptmember"), "departmentMessages", id);
+    const uploadDirect = id => storageAuth("collab").ref(`dashboard/internalMessages/collab/requester/${id}/file.png`)
+      .putString("image", "raw", { contentType: "image/png" });
+    const uploadDepartment = id => storageAuth("deptmember").ref(`dashboard/departmentMessages/dept-ops/deptmember/${id}/file.png`)
+      .putString("image", "raw", { contentType: "image/png", customMetadata: { uploadedBy: "deptmember" } });
+    await assertSucceeds(setDoc(direct("historico"), validInternalMessage()));
+    await assertSucceeds(setDoc(department("historico"), validDepartmentMessage()));
+    await assertSucceeds(uploadDirect("antes"));
+    await assertSucceeds(uploadDepartment("antes"));
+    await grant("messageSubmissionPermissions", "collab", false);
+    await grant("messageSubmissionPermissions", "deptmember", false);
+    await assertFails(setDoc(direct("denegado"), validInternalMessage()));
+    await assertFails(setDoc(department("denegado"), validDepartmentMessage()));
+    await assertFails(uploadDirect("denegado"));
+    await assertFails(uploadDepartment("denegado"));
+    await assertSucceeds(getDoc(direct("historico")));
+    await assertSucceeds(getDoc(department("historico")));
+    await grant("messageSubmissionPermissions", "collab", true);
+    await assertSucceeds(setDoc(direct("restaurado"), validInternalMessage()));
+    await assertSucceeds(uploadDirect("restaurado"));
+  });
+
+  it("restringe registros nuevos de revisión técnica sin dar acceso a otros perfiles", async () => {
+    const review = (uid, id) => doc(auth(uid), "technicalLocationReviews", id);
+    const payload = { locationId: "qa-lab", locationName: "Laboratorio QA" };
+    await assertSucceeds(setDoc(review("tech", "historica"), payload));
+    await grant("technicalReviewPermissions", "tech", false);
+    await assertFails(setDoc(review("tech", "denegada"), payload));
+    await assertSucceeds(getDoc(review("tech", "historica")));
+    await grant("technicalReviewPermissions", "collab", true);
+    await assertFails(setDoc(review("collab", "ajena"), payload));
+    await grant("technicalReviewPermissions", "tech", true);
+    await assertSucceeds(setDoc(review("tech", "restaurada"), payload));
+  });
+});
+
 describe("mensajeria departamental", () => {
   it("permite a un miembro del departamento enviar mensaje", async () => {
     await assertSucceeds(
@@ -2647,6 +2925,43 @@ describe("editor editorial", () => {
     await assertSucceeds(getDoc(doc(auth("deptmember"), "editorialProjects", "editorial-perms")));
   });
 
+  it("Centro de Accesos: lector, comentarista y editor se aplican igual en comentarios, plantillas, recursos y metadatos", async () => {
+    const levels = ["editorialProjects", "editorial-levels"];
+    const comment = (uid) => doc(auth(uid), ...levels, "documents", "doc-1", "comments", `c-${uid}`);
+    // comentarios: lector bloqueado; comentarista, editor y heredado permitidos
+    await assertFails(setDoc(comment("collab"), { text: "x" }));
+    for (const uid of ["deptmember", "tech", "material"]) await assertSucceeds(setDoc(comment(uid), { text: "x" }));
+    // contenido: solo editor explícito y heredado
+    const page = (uid) => doc(auth(uid), ...levels, "documents", "doc-1", "pages", `p-${uid}`);
+    await assertFails(setDoc(page("collab"), { name: "P", number: 1, position: 0 }));
+    await assertFails(setDoc(page("deptmember"), { name: "P", number: 1, position: 0 }));
+    for (const uid of ["tech", "material"]) await assertSucceeds(setDoc(page(uid), { name: "P", number: 1, position: 0 }));
+    // recursos del proyecto (editorialAssets) y plantillas de proyecto
+    const asset = (uid) => doc(auth(uid), "editorialAssets", `a-${uid}`);
+    const assetData = (uid) => ({ projectId: "editorial-levels", ownerUid: uid, name: "Imagen" });
+    await assertFails(setDoc(asset("collab"), assetData("collab")));
+    await assertFails(setDoc(asset("deptmember"), assetData("deptmember")));
+    for (const uid of ["tech", "material"]) await assertSucceeds(setDoc(asset(uid), assetData(uid)));
+    await assertFails(setDoc(doc(auth("deptmember"), "editorialTemplates", "t-comm"), { name: "T", visibility: "project", projectId: "editorial-levels", ownerUid: "deptmember" }));
+    await assertSucceeds(setDoc(doc(auth("tech"), "editorialTemplates", "t-edit"), { name: "T", visibility: "project", projectId: "editorial-levels", ownerUid: "tech" }));
+    await assertFails(updateDoc(doc(auth("collab"), "editorialTemplates", "levels-template"), { name: "Cambiada" }));
+    // metadatos del proyecto: lector y comentarista no los cambian; editor sí
+    await assertFails(updateDoc(doc(auth("collab"), ...levels), { name: "Otro", updatedAt: Timestamp.now() }));
+    await assertFails(updateDoc(doc(auth("deptmember"), ...levels), { name: "Otro", updatedAt: Timestamp.now() }));
+    await assertSucceeds(updateDoc(doc(auth("tech"), ...levels), { name: "Otro", updatedAt: Timestamp.now() }));
+    await assertSucceeds(updateDoc(doc(auth("material"), ...levels), { name: "Otro", updatedAt: Timestamp.now() }));
+    // lectura intacta para todos; propietario y administrador no dependen de la ACL
+    for (const uid of ["collab", "deptmember", "tech", "material", "requester", "admin"]) await assertSucceeds(getDoc(doc(auth(uid), ...levels)));
+    await assertSucceeds(setDoc(comment("requester"), { text: "x" }));
+    await assertSucceeds(setDoc(page("admin"), { name: "P", number: 1, position: 0 }));
+    // la ACL no la puede cambiar un colaborador, ni siquiera el editor
+    await assertFails(updateDoc(doc(auth("tech"), ...levels), { editorialPermissions: { users: { tech: "manager" } }, updatedAt: Timestamp.now() }));
+    await assertFails(updateDoc(doc(auth("requester"), ...levels), { centralEditorialRestrictions: {}, updatedAt: Timestamp.now() }));
+    await assertSucceeds(updateDoc(doc(auth("deptmember"), "editorialProjects", "editorial-perms"), { name: "Nivel histórico", updatedAt: Timestamp.now() }));
+    await assertSucceeds(updateDoc(doc(auth("requester"), ...levels), { editorialPermissions: { users: { collab: "content_editor" } }, updatedAt: Timestamp.now() }));
+    await assertSucceeds(setDoc(page("collab"), { name: "P", number: 1, position: 0 }));
+  });
+
   it("protege secciones editoriales por membresía del proyecto", async () => {
     const sectionRef = doc(auth("collab"), "editorialProjects", "editorial-owned", "documents", "doc-1", "sections", "section-1");
     await assertSucceeds(setDoc(sectionRef, {
@@ -2911,6 +3226,24 @@ describe("storage", () => {
       storageAuth("collab").ref("editorial/editorial-owned/fonts/collab/falsa.exe")
         .putString("code", "raw", { contentType: "font/ttf" })
     );
+  });
+
+  it("Centro de Accesos: Storage editorial respeta lector, comentarista y editor", async () => {
+    const png = { contentType: "image/png" };
+    for (const uid of ["collab", "deptmember"]) {
+      await assertFails(storageAuth(uid).ref(`editorial/editorial-levels/images/${uid}/n.png`).putString("image", "raw", png));
+    }
+    for (const uid of ["tech", "material", "requester"]) {
+      await assertSucceeds(storageAuth(uid).ref(`editorial/editorial-levels/images/${uid}/n.png`).putString("image", "raw", png));
+    }
+    // un lector no puede borrar archivos que subió antes de ser degradado, pero sí leerlos
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await context.storage().ref("editorial/editorial-levels/images/collab/previo.png").putString("image", "raw", png);
+    });
+    await assertSucceeds(storageAuth("collab").ref("editorial/editorial-levels/images/collab/previo.png").getDownloadURL());
+    await assertFails(storageAuth("collab").ref("editorial/editorial-levels/images/collab/previo.png").delete());
+    // imágenes de plantillas de proyecto
+    await assertFails(storageAuth("collab").ref("editorialTemplates/levels-template/collab/t.png").putString("image", "raw", png));
   });
 
   it("protege recursos editoriales por membresía y tipo de archivo", async () => {

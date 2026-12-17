@@ -25,7 +25,7 @@ test("Functions rechazan operaciones directas sin el permiso específico", async
   await assert.rejects(preview(request), { code: "permission-denied" });
 });
 test("gestionar permisos no concede administración global y escritura valida campos", async () => {
-  const saved = []; const db = { collection: name => ({ doc: uid => ({ get: async () => ({ exists: true, data: () => ({ role: "collaborator" }) }), set: async value => saved.push([name, uid, value]) }) }) };
+  const saved = []; const db = { collection: name => ({ doc: uid => ({ name, uid }) }), runTransaction: operation => operation({ get: async ref => ({ exists: ref.name === "users" || ref.uid === "manager", data: () => ref.name === "users" ? { role: "collaborator", active: true } : ref.uid === "manager" ? { permissions: { access: true, managePermissions: true } } : undefined }), set: (ref, value) => saved.push([ref.name, ref.uid, value]), create: () => {} }) };
   const handlers = createPermissionHandlers({ db, getProfile: async () => grant(["managePermissions"]), timestamp: () => "now" });
   await handlers.save({ auth: { uid: "manager" }, data: { uid: "editor", permissions: { access: true, uploadMaterial: true } } });
   assert.equal(saved[0][0], "activeClassroomPermissions"); assert.equal(saved[0][2].permissions.publishVersions, false);

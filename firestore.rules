@@ -420,8 +420,18 @@ service cloud.firestore {
       return canAccessEditorialProjectData(editorialProjectData(projectId));
     }
 
+    function centralEditorialWriteAllowed(data) {
+      let uid = request.auth.uid;
+      return data.get("centralEditorialRestrictions", {}).get(uid, false) != true
+        || (
+          data.get("editorialPermissions", {}).get("users", {}).get(uid, "") != "viewer"
+          && data.get("editorialPermissions", {}).get("users", {}).get(uid, "") != "commenter"
+        );
+    }
+
     function canEditEditorialProject(projectId) {
-      return canAccessEditorialProject(projectId);
+      return canAccessEditorialProject(projectId)
+        && (isEditorialOwnerOrAdmin(projectId) || centralEditorialWriteAllowed(editorialProjectData(projectId)));
     }
 
     function canCreateEditorialProjectChild(projectId) {
@@ -449,7 +459,7 @@ service cloud.firestore {
     // viewer ni commenter (sin nivel explícito = editor de contenido por
     // compatibilidad con Fases 1–6).
     function canEditEditorialContent(projectId) {
-      return canEditEditorialProject(projectId)
+      return canAccessEditorialProject(projectId)
         && (
           isEditorialOwnerOrAdmin(projectId)
           || (editorialUserLevel(projectId) != "viewer" && editorialUserLevel(projectId) != "commenter")
@@ -651,6 +661,19 @@ service cloud.firestore {
       ))
           )
         );
+    }
+
+    // Centro de Accesos · Firmas. Sin documento rigen los permisos históricos. El documento solo
+    // restringe a quien ya cumple canCreatePrintProduct(): jamás concede. "manage" requiere "view".
+    function signatureOverridePermissions(uid) {
+      let path = /databases/$(database)/documents/printshopSignaturePermissions/$(uid);
+      return exists(path) ? get(path).data.get("permissions", {}) : {};
+    }
+
+    function signatureManageNotRestricted() {
+      let overridePermissions = signatureOverridePermissions(request.auth.uid);
+      return overridePermissions.get("view", true) != false
+        && overridePermissions.get("manage", true) != false;
     }
 
     function projectPath(projectId) {
@@ -2811,6 +2834,17 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // Centro de Accesos: las concesiones y la auditoría solo se escriben con los callables de drive/.
+    match /printshopSignaturePermissions/{uid} {
+      allow get: if hasProfile() && (uid == request.auth.uid || isAdmin());
+      allow list: if isAdmin();
+      allow write: if false;
+    }
+
+    match /accessCenterAudit/{entryId} {
+      allow read, write: if false;
+    }
+
     match /activeClassroomUnits/{unitId} {
       allow read: if canClassroom("access");
       allow write: if false;
@@ -2850,7 +2884,7 @@ service cloud.firestore {
           || resource.data.toUserId == request.auth.uid
         ));
 
-      allow create: if validInternalMessageCreate();
+      allow create: if validInternalMessageCreate() && canSubmitWorkspaceItem("messageSubmissionPermissions");
 
       allow update: if validInternalMessageReadUpdate();
 
@@ -2861,7 +2895,7 @@ service cloud.firestore {
     match /departmentMessages/{messageId} {
       allow get, list: if canReadDepartmentMessage();
 
-      allow create: if validDepartmentMessageCreate();
+      allow create: if validDepartmentMessageCreate() && canSubmitWorkspaceItem("messageSubmissionPermissions");
 
       allow update: if validDepartmentMessageReadUpdate();
 
@@ -2961,7 +2995,7 @@ service cloud.firestore {
       allow read: if (hasProfile()
         && resource.data.userId == request.auth.uid);
 
-      allow create: if validScheduleRequestCreate();
+      allow create: if validScheduleRequestCreate() && canSubmitWorkspaceItem("agendaSubmissionPermissions");
 
 
 
@@ -3030,6 +3064,7 @@ service cloud.firestore {
 
 
       allow create: if canCreatePrintProduct()
+        && canSubmitWorkspaceItem("printCatalogCreationPermissions")
         && validPrintProductData()
         && request.resource.data.createdByUid == request.auth.uid
         && request.resource.data.updatedByUid == request.auth.uid;
@@ -3142,10 +3177,14 @@ service cloud.firestore {
 
 
     match /certificateSigners/{signerId} {
-      allow get, list: if canAccessPrintshop();
+      allow get, list: if isAdmin() || (
+        canAccessPrintshop()
+        && signatureOverridePermissions(request.auth.uid).get("view", true) != false
+      );
       allow create: if validCertificateSignerData()
         && (isAdmin() || (
           canCreatePrintProduct()
+          && signatureManageNotRestricted()
           && request.resource.data.active == true
           && !request.resource.data.keys().hasAny([
             "deleted", "deletedAt", "deletedByUid", "deletedByName", "deletedByEmail"
@@ -3155,6 +3194,7 @@ service cloud.firestore {
           validCertificateSignerData()
           && (isAdmin() || (
             canCreatePrintProduct()
+            && signatureManageNotRestricted()
             && resource.data.get("deleted", false) != true
             && changesOnly(request.resource.data, resource.data, [
               "name", "role", "type", "campus", "notes", "signatureUrl", "signatureDataUrl",
@@ -3535,7 +3575,7 @@ service cloud.firestore {
     match /technicalLocationReviews/{reviewId} {
 
 
-      allow create: if validTechnicalLocationReviewCreate();
+      allow create: if validTechnicalLocationReviewCreate() && canSubmitWorkspaceItem("technicalReviewPermissions");
 
 
 
@@ -3635,6 +3675,16 @@ service cloud.firestore {
 
 
 
+    function canSubmitWorkspaceItem(collection) {
+      let grantPath = /databases/$(database)/documents/$(collection)/$(request.auth.uid);
+      return isAdmin() || !exists(grantPath) || get(grantPath).data.get("permissions", {}).get("submit", true) != false;
+    }
+
+    match /{submissionGrants}/{uid} {
+      allow get: if submissionGrants in ["ideaSubmissionPermissions", "bugReportSubmissionPermissions", "purchaseSubmissionPermissions", "agendaSubmissionPermissions", "messageSubmissionPermissions", "technicalReviewPermissions", "driveFolderCreationPermissions", "signageStatusPermissions", "printCatalogCreationPermissions", "materialCommentPermissions"]
+        && hasProfile() && request.auth.uid == uid;
+    }
+
     match /ideas/{ideaId} {
       allow get, list: if (isAdmin()
         || (
@@ -3642,7 +3692,7 @@ service cloud.firestore {
           && resource.data.createdByUid == request.auth.uid
         ));
 
-      allow create: if validIdeaCreate();
+      allow create: if validIdeaCreate() && canSubmitWorkspaceItem("ideaSubmissionPermissions");
 
       allow update: if (hasProfile()
         && resource.data.createdByUid == request.auth.uid
@@ -3682,7 +3732,7 @@ service cloud.firestore {
           && resource.data.reporterUid == request.auth.uid
         ));
 
-      allow create: if validBugReportCreate();
+      allow create: if validBugReportCreate() && canSubmitWorkspaceItem("bugReportSubmissionPermissions");
 
       allow update: if isAdmin()
         && request.resource.data.status is string
@@ -3704,7 +3754,7 @@ service cloud.firestore {
 
       allow list: if canReadPurchaseRequest();
 
-      allow create: if validPurchaseRequestCreate();
+      allow create: if validPurchaseRequestCreate() && canSubmitWorkspaceItem("purchaseSubmissionPermissions");
 
       allow update: if validPurchaseAdminUpdate()
         || validPurchaseRequesterCancel();
@@ -3868,14 +3918,17 @@ service cloud.firestore {
         && resource.data.ownerUid == request.auth.uid;
       allow list: if hasProfile()
         && request.auth.uid in resource.data.collaboratorUids;
-      allow create: if validEditorialProjectCreate();
+      allow create: if validEditorialProjectCreate()
+        && !request.resource.data.keys().hasAny(["centralEditorialRestrictions"]);
       allow update: if request.resource.data.ownerUid == resource.data.ownerUid
         && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.get("centralEditorialRestrictions", {}) == resource.data.get("centralEditorialRestrictions", {})
         && (
           isAdmin()
           || (hasProfile() && resource.data.ownerUid == request.auth.uid)
           || (
             (hasProfile() && matchesEditorialProjectCollaborator((resource.data)))
+            && centralEditorialWriteAllowed(resource.data)
             && changesOnly(request.resource.data, resource.data, [
               "name",
               "type",
@@ -3941,7 +3994,7 @@ service cloud.firestore {
 
         match /comments/{commentId} {
           allow read: if canAccessEditorialProject(projectId);
-          allow create, update, delete: if (canEditEditorialProject((projectId))
+          allow create, update, delete: if (canAccessEditorialProject((projectId))
         && (isEditorialOwnerOrAdmin((projectId)) || editorialUserLevel((projectId)) != "viewer"));
         }
 

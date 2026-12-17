@@ -3,6 +3,7 @@
 const { setGlobalOptions } = require("firebase-functions/v2");
 const { HttpsError, onCall, onRequest } = require("firebase-functions/v2/https");
 const admin = require("firebase-admin");
+const { FieldValue: AccessAuditFieldValue } = require("firebase-admin/firestore");
 const { Buffer } = require("buffer");
 const { randomUUID } = require("crypto");
 const { google } = require("googleapis");
@@ -1353,9 +1354,19 @@ async function getClassroomProfile(uid) {
   const grant = await admin.firestore().doc(`activeClassroomPermissions/${uid}`).get();
   return { ...profile, activeClassroomPermissions: grant.data()?.permissions || {} };
 }
-const classroomPermissions = createPermissionHandlers({ db: admin.firestore(), getProfile: getClassroomProfile, timestamp: () => admin.firestore.FieldValue.serverTimestamp() });
+const classroomPermissions = createPermissionHandlers({ db: admin.firestore(), getProfile: getClassroomProfile, timestamp: () => AccessAuditFieldValue.serverTimestamp() });
 exports.listActiveClassroomCollaborators = onCall(classroomPermissions.list);
 exports.setActiveClassroomPermissions = onCall(classroomPermissions.save);
+const accessCenter = require("./accessCenter").createAccessCenterHandlers({ db: admin.firestore(), getProfile: getUserProfile, timestamp: () => AccessAuditFieldValue.serverTimestamp(), logger: require("firebase-functions/logger") });
+exports.listAccessCenter = onCall(accessCenter.list);
+exports.listAccessCenterHistory = onCall(accessCenter.listHistory);
+exports.saveAccessCenter = onCall(accessCenter.save);
+const editorialAccess = require("./accessCenterEditorial").createEditorialAccessHandlers({ db: admin.firestore(), getProfile: getUserProfile, timestamp: () => AccessAuditFieldValue.serverTimestamp(), deleteField: () => AccessAuditFieldValue.delete(), logger: require("firebase-functions/logger") });
+exports.editorialAccessCenterList = onCall(editorialAccess.list);
+exports.editorialAccessCenterSave = onCall(editorialAccess.save);
+const projectAccess = require("./accessCenterProjects").createProjectAccessHandlers({ db: admin.firestore(), getProfile: getUserProfile, timestamp: () => AccessAuditFieldValue.serverTimestamp(), logger: require("firebase-functions/logger") });
+exports.projectAccessCenterList = onCall(projectAccess.list);
+exports.projectAccessCenterSave = onCall(projectAccess.save);
 exports.discardActiveClassroomUpload = onCall(require("./activeClassroomUploadCleanup").createUploadCleanup({ db: admin.firestore(), bucket: admin.storage().bucket(), getProfile: getClassroomProfile, timestamp: () => admin.firestore.FieldValue.serverTimestamp() }));
 async function assertClassroomDriveRead(profile, drive, fileId) {
   try { return await assertCanAccessDriveItem({ profile, drive, fileId, requireWrite: false }); }
@@ -1528,6 +1539,36 @@ exports.importDriveFileToActiveClassroom = onCall(
   })
 );
 
+exports.signageStatusList = onCall(async (request) => {
+  const uid = request.auth?.uid;
+  const profile = await getUserProfile(uid);
+  if (profile.active !== true || profile.archived === true || profile.deleted === true) {
+    throw new HttpsError("permission-denied", "Se requiere una cuenta activa.");
+  }
+  const db = admin.firestore();
+  if (!isAdmin(profile)) {
+    const grant = await db.collection("signageStatusPermissions").doc(uid).get();
+    if (grant.data()?.permissions?.view !== true) {
+      throw new HttpsError("permission-denied", "Tu perfil no tiene permiso para consultar pantallas.");
+    }
+  }
+  const result = await db.collection("digitalSignageDevices").limit(501).get();
+  return {
+    truncated: result.size > 500,
+    devices: result.docs.slice(0, 500).map((entry) => {
+      const device = entry.data();
+      const reported = Number(device.lastSeenMillis) || device.lastSeenAt?.toMillis?.() || 0;
+      return {
+        id: entry.id,
+        name: String(device.name || "Pantalla").slice(0, 120),
+        plantel: String(device.plantel || "").slice(0, 120),
+        active: device.active !== false,
+        lastSeenAt: Number.isFinite(reported) ? reported : 0,
+      };
+    }),
+  };
+});
+
 exports.driveListFolder = onCall(async (request) => {
   const uid = request.auth?.uid;
 
@@ -1599,10 +1640,19 @@ exports.driveGetStorageQuota = onCall(async (request) => {
   }
 });
 
+async function assertCanCreateDriveFolder(profile, uid) {
+  if (isAdmin(profile)) return;
+  const grant = await admin.firestore().collection("driveFolderCreationPermissions").doc(uid).get();
+  if (grant.data()?.permissions?.submit === false) {
+    throw new HttpsError("permission-denied", "Tu perfil no tiene permiso para crear carpetas.");
+  }
+}
+
 exports.driveCreateFolder = onCall(async (request) => {
   const uid = request.auth?.uid;
 
   const profile = await getUserProfile(uid);
+  await assertCanCreateDriveFolder(profile, uid);
   const drive = await getDriveClient();
   const parentId = await assertCanAccessDriveFolder({
     profile,
@@ -2380,6 +2430,7 @@ exports.driveCreatePrivateFolder = onCall(async (request) => {
   const uid = request.auth?.uid;
 
   const profile = await getUserProfile(uid);
+  await assertCanCreateDriveFolder(profile, uid);
   const drive = await getDriveClient();
   const privateRootId = await ensureUserPrivateRoot(profile);
   const requestedParentId = normalizeString(request.data?.parentId) || privateRootId;

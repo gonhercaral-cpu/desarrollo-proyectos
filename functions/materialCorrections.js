@@ -1710,6 +1710,12 @@ function createMaterialCorrectionHandlers({ db, bucket, FieldValue }) {
 
   const addMaterialCorrectionComment = onCall(callableOptions, async (request) => {
     const actor = await assertInternalActor(request, db);
+    if (!actor.isAdmin) {
+      const grant = await db.collection("materialCommentPermissions").doc(actor.uid).get();
+      if (grant.data()?.permissions?.submit === false) {
+        throw new HttpsError("permission-denied", "Tu perfil no tiene permiso para comentar correcciones.");
+      }
+    }
     const data = request.data || {};
     const reportId = sanitizeText(data.reportId, 160);
     const reference = db.collection(REPORTS_COLLECTION).doc(reportId);
