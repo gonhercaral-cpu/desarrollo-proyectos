@@ -19,6 +19,16 @@ Backend en `drive/` (codebase `drive`). Callables nuevos: `listAccessCenter` y `
 - Efectivo: `view` = acceso histórico a Imprenta ∧ `view ≠ false`; `manage` = `canCreatePrintProduct` histórico ∧ `manage ≠ false` ∧ `view` efectivo. La generación documental (Admin SDK) no se ve afectada. No se cambió qué perfiles cuentan como Imprenta (se copian los predicados de las reglas; `H-01…H-07` de la auditoría siguen abiertos).
 - Para el cliente: la concesión propia se observa con `onSnapshot` en `printshopSignaturePermissions/{uid}` (permitido a su dueño). Ausente = sin restricción.
 
+## Autorización editorial por proyecto
+
+El Editor Editorial guarda las excepciones por usuario en `editorialProjects/{id}.editorialPermissions.users`. Otorgar un nivel no sustituye la membresía del proyecto. El propietario también puede modificar la política localmente. Un adaptador central necesita identificar el proyecto en la solicitud, proteger propietario y administradores, y comprobar la concurrencia sobre la ACL compartida. Para auditar todas las ediciones, ambas interfaces deben pasar por la misma operación protegida.
+
+Las reglas distinguen lectura, comentarios, escritura y publicación. Algunos niveles que distingue la interfaz tienen privilegios equivalentes en Firestore y Storage. Antes de exponerlos por separado, las pruebas deben verificar el permiso efectivo en cada capa. La edición editorial sigue pendiente.
+
+## Consulta del historial
+
+`listAccessCenterHistory` consulta páginas de hasta 100 registros en orden descendente. Valida el rol global activo para cada página. Los filtros de fecha acotan la consulta y los de colaborador, administrador y módulo se aplican en el backend. Una página vacía puede traer un cursor válido si hay más registros en ese periodo.
+
 ## Garantías de `saveAccessCenter`
 
 Un solo `runTransaction`: revalida al admin, lee cada usuario (rechaza admins / inexistentes), compara `revision`, escribe concesiones y una fila de `accessCenterAudit` por cambio. Si algo falla no se escribe nada (`aborted` si la revisión cambió). Lote 1–25, claves desconocidas rechazadas, sin filas repetidas. Se registran (`firebase-functions/logger`) intentos denegados, rechazados y fallidos con uids y códigos, sin correos ni valores sensibles. `updated` cuenta las filas con cambios reales.

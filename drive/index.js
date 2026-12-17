@@ -1359,6 +1359,7 @@ exports.listActiveClassroomCollaborators = onCall(classroomPermissions.list);
 exports.setActiveClassroomPermissions = onCall(classroomPermissions.save);
 const accessCenter = require("./accessCenter").createAccessCenterHandlers({ db: admin.firestore(), getProfile: getUserProfile, timestamp: () => AccessAuditFieldValue.serverTimestamp(), logger: require("firebase-functions/logger") });
 exports.listAccessCenter = onCall(accessCenter.list);
+exports.listAccessCenterHistory = onCall(accessCenter.listHistory);
 exports.saveAccessCenter = onCall(accessCenter.save);
 exports.discardActiveClassroomUpload = onCall(require("./activeClassroomUploadCleanup").createUploadCleanup({ db: admin.firestore(), bucket: admin.storage().bucket(), getProfile: getClassroomProfile, timestamp: () => admin.firestore.FieldValue.serverTimestamp() }));
 async function assertClassroomDriveRead(profile, drive, fileId) {

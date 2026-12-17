@@ -33,6 +33,43 @@ function createAccessCenterHandlers({ db, getProfile, timestamp, logger = {}, ad
     return { id: adapter.id, label: adapter.label, description: adapter.description, mode: adapter.mode, ...(adapter.governance ? { governance: adapter.governance } : {}), permissions: adapter.permissions };
   }
 
+  function historyEntry(doc) {
+    const entry = doc.data();
+    return { id: doc.id, moduleId: entry.moduleId, uid: entry.uid, collaboratorName: entry.collaboratorName, actorUid: entry.actorUid, actorName: entry.actorName, key: entry.key, before: entry.before ?? null, after: entry.after ?? null, changedAt: toIso(entry.changedAt), origin: entry.origin, result: entry.result };
+  }
+
+  async function listHistory(request) {
+    await authorize(request, "history");
+    const data = request.data ?? {};
+    if (!isPlain(data) || !exactKeys(data, ["cursor", "filters"])) throw invalid("Consulta de historial inválida.");
+    const { cursor, filters = {} } = data;
+    if (!isPlain(filters) || !exactKeys(filters, ["uid", "moduleId", "actorUid", "since", "until"])) throw invalid("Filtros de historial inválidos.");
+    if (cursor != null && (typeof cursor !== "string" || !UID_PATTERN.test(cursor))) throw invalid("Página de historial inválida.");
+    for (const [key, value] of Object.entries(filters)) {
+      if (value == null || value === "") continue;
+      if (typeof value !== "string" || value.length > 128) throw invalid("Filtros de historial inválidos.");
+      if (["since", "until"].includes(key) && !Number.isFinite(Date.parse(value))) throw invalid("Periodo de historial inválido.");
+    }
+
+    const collection = db.collection(AUDIT_COLLECTION);
+    const since = filters.since ? new Date(filters.since) : null;
+    const until = filters.until ? new Date(filters.until) : null;
+    if (since && until && since > until) throw invalid("El inicio del periodo debe preceder al fin.");
+    let query = collection.orderBy("changedAt", "desc");
+    if (since) query = query.where("changedAt", ">=", since);
+    if (until) query = query.where("changedAt", "<=", until);
+    if (cursor) {
+      const previous = await collection.doc(cursor).get();
+      if (!previous.exists) throw invalid("La página ya no está disponible. Reinicia la consulta.");
+      query = query.startAfter(previous);
+    }
+    const page = (await query.limit(HISTORY_LIMIT + 1).get()).docs;
+    const history = page.slice(0, HISTORY_LIMIT).map(historyEntry).filter(entry =>
+      ["uid", "moduleId", "actorUid"].every(key => !filters[key] || entry[key] === filters[key])
+    );
+    return { history, nextCursor: page.length > HISTORY_LIMIT ? page[HISTORY_LIMIT - 1].id : null };
+  }
+
   async function list(request) {
     await authorize(request, "list");
     const [usersSnapshot, history] = await Promise.all([
@@ -52,10 +89,7 @@ function createAccessCenterHandlers({ db, getProfile, timestamp, logger = {}, ad
     return {
       modules: adapters.map(catalog),
       collaborators,
-      history: history.docs.map(doc => {
-        const entry = doc.data();
-        return { id: doc.id, moduleId: entry.moduleId, uid: entry.uid, collaboratorName: entry.collaboratorName, actorUid: entry.actorUid, actorName: entry.actorName, key: entry.key, before: entry.before ?? null, after: entry.after ?? null, changedAt: toIso(entry.changedAt), origin: entry.origin, result: entry.result };
-      }),
+      history: history.docs.map(historyEntry),
     };
   }
 
@@ -127,7 +161,7 @@ function createAccessCenterHandlers({ db, getProfile, timestamp, logger = {}, ad
     return { updated };
   }
 
-  return { list, save };
+  return { list, listHistory, save };
 }
 
 module.exports = { createAccessCenterHandlers, MAX_CHANGES };

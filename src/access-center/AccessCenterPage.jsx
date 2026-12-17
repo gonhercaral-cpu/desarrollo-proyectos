@@ -50,6 +50,9 @@ export default function AccessCenterPage({ currentUser, onDirtyChange }) {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState(null);
   const [notice, setNotice] = useState(null);
+  const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
+  const [historySummary, setHistorySummary] = useState(null);
+  const [historySeed, setHistorySeed] = useState({ uid: "all", nonce: 0 });
 
   const mountedRef = useRef(true);
 
@@ -62,6 +65,8 @@ export default function AccessCenterPage({ currentUser, onDirtyChange }) {
 
   const applyLoadedPayload = useCallback((payload) => {
     setData(payload);
+    setHistorySummary(null);
+    setHistoryRefreshKey((current) => current + 1);
     setSelectedModuleId((current) => {
       if (current && payload.modules.some((mod) => mod.id === current)) return current;
       return payload.modules[0]?.id || "";
@@ -70,6 +75,10 @@ export default function AccessCenterPage({ currentUser, onDirtyChange }) {
       if (current && payload.collaborators.some((user) => user.uid === current)) return current;
       return payload.collaborators[0]?.uid || "";
     });
+  }, []);
+
+  const handleHistorySummaryChange = useCallback((summary) => {
+    setHistorySummary(summary);
   }, []);
 
   const loadAccessCenterData = useCallback(async ({ isRefresh = false } = {}) => {
@@ -344,6 +353,14 @@ export default function AccessCenterPage({ currentUser, onDirtyChange }) {
     setActiveTab("collaborator");
   }
 
+  function openHistoryTab(uid = "all") {
+    setHistorySeed((current) => ({
+      uid: uid || "all",
+      nonce: current.nonce + 1,
+    }));
+    setActiveTab("history");
+  }
+
   if (!isAuthorizedAdmin) {
     return (
       <div className="acx-page">
@@ -400,7 +417,13 @@ export default function AccessCenterPage({ currentUser, onDirtyChange }) {
           let count = null;
           if (tab.id === "module") count = data.modules.length;
           if (tab.id === "collaborator") count = data.collaborators.length;
-          if (tab.id === "history") count = data.history.length;
+          if (tab.id === "history") {
+            count = historySummary
+              ? historySummary.hasMore
+                ? `${historySummary.count}+`
+                : historySummary.count
+              : data.history.length;
+          }
 
           return (
             <button
@@ -477,7 +500,7 @@ export default function AccessCenterPage({ currentUser, onDirtyChange }) {
               modulesById={modulesById}
               onOpenModule={openModuleTab}
               onOpenCollaborator={openCollaboratorTab}
-              onOpenHistory={() => setActiveTab("history")}
+              onOpenHistory={() => openHistoryTab("all")}
             />
           )}
 
@@ -508,16 +531,22 @@ export default function AccessCenterPage({ currentUser, onDirtyChange }) {
               onResetCell={handleResetCell}
               onResetModuleForCollaborator={handleResetModuleForCollaborator}
               onOpenModule={openModuleTab}
+              onOpenCollaboratorHistory={openHistoryTab}
             />
           )}
 
           {activeTab === "history" && (
             <HistoryTab
-              history={data.history}
+              key={historySeed.nonce}
               modules={data.modules}
               modulesById={modulesById}
+              collaborators={data.collaborators}
               collaboratorsByUid={collaboratorsByUid}
+              initialHistory={data.history}
+              initialUid={historySeed.uid}
+              refreshKey={historyRefreshKey}
               onOpenCollaborator={openCollaboratorTab}
+              onSummaryChange={handleHistorySummaryChange}
             />
           )}
         </>

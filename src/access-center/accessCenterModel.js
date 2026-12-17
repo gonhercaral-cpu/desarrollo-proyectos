@@ -632,3 +632,112 @@ export function normalizeSearchText(value) {
     .toLowerCase()
     .trim();
 }
+
+export function mergeHistoryPages(existing = [], incoming = []) {
+  const seen = new Set();
+  const merged = [];
+
+  existing.forEach((entry) => {
+    if (!entry || !entry.id || seen.has(entry.id)) return;
+    seen.add(entry.id);
+    merged.push(entry);
+  });
+
+  incoming.forEach((entry) => {
+    if (!entry || !entry.id || seen.has(entry.id)) return;
+    seen.add(entry.id);
+    merged.push(entry);
+  });
+
+  return merged;
+}
+
+export function buildHistoryDateBoundaryIso(dateValue, boundary = "start") {
+  const trimmed = typeof dateValue === "string" ? dateValue.trim() : "";
+  if (!trimmed) return "";
+
+  const dateOnlyMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (dateOnlyMatch) {
+    const year = Number(dateOnlyMatch[1]);
+    const month = Number(dateOnlyMatch[2]);
+    const day = Number(dateOnlyMatch[3]);
+    const date =
+      boundary === "end"
+        ? new Date(year, month - 1, day, 23, 59, 59, 999)
+        : new Date(year, month - 1, day, 0, 0, 0, 0);
+
+    if (
+      Number.isNaN(date.getTime()) ||
+      date.getFullYear() !== year ||
+      date.getMonth() !== month - 1 ||
+      date.getDate() !== day
+    ) {
+      return "";
+    }
+
+    return date.toISOString();
+  }
+
+  const parsed = Date.parse(trimmed);
+  if (!Number.isFinite(parsed)) return "";
+  return new Date(parsed).toISOString();
+}
+
+export function buildHistoryServiceFilters({
+  uid = "all",
+  moduleId = "all",
+  actorUid = "all",
+  sinceDate = "",
+  untilDate = "",
+} = {}) {
+  const filters = {};
+
+  if (typeof uid === "string" && uid.trim() && uid !== "all") {
+    filters.uid = uid.trim();
+  }
+
+  if (typeof moduleId === "string" && moduleId.trim() && moduleId !== "all") {
+    filters.moduleId = moduleId.trim();
+  }
+
+  if (typeof actorUid === "string" && actorUid.trim() && actorUid !== "all") {
+    filters.actorUid = actorUid.trim();
+  }
+
+  const sinceIso = buildHistoryDateBoundaryIso(sinceDate, "start");
+  const untilIso = buildHistoryDateBoundaryIso(untilDate, "end");
+
+  if (sinceDate.trim() && !sinceIso) {
+    return {
+      filters,
+      dateRangeError: "La fecha inicial seleccionada no es válida.",
+    };
+  }
+
+  if (untilDate.trim() && !untilIso) {
+    return {
+      filters,
+      dateRangeError: "La fecha final seleccionada no es válida.",
+    };
+  }
+
+  if (sinceIso) {
+    filters.since = sinceIso;
+  }
+
+  if (untilIso) {
+    filters.until = untilIso;
+  }
+
+  if (sinceIso && untilIso && Date.parse(sinceIso) > Date.parse(untilIso)) {
+    return {
+      filters,
+      dateRangeError: "La fecha inicial debe ser anterior o igual a la fecha final.",
+    };
+  }
+
+  return {
+    filters,
+    dateRangeError: "",
+  };
+}

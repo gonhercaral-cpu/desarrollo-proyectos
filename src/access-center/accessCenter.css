@@ -1970,6 +1970,106 @@
   flex-wrap: wrap;
 }
 
+.acx-history-filters {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.acx-history-filters-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.acx-history-filters-row select {
+  flex: 1 1 170px;
+  max-width: 260px;
+}
+
+.acx-date-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  padding: 0 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.acx-date-field input[type="date"] {
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  font-family: inherit;
+}
+
+.acx-table-shell.is-reloading {
+  opacity: 0.6;
+  pointer-events: none;
+  transition: opacity 0.16s ease;
+}
+
+.acx-history-empty-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+
+.acx-callout-actions.acx-history-empty-actions {
+  justify-content: flex-start;
+}
+
+.acx-history-inline-error {
+  width: min(560px, 100%);
+  text-align: left;
+  margin: 8px 0 4px;
+}
+
+.acx-history-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.acx-history-footer .acx-callout {
+  margin-bottom: 0;
+}
+
+.acx-history-footer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+}
+
+.acx-history-footer-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.acx-history-footer-meta small {
+  font-size: 12px;
+  font-weight: 500;
+}
+
 /* =========================================================
    BARRA STICKY DE BORRADOR Y MODAL DE CONFIRMACIÓN
 ========================================================= */
@@ -2460,6 +2560,10 @@ html[data-theme="dark"] .acx-draft-bar {
   border-color: rgba(96, 165, 250, 0.45);
 }
 
+html[data-theme="dark"] .acx-date-field input[type="date"] {
+  color-scheme: dark;
+}
+
 /* =========================================================
    RESPONSIVO
 ========================================================= */
@@ -2508,6 +2612,13 @@ html[data-theme="dark"] .acx-draft-bar {
   .acx-draft-bar-actions {
     width: 100%;
     justify-content: flex-end;
+  }
+
+  .acx-history-filters-row select,
+  .acx-date-field {
+    max-width: none;
+    width: 100%;
+    justify-content: space-between;
   }
 }
 

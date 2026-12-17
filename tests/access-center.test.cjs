@@ -284,3 +284,39 @@ test("el catálogo de Firmas está aplicado en reglas Firestore y Storage y la l
   assert.match(firestore, /match \/accessCenterAudit\/\{entryId\} \{\s+allow read, write: if false;/);
   for (const name of [...PRINTSHOP_EXACT, ...PRODUCTION_EXACT]) assert.ok(firestore.includes(`"${name}"`), name);
 });
+
+test("el historial exige autorización y pagina sin perder coincidencias después de una página vacía", async () => {
+  const seed = Object.fromEntries(Array.from({ length: 101 }, (_, i) => [`accessCenterAudit/event${i}`, {
+    uid: i === 0 ? "ana" : "otra", moduleId: "active-classroom", actorUid: "admin", changedAt: new Date(1000 * (i + 1)),
+  }]));
+  const env = setup({ ...seedUsers(), ...seed });
+  const originalCollection = env.db.collection;
+  env.db.collection = path => {
+    const collection = originalCollection(path);
+    if (path !== "accessCenterAudit") return collection;
+    return { ...collection, orderBy: () => {
+      let after = null;
+      const range = [];
+      const query = {
+        startAfter: ref => { after = ref.id; return query; },
+        where: (_, operator, bound) => { range.push([operator, bound]); return query; },
+        limit: limit => ({ get: async () => {
+          const { docs } = await collection.get();
+          const ordered = docs.sort((a, b) => b.data().changedAt - a.data().changedAt);
+          const start = after === null ? 0 : ordered.findIndex(doc => doc.id === after) + 1;
+          return { docs: ordered.slice(start).filter(doc => range.every(([operator, bound]) =>
+            operator === ">=" ? doc.data().changedAt >= bound : doc.data().changedAt <= bound
+          )).slice(0, limit) };
+        } }),
+      };
+      return query;
+    } };
+  };
+  const filters = { uid: "ana", moduleId: "active-classroom", actorUid: "admin", since: new Date(0).toISOString() };
+  await assert.rejects(env.handlers.listHistory(env.request({ filters }, "ana")), { code: "permission-denied" });
+  const first = await env.handlers.listHistory(env.request({ filters }));
+  assert.deepEqual(first, { history: [], nextCursor: "event1" });
+  const next = await env.handlers.listHistory(env.request({ cursor: first.nextCursor, filters }));
+  assert.deepEqual(next.history.map(entry => entry.id), ["event0"]);
+  assert.equal(next.nextCursor, null);
+});

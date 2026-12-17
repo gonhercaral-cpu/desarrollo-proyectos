@@ -29,6 +29,7 @@ export default function CollaboratorTab({
   onResetCell,
   onResetModuleForCollaborator,
   onOpenModule,
+  onOpenCollaboratorHistory,
 }) {
   const [searchTerm, setSearchTerm] = useState("");
   const [roleFilter, setRoleFilter] = useState("all");
@@ -472,6 +473,16 @@ export default function CollaboratorTab({
                   <h3>Historial reciente del colaborador</h3>
                   <p>Eventos auditados para {activeCollaborator.name}.</p>
                 </div>
+                {typeof onOpenCollaboratorHistory === "function" && (
+                  <button
+                    type="button"
+                    className="acx-btn acx-btn-ghost"
+                    onClick={() => onOpenCollaboratorHistory(activeCollaborator.uid)}
+                  >
+                    Ver historial completo
+                    <AccessCenterIcon name="arrowRight" size={15} />
+                  </button>
+                )}
               </header>
 
               {collaboratorHistory.length === 0 ? (

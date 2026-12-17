@@ -3,7 +3,10 @@ import { functions } from "../services/firebase";
 import { MAX_BATCH_ROWS } from "./accessCenterModel";
 
 const listAccessCenterCallable = httpsCallable(functions, "listAccessCenter");
+const listAccessCenterHistoryCallable = httpsCallable(functions, "listAccessCenterHistory");
 const saveAccessCenterCallable = httpsCallable(functions, "saveAccessCenter");
+
+const HISTORY_FILTER_KEYS = ["uid", "moduleId", "actorUid", "since", "until"];
 
 function asRecord(value) {
   return value && typeof value === "object" && !Array.isArray(value) ? value : {};
@@ -105,10 +108,10 @@ function normalizeCollaborator(raw) {
   };
 }
 
-function normalizeHistoryEntry(raw, index) {
+function normalizeHistoryEntry(raw, index, fallbackPrefix = "history") {
   const item = asRecord(raw);
   return {
-    id: asString(item.id) || `history-${index}`,
+    id: asString(item.id) || `${fallbackPrefix}-${index}`,
     moduleId: asString(item.moduleId, ""),
     uid: asString(item.uid, ""),
     collaboratorName: asString(item.collaboratorName) || asString(item.uid) || "Colaborador",
@@ -121,6 +124,21 @@ function normalizeHistoryEntry(raw, index) {
     origin: asString(item.origin, ""),
     result: asString(item.result, ""),
   };
+}
+
+function sanitizeHistoryFilters(rawFilters) {
+  const source = asRecord(rawFilters);
+  const clean = {};
+
+  HISTORY_FILTER_KEYS.forEach((key) => {
+    const value = source[key];
+    if (typeof value !== "string") return;
+    const trimmed = value.trim();
+    if (!trimmed) return;
+    clean[key] = trimmed;
+  });
+
+  return clean;
 }
 
 export async function fetchAccessCenter() {
@@ -140,7 +158,54 @@ export async function fetchAccessCenter() {
   return {
     modules: data.modules.map(normalizeModule).filter(Boolean),
     collaborators: data.collaborators.map(normalizeCollaborator).filter(Boolean),
-    history: data.history.map(normalizeHistoryEntry),
+    history: data.history.map((entry, index) => normalizeHistoryEntry(entry, index)),
+  };
+}
+
+export async function fetchAccessCenterHistory({ cursor, filters } = {}) {
+  const cleanFilters = sanitizeHistoryFilters(filters);
+  const requestPayload = { filters: cleanFilters };
+
+  if (typeof cursor === "string" && cursor.trim()) {
+    requestPayload.cursor = cursor.trim();
+  }
+
+  const response = await listAccessCenterHistoryCallable(requestPayload);
+  const data = asRecord(response?.data);
+
+  if (!Array.isArray(data.history)) {
+    const error = new Error(
+      "La respuesta de listAccessCenterHistory no cumple con el contrato esperado."
+    );
+    error.code = "invalid-response";
+    throw error;
+  }
+
+  if (
+    data.nextCursor !== undefined &&
+    data.nextCursor !== null &&
+    typeof data.nextCursor !== "string"
+  ) {
+    const error = new Error(
+      "La respuesta de listAccessCenterHistory devolvió un cursor de paginación inválido."
+    );
+    error.code = "invalid-response";
+    throw error;
+  }
+
+  const nextCursor =
+    typeof data.nextCursor === "string" && data.nextCursor.trim()
+      ? data.nextCursor.trim()
+      : null;
+  const fallbackPrefix = requestPayload.cursor
+    ? `history-${requestPayload.cursor}`
+    : "history-initial";
+
+  return {
+    history: data.history.map((entry, index) =>
+      normalizeHistoryEntry(entry, index, fallbackPrefix)
+    ),
+    nextCursor,
   };
 }
 
@@ -182,10 +247,15 @@ export async function commitAccessCenterChanges(changes) {
   };
 }
 
-export function classifyAccessCenterError(error, fallbackMessage = "Ocurrió un error al comunicarse con el servidor.") {
+export function classifyAccessCenterError(
+  error,
+  fallbackMessage = "Ocurrió un error al comunicarse con el servidor.",
+  options = {}
+) {
   const rawCode = String(error?.code || "").replace(/^functions\//, "").toLowerCase();
   const rawMessage = typeof error?.message === "string" ? error.message.trim() : "";
   const lowerMessage = rawMessage.toLowerCase();
+  const isHistoryContext = options?.context === "history";
 
   const isRevisionConflict =
     rawCode === "aborted" ||
@@ -226,12 +296,36 @@ export function classifyAccessCenterError(error, fallbackMessage = "Ocurrió un 
     };
   }
 
+  const isCursorExpired =
+    isHistoryContext &&
+    rawCode === "invalid-argument" &&
+    (lowerMessage.includes("página") ||
+      lowerMessage.includes("pagina") ||
+      lowerMessage.includes("cursor"));
+
+  if (isCursorExpired) {
+    return {
+      kind: "cursor-expired",
+      code: rawCode,
+      title: "Página de historial no disponible",
+      message:
+        rawMessage ||
+        "La posición de paginación ya no está disponible. Reinicia la consulta para continuar desde los registros más recientes.",
+    };
+  }
+
   if (rawCode === "invalid-argument" || rawCode === "failed-precondition") {
     return {
       kind: "validation",
       code: rawCode,
-      title: "Cambio rechazado por validación",
-      message: rawMessage || "El backend rechazó uno o más campos del lote enviado.",
+      title: isHistoryContext
+        ? "Consulta de historial rechazada"
+        : "Cambio rechazado por validación",
+      message:
+        rawMessage ||
+        (isHistoryContext
+          ? "El backend rechazó uno o más filtros o parámetros de paginación del historial."
+          : "El backend rechazó uno o más campos del lote enviado."),
     };
   }
 
@@ -242,7 +336,7 @@ export function classifyAccessCenterError(error, fallbackMessage = "Ocurrió un 
       title: "Servicio del Centro de Accesos no disponible",
       message:
         rawMessage ||
-        "No se pudo conectar con los callables listAccessCenter / saveAccessCenter. Verifica el despliegue o la conexión e intenta de nuevo.",
+        "No se pudo conectar con los callables listAccessCenter / listAccessCenterHistory / saveAccessCenter. Verifica el despliegue o la conexión e intenta de nuevo.",
     };
   }
 
