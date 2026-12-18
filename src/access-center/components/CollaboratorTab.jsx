@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import AccessCenterIcon from "./AccessCenterIcons";
+import { getAccessModuleIcon } from "./accessModuleIcons";
 import {
   formatAuditResultLabel,
   formatAuditResultTone,
@@ -35,6 +36,7 @@ export default function CollaboratorTab({
   const [roleFilter, setRoleFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
   const [onlyDirty, setOnlyDirty] = useState(false);
+  const [expandedModule, setExpandedModule] = useState(null);
 
   const filteredCollaborators = useMemo(() => {
     const term = normalizeSearchText(searchTerm);
@@ -169,6 +171,7 @@ export default function CollaboratorTab({
                   className={`acx-collab-list-item ${isSelected ? "is-selected" : ""}`}
                   onClick={() => onSelectUid(user.uid)}
                 >
+                  <span className="acx-directory-avatar md-icon"><AccessCenterIcon name="users" size={16} /></span>
                   <div className="acx-collab-list-top">
                     <strong>{user.name}</strong>
                     {dirtyCount > 0 && <span className="acx-count-badge">{dirtyCount}</span>}
@@ -261,7 +264,10 @@ export default function CollaboratorTab({
             </section>
 
             <div className="acx-collab-modules-stack">
-              {modules.map((mod) => {
+              <div className="acx-section-header">
+                <div><h2>Permisos por módulo</h2><p>Abre un módulo para consultar o editar sus permisos.</p></div>
+              </div>
+              {modules.map((mod, index) => {
                 const modEditable = isModuleEditable(mod, collaborators);
                 const rowEditable = isCollaboratorEditableInModule(activeCollaborator, mod);
                 const moduleState = getCollaboratorModuleState(activeCollaborator, mod.id);
@@ -274,12 +280,22 @@ export default function CollaboratorTab({
                   return state.editable && state.configured !== null;
                 });
 
+                const expanded = expandedModule === null ? index === 0 : expandedModule === mod.id;
+                const contentId = `acx-collab-module-${mod.id}`;
+
                 return (
                   <section key={mod.id} className="acx-section-card acx-collab-module-card">
                     <header className="acx-collab-module-head">
                       <div>
                         <div className="acx-matrix-title-row">
-                          <h3>{mod.label}</h3>
+                          <span className="md-icon"><AccessCenterIcon name={getAccessModuleIcon(mod.id)} /></span>
+                          <h3>
+                            <button type="button" className="acx-module-disclosure" aria-controls={contentId}
+                              aria-expanded={expanded} onClick={() => setExpandedModule(expanded ? "" : mod.id)}>
+                              {mod.label}<AccessCenterIcon name="arrowRight" size={14} />
+                            </button>
+                          </h3>
+                          <span className="acx-pill is-blue">{mod.permissions.length} permisos</span>
                           <span className={`acx-pill ${rowEditable ? "is-blue" : "is-amber"}`}>
                             <AccessCenterIcon name={rowEditable ? "shield" : "eye"} size={12} />
                             {rowEditable
@@ -294,8 +310,8 @@ export default function CollaboratorTab({
                             </span>
                           )}
                         </div>
-                        <p>{mod.description}</p>
-                        {moduleState.reason && (
+                        {expanded && <p>{mod.description}</p>}
+                        {expanded && moduleState.reason && (
                           <small className="acx-reason-line">{moduleState.reason}</small>
                         )}
                       </div>
@@ -326,6 +342,7 @@ export default function CollaboratorTab({
                       </div>
                     </header>
 
+                    <div id={contentId} hidden={!expanded}>
                     {mod.permissions.length === 0 ? (
                       <div className="acx-empty-box is-compact">
                         <p>
@@ -462,6 +479,7 @@ export default function CollaboratorTab({
                         ))}
                       </div>
                     )}
+                    </div>
                   </section>
                 );
               })}

@@ -517,7 +517,7 @@ export default function ProjectAccessTab({
     candidateMember.state !== "member";
 
   return (
-    <div className="acx-collaborator-layout">
+    <div className="acx-collaborator-layout acx-project-layout">
       <aside className="acx-section-card acx-collab-sidebar">
         <header className="acx-collab-sidebar-header acx-project-sidebar-head">
           <div>
@@ -617,6 +617,7 @@ export default function ProjectAccessTab({
                   className={`acx-collab-list-item ${isSelected ? "is-selected" : ""}`}
                   onClick={() => handleSelectProject(project.id)}
                 >
+                  <span className="acx-directory-avatar md-icon"><AccessCenterIcon name="folder" size={16} /></span>
                   <div className="acx-collab-list-top">
                     <strong>{project.title}</strong>
                   </div>

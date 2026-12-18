@@ -1,3 +1,4 @@
+import { KpiStrip } from "../../components/module-dashboard/ModuleDashboard";
 import { useEffect, useMemo, useRef, useState } from "react";
 import AccessCenterIcon from "./AccessCenterIcons";
 import {
@@ -392,7 +393,7 @@ export default function HistoryTab({
         <div>
           <h2>Historial de cambios y auditoría</h2>
           <p>
-            Bitácora persistente consultada desde el servidor con filtros y paginación progresiva.
+            Consulta la bitácora de cambios y revisa el detalle de cada registro.
           </p>
         </div>
 
@@ -410,6 +411,13 @@ export default function HistoryTab({
           {loadingInitial ? "Consultando..." : "Recargar historial"}
         </button>
       </header>
+
+      <KpiStrip Icon={AccessCenterIcon} label="Actividad de auditoría cargada" metrics={[
+        { label: "Registros cargados", value: loadedHistory.length, icon: "history", context: hasMore ? "Hay más registros disponibles" : "Consulta actual" },
+        { label: "Coincidencias", value: filteredHistory.length, icon: "search", tone: "green", context: "Según los filtros actuales" },
+        { label: "Módulos con actividad", value: new Set(loadedHistory.map((entry) => entry.moduleId).filter(Boolean)).size, icon: "layers", tone: "purple", context: "En los registros cargados" },
+        { label: "Responsables", value: new Set(loadedHistory.map((entry) => entry.actorUid).filter(Boolean)).size, icon: "users", tone: "amber", context: "En los registros cargados" },
+      ]} />
 
       <div className="acx-filters-bar acx-history-filters">
         <div className="acx-history-filters-row">

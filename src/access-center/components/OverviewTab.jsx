@@ -1,4 +1,6 @@
+import { DashboardPanel, KpiStrip } from "../../components/module-dashboard/ModuleDashboard";
 import AccessCenterIcon from "./AccessCenterIcons";
+import { getAccessModuleIcon } from "./accessModuleIcons";
 import {
   MAX_BATCH_ROWS,
   formatAuditResultLabel,
@@ -6,177 +8,92 @@ import {
   formatIsoDateTime,
   formatPermissionValueLabel,
   formatPermissionValueTone,
+  getRoleLabel,
+  normalizeRoleValue,
 } from "../accessCenterModel";
 
+const FEATURED = [
+  "active-classroom", "print-shop", "print-production",
+  "digital-signage", "projects",
+];
+
 export default function OverviewTab({
-  stats,
-  draftSummary,
-  history,
-  modulesById,
-  onOpenModule,
-  onOpenCollaborator,
-  onOpenHistory,
+  stats, collaborators, draftSummary, history, modulesById, onOpenModule,
+  onOpenCollaborator, onOpenHistory, onOpenModuleDirectory,
+  onOpenCollaboratorDirectory, onOpenProjects, onOpenEditorial,
 }) {
-  const recentHistory = history.slice(0, 6);
+  const recentHistory = history.slice(0, 4);
+  const featured = FEATURED.map((id) => stats.moduleCards.find((card) => card.module.id === id)).filter(Boolean);
+  const roleCounts = new Map();
+  for (const collaborator of collaborators) {
+    const role = normalizeRoleValue(collaborator.role);
+    roleCounts.set(role, (roleCounts.get(role) || 0) + 1);
+  }
+  const roles = Array.from(roleCounts.entries()).sort((a, b) => b[1] - a[1]);
+  let offset = 0;
+  const distribution = [];
+  for (const [index, [role, count]] of roles.entries()) {
+    const percentage = count / collaborators.length * 100;
+    const start = offset;
+    offset += percentage;
+    distribution.push({ role, count, percentage, color: `var(--acx-chart-${index % 5})`, start, end: offset });
+  }
+  const chartFill = distribution.map(({ color, start, end }) => `${color} ${start}% ${end}%`).join(", ");
+  const customized = collaborators.filter((person) =>
+    Object.values(person.modules || {}).some((module) =>
+      Object.values(module.permissions || {}).some(({ configured }) => typeof configured === "boolean")
+    )
+  ).length;
+  const metrics = [
+    { label: "Colaboradores", value: stats.totalCollaborators, icon: "users", context: `${stats.activeCollaborators} activos · ${stats.inactiveCollaborators} inactivos` },
+    { label: "Módulos editables", value: stats.editableModulesCount, icon: "shield", tone: "green", context: "Con administración central" },
+    { label: "Administradores", value: stats.adminCollaborators, icon: "lock", tone: "purple", context: "Perfiles protegidos" },
+    { label: "Perfiles personalizados", value: customized, icon: "check", tone: "amber", context: "Con permisos configurados" },
+    { label: "Módulos disponibles", value: stats.totalModules, icon: "layers", context: `${stats.readOnlyModulesCount} de solo consulta` },
+  ];
+  const quickActions = [
+    ["Por colaborador", "users", onOpenCollaboratorDirectory],
+    ["Por módulo", "table", onOpenModuleDirectory],
+    ["Desarrollo de Proyectos", "folder", onOpenProjects],
+    ["Editor Editorial", "book", onOpenEditorial],
+    ["Historial", "history", onOpenHistory],
+  ];
 
   return (
     <div className="acx-overview">
-      <section className="acx-kpi-grid" aria-label="Resumen general de accesos">
-        <article className="acx-kpi-card">
-          <span className="acx-kpi-icon is-blue">
-            <AccessCenterIcon name="users" size={22} />
-          </span>
-          <div className="acx-kpi-copy">
-            <span>Colaboradores</span>
-            <strong>{stats.totalCollaborators}</strong>
-            <small>
-              {stats.activeCollaborators} activos · {stats.adminCollaborators} administradores protegidos
-            </small>
-          </div>
-        </article>
-
-        <article className="acx-kpi-card">
-          <span className="acx-kpi-icon is-green">
-            <AccessCenterIcon name="shield" size={22} />
-          </span>
-          <div className="acx-kpi-copy">
-            <span>Módulos editables</span>
-            <strong>{stats.editableModulesCount}</strong>
-            <small>de {stats.totalModules} módulos auditados en catálogo</small>
-          </div>
-        </article>
-
-        <article className="acx-kpi-card">
-          <span className="acx-kpi-icon is-amber">
-            <AccessCenterIcon name="eye" size={22} />
-          </span>
-          <div className="acx-kpi-copy">
-            <span>Solo consulta</span>
-            <strong>{stats.readOnlyModulesCount}</strong>
-            <small>administrados por su módulo o sin adaptador editable</small>
-          </div>
-        </article>
-
-        <article className="acx-kpi-card">
-          <span className="acx-kpi-icon is-indigo">
-            <AccessCenterIcon name="history" size={22} />
-          </span>
-          <div className="acx-kpi-copy">
-            <span>Registros de auditoría</span>
-            <strong>{stats.historyCount}</strong>
-            <small>cambios e intentos registrados en backend</small>
-          </div>
-        </article>
-      </section>
-
-      <section className="acx-section-card">
+      <section className="acx-section-card acx-overview-summary">
         <header className="acx-section-header">
-          <div>
-            <h2>Módulos del sistema</h2>
-            <p>
-              Estado fiel calculado por el backend. Los módulos sin adaptador editable permanecen en modo solo consulta y las matrices locales siguen operando en su módulo.
-            </p>
-          </div>
+          <div><h2>Resumen general</h2><p>Estado actual de colaboradores, módulos y actividad.</p></div>
         </header>
-
-        {stats.moduleCards.length === 0 ? (
-          <div className="acx-empty-box">
-            <AccessCenterIcon name="layers" size={28} />
-            <h3>No hay módulos reportados</h3>
-            <p>El catálogo todavía no contiene módulos.</p>
-          </div>
-        ) : (
-          <div className="acx-module-grid">
-            {stats.moduleCards.map((card) => {
-              const { module } = card;
-              const pendingRows = draftSummary.rowsByModule[module.id] || 0;
-
-              return (
-                <article
-                  key={module.id}
-                  className={`acx-module-card ${card.editable ? "is-editable" : "is-readonly"}`}
-                >
-                  <div className="acx-module-card-top">
-                    <div className="acx-module-card-title">
-                      <h3>{module.label}</h3>
-                    </div>
-                    <div className="acx-module-badges">
-                      <span className={`acx-pill ${card.editable ? "is-blue" : "is-amber"}`}>
-                        <AccessCenterIcon name={card.editable ? "shield" : "eye"} size={13} />
-                        {card.editable
-                          ? "Editable"
-                          : module.managedByModule
-                            ? "Administrado por el módulo"
-                            : "Solo consulta"}
-                      </span>
-                      {pendingRows > 0 && (
-                        <span className="acx-pill is-draft">
-                          {pendingRows} {pendingRows === 1 ? "fila" : "filas"} en borrador
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  <p className="acx-module-description">
-                    {module.description || "Sin descripción registrada en el catálogo."}
-                  </p>
-
-                  {(module.reason || module.notice) && (
-                    <div className="acx-inline-note">
-                      <AccessCenterIcon name="info" size={14} />
-                      <span>{module.reason || module.notice}</span>
-                    </div>
-                  )}
-
-                  <dl className="acx-module-metrics">
-                    <div>
-                      <dt>Permisos</dt>
-                      <dd>{module.permissions.length}</dd>
-                    </div>
-                    <div>
-                      <dt>Con acceso</dt>
-                      <dd>{card.collaboratorsWithAccess ?? "—"}</dd>
-                    </div>
-                    <div>
-                      <dt>Overrides</dt>
-                      <dd>{card.customizedCollaborators}</dd>
-                    </div>
-                    <div>
-                      <dt>Protegidos</dt>
-                      <dd>{card.protectedCount + card.sensitiveCount}</dd>
-                    </div>
-                  </dl>
-
-                  <footer className="acx-module-card-footer">
-                    <button
-                      type="button"
-                      className={card.editable ? "acx-btn acx-btn-primary" : "acx-btn acx-btn-outline"}
-                      onClick={() => onOpenModule(module.id)}
-                    >
-                      {card.editable ? "Abrir matriz de permisos" : "Consultar matriz"}
-                      <AccessCenterIcon name="arrowRight" size={15} />
-                    </button>
-                  </footer>
-                </article>
-              );
-            })}
-          </div>
-        )}
+        <KpiStrip Icon={AccessCenterIcon} label="Resumen general de accesos" metrics={metrics} />
       </section>
 
       <div className="acx-overview-split">
-        <section className="acx-section-card">
-          <header className="acx-section-header">
-            <div>
-              <h2>Actividad reciente</h2>
-              <p>Últimos movimientos auditados de permisos.</p>
-            </div>
-            <button type="button" className="acx-btn acx-btn-ghost" onClick={onOpenHistory}>
-              Ver historial completo
-              <AccessCenterIcon name="arrowRight" size={15} />
+        <DashboardPanel Icon={AccessCenterIcon} icon="layers" title="Módulos del sistema"
+          description="Gestiona los permisos y accesos por módulo."
+          action={<button type="button" className="acx-btn acx-btn-outline" onClick={onOpenModuleDirectory}>Ver todos los módulos</button>}>
+          <div className="acx-overview-directory">
+            {featured.map(({ module, editable, collaboratorsWithAccess }) => {
+              const pending = draftSummary.rowsByModule[module.id] || 0;
+              const scope = module.id === "projects" ? "Edición por proyecto" : editable ? "Editable" : module.managedByModule ? "Gestionado en el módulo" : "Solo consulta";
+              return (
+                <button type="button" className="acx-directory-tile" key={module.id} onClick={module.id === "projects" ? onOpenProjects : () => onOpenModule(module.id)}>
+                  <span className="md-icon"><AccessCenterIcon name={getAccessModuleIcon(module.id)} /></span>
+                  <span><strong>{module.label}</strong><small>{collaboratorsWithAccess == null ? scope : `${collaboratorsWithAccess} con acceso · ${scope}`}{pending ? ` · ${pending} pendientes` : ""}</small></span>
+                  <AccessCenterIcon name="arrowRight" size={14} />
+                </button>
+              );
+            })}
+            <button type="button" className="acx-directory-tile" onClick={onOpenEditorial}>
+              <span className="md-icon"><AccessCenterIcon name="pen" /></span>
+              <span><strong>Editor Editorial</strong><small>Edición por proyecto</small></span>
+              <AccessCenterIcon name="arrowRight" size={14} />
             </button>
-          </header>
-
+          </div>
+        </DashboardPanel>
+        <DashboardPanel Icon={AccessCenterIcon} icon="history" title="Cambios recientes"
+          description="Últimos movimientos auditados de permisos."
+          action={<button type="button" className="acx-btn acx-btn-outline" onClick={onOpenHistory}>Ver historial completo</button>}>
           {recentHistory.length === 0 ? (
             <div className="acx-empty-box is-compact">
               <p>Todavía no hay eventos registrados en el historial.</p>
@@ -229,16 +146,38 @@ export default function OverviewTab({
               })}
             </div>
           )}
-        </section>
+        </DashboardPanel>
+      </div>
 
-        <aside className="acx-section-card acx-governance-card">
-          <header className="acx-section-header">
-            <div>
-              <h2>Reglas de gobierno activas</h2>
-              <p>Controles aplicados en esta interfaz y validados en backend.</p>
+      <div className="acx-overview-split">
+        <DashboardPanel Icon={AccessCenterIcon} icon="users" title="Distribución de colaboradores"
+          description="Colaboradores según su rol en el sistema.">
+          {distribution.length ? (
+            <div className="acx-distribution">
+              <div className="acx-distribution-chart" aria-hidden="true" style={{ background: `conic-gradient(${chartFill})` }}>
+                <span><strong>{collaborators.length}</strong>Colaboradores</span>
+              </div>
+              <ul>
+                {distribution.map(({ role, count, color, percentage }) => (
+                  <li key={role}><i style={{ background: color }} /><span>{getRoleLabel(role)}</span><strong>{count}</strong><span>{percentage.toLocaleString("es-MX", { maximumFractionDigits: 1 })} %</span></li>
+                ))}
+              </ul>
             </div>
-          </header>
+          ) : <div className="acx-empty-box is-compact">No hay colaboradores registrados.</div>}
+        </DashboardPanel>
+        <DashboardPanel Icon={AccessCenterIcon} icon="grid" title="Acciones rápidas">
+          <div className="acx-overview-quick">
+            {quickActions.map(([label, icon, action]) => (
+              <button type="button" className="acx-directory-tile" key={label} onClick={action}>
+                <AccessCenterIcon name={icon} size={21} /><strong>{label}</strong>
+              </button>
+            ))}
+          </div>
+        </DashboardPanel>
+      </div>
 
+      <details className="acx-section-card acx-overview-governance">
+        <summary>Reglas de edición y protección</summary>
           <ul className="acx-governance-list">
             <li>
               <AccessCenterIcon name="lock" size={16} />
@@ -277,8 +216,7 @@ export default function OverviewTab({
               </div>
             </li>
           </ul>
-        </aside>
-      </div>
+      </details>
     </div>
   );
 }
