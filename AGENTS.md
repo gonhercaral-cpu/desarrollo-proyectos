@@ -52,3 +52,15 @@ hay otro escritor activo, ejecuta tú mismo `python3 scripts/ai_auto.py recupera
 (o claude si eres Claude Code). No pidas al usuario un pase ni esperes al emisor.
 Sin ficha, reconstruye desde el diario y Git y crea la ficha antes de editar.
 Guarda avances semánticos tras cada hito, error, prueba o commit incluso sin hooks.
+
+## Relevo automático por cuota
+
+Si AI_SUPERVISADO=1 o recibes un contrato de etapa supervisada, ejecuta únicamente
+esa etapa. El supervisor gestiona la ficha, el preflight y las demás sesiones.
+No reasignes la tarea ni invoques otro agente o supervisor.
+
+Como principal, para desarrollo local autorizado a los tres proveedores, prepara
+la ficha depurada en un worktree de trabajo y ejecuta tú mismo
+`python3 scripts/relevo.py ID` antes de la implementación. Lee docs/continuidad.md.
+Mientras se ejecuta no edites ni reasignes. Revisa el resultado, pruebas y Git.
+Respeta restricciones de proveedor, privacidad, permisos y tareas de solo lectura.
