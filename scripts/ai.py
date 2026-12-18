@@ -29,9 +29,13 @@ USO = """uso: python3 scripts/ai.py <comando>
   ver ID                         ficha de la tarea
   verificar ID                   compara rama, HEAD, status y huella con lo guardado
   nueva ID agente recurso[,...]  crea tarea (agentes: codex claude agy)
-  guardar ID agente campo=valor  actualiza campos de la ficha
+  guardar ID agente campo=valor  actualiza ficha (interactiva=si o interactiva=turno para delegar)
   pasar ID agente destino        relevo (exige ficha completa)
   cerrar ID agente               cierra la tarea"""
+
+
+if __name__ == "__main__":
+    sys.modules["ai"] = sys.modules[__name__]
 
 
 class Error(Exception):
@@ -153,7 +157,19 @@ def captura():
             "cambios": len([x for x in por.split(b"\0") if x]), "huella": huella()}
 
 
-def propia(raiz, top, tid, agente):
+def ocupado(raiz, tid):
+    valida_id(tid)
+    with open(os.path.join(raiz, tid + ".lock"), "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
+
+
+def propia(raiz, top, tid, agente, supervisor=False):
+    if not supervisor and ocupado(raiz, tid):
+        raise Error("Supervisor activo. Espera antes de cambiar la ficha.")
     valida_agente(agente)
     t = cargar(raiz, tid)
     if t["estado"] != "abierta":
@@ -168,6 +184,8 @@ def propia(raiz, top, tid, agente):
 def cmd_estado(raiz, top):
     ab = abiertas(raiz)
     for t in ab:
+        if ocupado(raiz, t["id"]):
+            print("Supervisor activo:", t["id"])
         print("%s%-20s %-6s %s [%s] %s | %s" % ("*" if t["worktree"] == top else " ", t["id"], t["propietario"],
               t["rama"], ",".join(t["recursos"]), t["actualizada"][:16], t["ficha"]["siguiente"][:60] or "-"))
     if not ab:
@@ -221,7 +239,11 @@ def cmd_nueva(raiz, top, tid, agente, recursos):
 
 def cmd_guardar(raiz, top, tid, agente, *pares):
     cambios = {}
+    turno = "interactiva=turno" in pares
+    activar = turno or "interactiva=si" in pares
     for p in pares:
+        if p in ("interactiva=si", "interactiva=turno"):
+            continue
         campo, sep, valor = p.partition("=")
         if not sep or campo not in CAMPOS:
             raise Error("par inválido %r: usa campo=valor con campo en %s" % (p[:30], ", ".join(CAMPOS)))
@@ -232,9 +254,27 @@ def cmd_guardar(raiz, top, tid, agente, *pares):
     with bloqueo(raiz):
         t = propia(raiz, top, tid, agente)
         t["ficha"].update(cambios)
+        t["interactiva"] = activar
+        if activar:
+            from interactivo import pendiente
+            if os.getenv("AI_SUPERVISADO") or not pendiente(t):
+                raise Error("Se requiere tarea local autorizada en rama con solicitud y siguiente.")
+        if turno:
+            from ai_auto import read
+            rows = [r for r in read(os.path.join(raiz, "automatico"))
+                    if r["worktree"] == top and r["agente"] == agente
+                    and r["evento"] in ("UserPromptSubmit", "PostToolUse")]
+            if len(rows) != 1:
+                raise Error("Sesión no identificable. Usar despacho inmediato.")
+            t["sesion"] = rows[0]["id"]
+        else:
+            t.pop("sesion", None)
         t["base"] = captura()
         escribir(raiz, t, "guardar")
-    print("Guardado: %s." % ", ".join(cambios))
+    print("Guardado: %s." % ", ".join(cambios), flush=True)
+    if activar and not turno:
+        from interactivo import despachar
+        return despachar(raiz, top, t, esperar=True)
 
 
 def cmd_pasar(raiz, top, tid, agente, destino):
@@ -248,7 +288,7 @@ def cmd_pasar(raiz, top, tid, agente, destino):
             raise Error("ficha incompleta, faltan: " + ", ".join(faltan))
         if captura() != t["base"]:
             raise Error("Cambios posteriores al guardado. Revisa y guarda antes del pase.")
-        t.update(propietario=destino)
+        t.update(propietario=destino, interactiva=False)
         escribir(raiz, t, "pasar")
     print("Tarea %s pasada a %s." % (tid, destino))
 

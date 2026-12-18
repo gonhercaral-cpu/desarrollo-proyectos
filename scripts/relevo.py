@@ -123,7 +123,7 @@ def execute(agent, prompt):
 
 def update(root, top, tid, owner, new, note, snapshot, expected):
     with ai.bloqueo(root):
-        task = ai.propia(root, top, tid, owner)
+        task = ai.propia(root, top, tid, owner, supervisor=True)
         if ai.captura() != snapshot:
             raise ai.Error("Cambios concurrentes. Revisa antes de continuar.")
         if task.get("version") != expected:
@@ -138,14 +138,14 @@ def update(root, top, tid, owner, new, note, snapshot, expected):
         return task
 
 
-def supervise(root, top, tid, reserve, stages):
+def supervise(root, top, tid, reserve, stages, skip=False):
     task = ai.cargar(root, tid)
     owner = task["propietario"]
-    ai.propia(root, top, tid, owner)
+    ai.propia(root, top, tid, owner, supervisor=True)
     if task["rama"] == "main" or not task["ficha"]["solicitud"] or not task["ficha"]["siguiente"]:
         raise ai.Error("Usa rama de trabajo y guarda solicitud y siguiente.")
     snapshot = task["base"]
-    blocked = set()
+    blocked = {owner} if skip else set()
     last_start = {}
     cost = {}
     for _ in range(stages):
@@ -192,13 +192,24 @@ def main():
     parser.add_argument("id")
     parser.add_argument("--reserva", type=int, choices=range(101), metavar="0-100", default=15)
     parser.add_argument("--etapas", type=int, choices=range(1, 13), default=6)
+    parser.add_argument("--descriptor", type=int, help=argparse.SUPPRESS)
+    parser.add_argument("--version-ficha", type=int, help=argparse.SUPPRESS)
+    parser.add_argument("--omitir-titular", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if os.getenv("AI_SUPERVISADO"):
         raise ai.Error("No se admite supervisión recursiva.")
     root, top = ai.contexto()
     ai.valida_id(args.id)
     ai.privado(root)
-    with open(os.path.join(root, args.id + ".lock"), "a") as lock:
+    path = os.path.join(root, args.id + ".lock")
+    if args.descriptor is not None:
+        if not os.path.samestat(os.fstat(args.descriptor), os.stat(path)):
+            raise ai.Error("Bloqueo inválido.")
+        fcntl.flock(args.descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if ai.cargar(root, args.id)["version"] != args.version_ficha:
+            raise ai.Error("Ficha desactualizada.")
+        return supervise(root, top, args.id, args.reserva, args.etapas, args.omitir_titular)
+    with open(path, "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return supervise(root, top, args.id, args.reserva, args.etapas)
 

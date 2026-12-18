@@ -1,0 +1,18 @@
+{
+  "continuidad": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/ai_auto.py\" agy",
+        "timeout": 10
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/ai_auto.py\" agy",
+        "timeout": 10
+      }
+    ]
+  }
+}

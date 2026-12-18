@@ -49,7 +49,7 @@ el worktree incluso si hay cambios sin confirmar. Si hay ambigüedad pregunta po
 Al recibir «continúa», ejecuta también `python3 scripts/ai_auto.py ver`. Esa petición
 autoriza el relevo de la tarea interrumpida. En su worktree, tras verificar que no
 hay otro escritor activo, ejecuta tú mismo `python3 scripts/ai_auto.py recuperar ID codex`
-(o claude si eres Claude Code). No pidas al usuario un pase ni esperes al emisor.
+(o claude para Claude Code y agy para Antigravity). No pidas al usuario un pase ni esperes al emisor.
 Sin ficha, reconstruye desde el diario y Git y crea la ficha antes de editar.
 Guarda avances semánticos tras cada hito, error, prueba o commit incluso sin hooks.
 
@@ -59,8 +59,14 @@ Si AI_SUPERVISADO=1 o recibes un contrato de etapa supervisada, ejecuta únicame
 esa etapa. El supervisor gestiona la ficha, el preflight y las demás sesiones.
 No reasignes la tarea ni invoques otro agente o supervisor.
 
-Como principal, para desarrollo local autorizado a los tres proveedores, prepara
-la ficha depurada en un worktree de trabajo y ejecuta tú mismo
-`python3 scripts/relevo.py ID` antes de la implementación. Lee docs/continuidad.md.
-Mientras se ejecuta no edites ni reasignes. Revisa el resultado, pruebas y Git.
-Respeta restricciones de proveedor, privacidad, permisos y tareas de solo lectura.
+Para desarrollo local autorizado a los tres proveedores, crea la tarea en su
+worktree y añade `interactiva=si` al primer `python3 scripts/ai.py guardar`
+con solicitud depurada, alcance, restricciones y siguiente paso. Hazlo tú antes
+de implementar, sin pedir al usuario comandos ni un pase. El guardado arranca
+el supervisor y espera el resultado. No vuelvas a lanzarlo en paralelo.
+Si ya estás en el worktree y debes ceder al final de tu turno, usa en su lugar
+`interactiva=turno` en el último guardado y termina el turno sin más acciones.
+Si no hay hook o no se identifica la sesión, usa el modo inmediato.
+Consulta docs/continuidad.md. Respeta restricciones de proveedor, privacidad,
+permisos y tareas de solo lectura. No actives en consultas, pausas ni cancelaciones.
+Revisa la ficha, pruebas y Git antes de confirmar el resultado.
