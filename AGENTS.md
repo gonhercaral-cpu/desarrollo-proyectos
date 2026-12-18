@@ -46,4 +46,9 @@ Al añadir un módulo o una operación protegida, registrar su catálogo y su fu
 Antes de editar, ejecuta `python3 scripts/ai.py estado` y lee [el protocolo](docs/continuidad.md).
 Para continuar, selecciona la tarea por solicitud y responsable, consulta su ficha y verifica
 el worktree incluso si hay cambios sin confirmar. Si hay ambigüedad pregunta por el ID.
-Respeta el relevo explícito y guarda avances después de cada hito, error, prueba o commit.
+Al recibir «continúa», ejecuta también `python3 scripts/ai_auto.py ver`. Esa petición
+autoriza el relevo de la tarea interrumpida. En su worktree, tras verificar que no
+hay otro escritor activo, ejecuta tú mismo `python3 scripts/ai_auto.py recuperar ID codex`
+(o claude si eres Claude Code). No pidas al usuario un pase ni esperes al emisor.
+Sin ficha, reconstruye desde el diario y Git y crea la ficha antes de editar.
+Guarda avances semánticos tras cada hito, error, prueba o commit incluso sin hooks.
