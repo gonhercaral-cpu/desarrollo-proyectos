@@ -24,6 +24,7 @@ import EditorialAccessTab from "./components/EditorialAccessTab";
 import ProjectAccessTab from "./components/ProjectAccessTab";
 import HistoryTab from "./components/HistoryTab";
 import { ConfirmChangesModal, DraftStickyBar } from "./components/DraftBarAndConfirmModal";
+import "../components/module-dashboard/ModuleDashboard.css";
 import "./accessCenter.css";
 
 const TABS = [
@@ -398,26 +399,22 @@ export default function AccessCenterPage({ currentUser, onDirtyChange }) {
   }
 
   return (
-    <div className={`acx-page ${hasUnsavedDraft ? "has-draft-bar" : ""}`}>
-      <section className="printshop-topbar acx-topbar">
-        <div className="printshop-topbar-main">
-          <span className="printshop-topbar-module-icon acx-topbar-icon">
-            <AccessCenterIcon name="shield" size={26} />
+    <div className={`module-dashboard acx-page ${hasUnsavedDraft ? "has-draft-bar" : ""}`}>
+      <section className="acx-topbar" aria-labelledby="acx-title">
+        <div className="acx-title-lockup">
+          <span className="md-logo" aria-hidden="true">
+            <AccessCenterIcon name="shield" size={29} />
           </span>
-
-          <div className="printshop-topbar-copy">
-            <p className="printshop-kicker">ADMINISTRACIÓN</p>
-            <h1>Accesos y permisos</h1>
-            <p>
-              Administra y revisa los permisos del sistema.
-            </p>
+          <div>
+            <p className="acx-eyebrow">Administración</p>
+            <h1 id="acx-title">Accesos y permisos</h1>
+            <p>Administra y revisa los accesos, roles y permisos de todo el sistema.</p>
           </div>
         </div>
-
         <div className="acx-topbar-actions">
           <button
             type="button"
-            className="acx-btn acx-btn-topbar"
+            className="md-button acx-refresh-button"
             disabled={loading || refreshing || saving}
             onClick={handleRefreshClick}
           >
@@ -450,7 +447,7 @@ export default function AccessCenterPage({ currentUser, onDirtyChange }) {
             <button
               key={tab.id}
               type="button"
-              className={`acx-subnav-tab ${isActive ? "is-active" : ""}`}
+              className={`acx-subnav-tab ${isActive ? "is-active md-primary" : ""}`}
               aria-pressed={isActive}
               onClick={() => setActiveTab(tab.id)}
             >
@@ -516,6 +513,11 @@ export default function AccessCenterPage({ currentUser, onDirtyChange }) {
           {activeTab === "overview" && (
             <OverviewTab
               stats={stats}
+              collaborators={data.collaborators}
+              onOpenModuleDirectory={() => setActiveTab("module")}
+              onOpenCollaboratorDirectory={() => setActiveTab("collaborator")}
+              onOpenProjects={() => setActiveTab("projects")}
+              onOpenEditorial={() => setActiveTab("editorial")}
               draftSummary={draftSummary}
               history={data.history}
               modulesById={modulesById}

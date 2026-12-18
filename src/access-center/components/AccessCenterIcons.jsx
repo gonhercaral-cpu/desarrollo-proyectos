@@ -135,6 +135,16 @@ function renderIconPath(name) {
           <path d="M13 6l6 6-6 6" />
         </>
       );
+    case "printer":
+      return <><path d="M6 9V3h12v6M6 17H4a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-2"/><path d="M6 14h12v7H6zM17 12h1"/></>;
+    case "monitor":
+      return <><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v4M8 21h8"/></>;
+    case "pen":
+      return <><path d="m4 16 12-12a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4zM14 6l3 3"/></>;
+    case "messages":
+      return <path d="M20 16H8l-5 4V6a2 2 0 0 1 2-2h15a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1zM7 8h10M7 12h7"/>;
+    case "projects":
+      return <><rect x="9" y="2" width="6" height="5" rx="1"/><path d="M12 7v5m-7 5v-5h14v5"/><rect x="2" y="17" width="6" height="5" rx="1"/><rect x="16" y="17" width="6" height="5" rx="1"/></>;
     case "book":
       return (
         <>

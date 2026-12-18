@@ -760,6 +760,7 @@ export default function EditorialAccessTab({
                   className={`acx-collab-list-item ${isSelected ? "is-selected" : ""}`}
                   onClick={() => handleSelectProject(project.id)}
                 >
+                  <span className="acx-directory-avatar md-icon"><AccessCenterIcon name="book" size={16} /></span>
                   <div className="acx-collab-list-top">
                     <strong>{project.name}</strong>
                     {isSelected && pendingCount > 0 && (
@@ -871,22 +872,24 @@ export default function EditorialAccessTab({
                 <AccessCenterIcon name="info" size={16} />
                 <div className="acx-callout-grow">
                   <p>
-                    Solo se ofrecen los niveles cuya aplicación está verificada en Firestore y Storage.{" "}
                     <strong>Heredado</strong> equivale a <strong>Editor de contenido</strong> para colaboradores activos.
-                    La membresía del proyecto, los niveles por departamento y el control del propietario o administradores no se modifican aquí.
+                    Aquí se editan niveles individuales. La membresía, los niveles por departamento y los perfiles protegidos se gestionan en sus herramientas correspondientes.
                   </p>
                 </div>
               </div>
 
               {levels.length > 0 && (
                 <div className="acx-editorial-levels-strip" aria-label="Niveles expuestos por el backend">
+                  <h3>Niveles de acceso editorial</h3>
                   {levels.map((level) => (
                     <div key={level.value} className="acx-editorial-level-chip">
+                      <span className="md-icon"><AccessCenterIcon name={level.value === "viewer" ? "book" : level.value === "commenter" ? "messages" : "pen"} /></span>
                       <strong>{level.label}</strong>
                       <span>{describeCapabilityList(level.capabilities) || "Sin capacidades"}</span>
                     </div>
                   ))}
                   <div className="acx-editorial-level-chip is-inherited">
+                    <span className="md-icon"><AccessCenterIcon name="layers" /></span>
                     <strong>Heredado (quitar nivel)</strong>
                     <span>Equivale a Editor de contenido</span>
                   </div>

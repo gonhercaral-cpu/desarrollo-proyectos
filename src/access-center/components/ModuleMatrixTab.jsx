@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import AccessCenterIcon from "./AccessCenterIcons";
+import { getAccessModuleIcon } from "./accessModuleIcons";
 import {
   MAX_BATCH_ROWS,
   getCellDisplayState,
@@ -248,7 +249,11 @@ export default function ModuleMatrixTab({
 
   return (
     <div className="acx-matrix-view">
-      <div className="acx-module-selector">
+      <section className="acx-section-card acx-module-picker">
+        <header className="acx-section-header">
+          <div><h2>Módulos del sistema</h2><p>Gestiona los permisos de colaboradores por módulo.</p></div>
+        </header>
+        <div className="acx-module-selector">
         <div className="acx-editable-modules" role="tablist" aria-label="Módulos editables">
           {modules.filter((module) => isModuleEditable(module, collaborators)).map((module) => (
             <button
@@ -259,7 +264,9 @@ export default function ModuleMatrixTab({
               className={`acx-module-pill ${module.id === activeModule?.id ? "is-active" : ""}`}
               onClick={() => handleSelectModuleClick(module.id)}
             >
-              {module.label}
+              <span className="md-icon"><AccessCenterIcon name={getAccessModuleIcon(module.id)} size={17} /></span>
+              <span><strong>{module.label}</strong><small>{module.permissions.length} {module.permissions.length === 1 ? "permiso" : "permisos"}</small></span>
+              <AccessCenterIcon name="arrowRight" size={14} />
             </button>
           ))}
         </div>
@@ -274,13 +281,15 @@ export default function ModuleMatrixTab({
             <option key={module.id} value={module.id}>{module.label}</option>
           ))}
         </select>
-      </div>
+        </div>
+      </section>
 
       {activeModule && (
         <section className="acx-section-card acx-matrix-card">
           <header className="acx-matrix-header">
             <div>
               <div className="acx-matrix-title-row">
+                <span className="md-icon"><AccessCenterIcon name={getAccessModuleIcon(activeModule.id)} /></span>
                 <h2>{activeModule.label}</h2>
                 <span className={`acx-pill ${moduleEditable ? "is-blue" : "is-amber"}`}>
                   <AccessCenterIcon name={moduleEditable ? "shield" : "eye"} size={13} />
@@ -534,7 +543,8 @@ export default function ModuleMatrixTab({
             </div>
           ) : (
             <div className="acx-table-shell">
-              <div className="acx-table-scroll">
+              <p className="acx-table-overflow-note">Desplaza horizontalmente para ver todas las columnas.</p>
+              <div className="acx-table-scroll" tabIndex={0} role="region" aria-label="Matriz de permisos desplazable">
                 <table className="acx-matrix-table">
                   <thead>
                     <tr className="acx-head-groups">
