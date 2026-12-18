@@ -295,7 +295,7 @@ export default function CollaboratorTab({
                               {mod.label}<AccessCenterIcon name="arrowRight" size={14} />
                             </button>
                           </h3>
-                          <span className="acx-pill is-blue">{mod.permissions.length} permisos</span>
+                          <span className="acx-pill is-blue">{mod.permissions.length} {mod.permissions.length === 1 ? "permiso" : "permisos"}</span>
                           <span className={`acx-pill ${rowEditable ? "is-blue" : "is-amber"}`}>
                             <AccessCenterIcon name={rowEditable ? "shield" : "eye"} size={12} />
                             {rowEditable

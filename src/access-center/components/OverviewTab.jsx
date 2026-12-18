@@ -154,7 +154,7 @@ export default function OverviewTab({
           description="Colaboradores según su rol en el sistema.">
           {distribution.length ? (
             <div className="acx-distribution">
-              <div className="acx-distribution-chart" aria-hidden="true" style={{ background: `conic-gradient(${chartFill})` }}>
+              <div className="acx-distribution-chart" aria-hidden="true" style={{ backgroundImage: `radial-gradient(circle closest-side, var(--md-surface) 72%, transparent 73%), conic-gradient(${chartFill})` }}>
                 <span><strong>{collaborators.length}</strong>Colaboradores</span>
               </div>
               <ul>

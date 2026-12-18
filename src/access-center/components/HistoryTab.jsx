@@ -393,7 +393,7 @@ export default function HistoryTab({
         <div>
           <h2>Historial de cambios y auditoría</h2>
           <p>
-            Consulta la bitácora de cambios y revisa el detalle de cada registro.
+            Consulta los valores anteriores, los cambios aplicados y su resultado.
           </p>
         </div>
 
@@ -657,7 +657,8 @@ export default function HistoryTab({
           )}
 
           <div className={`acx-table-shell ${loadingInitial ? "is-reloading" : ""}`}>
-            <div className="acx-table-scroll">
+            <p className="acx-table-overflow-note">Desplaza horizontalmente para ver todas las columnas.</p>
+            <div className="acx-table-scroll" tabIndex={0} role="region" aria-label="Historial desplazable">
               <table className="acx-history-table">
                 <thead>
                   <tr>

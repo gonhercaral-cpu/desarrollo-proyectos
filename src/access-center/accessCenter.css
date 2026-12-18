@@ -2619,7 +2619,6 @@ html[data-theme="dark"] .acx-date-field input[type="date"] {
   height: 73%;
   text-align: center;
   border-radius: 50%;
-  background: var(--md-surface);
   color: var(--md-muted);
 }
 
@@ -2634,6 +2633,7 @@ html[data-theme="dark"] .acx-date-field input[type="date"] {
 .acx-page .acx-editable-modules { flex: 1; min-width: 0; overflow-x: auto; flex-wrap: nowrap; padding: 2px 2px 7px; }
 .acx-page .acx-module-pill { flex: 0 0 auto; min-height: 48px; padding: 7px 9px; text-align: left; background: var(--md-surface-muted); border-color: var(--md-border); }
 .acx-page .acx-module-pill.is-active { border-color: var(--md-accent); background: var(--md-blue-soft); color: var(--md-text); box-shadow: none; }
+.acx-page .acx-module-pill.is-active small { color: inherit; }
 .acx-module-pill small { display: block; margin-top: 2px; color: var(--md-muted); font-weight: 500; }
 .acx-page .acx-consult-modules { align-self: center; flex: 0 0 auto; width: auto; max-width: min(100%, 210px); }
 
@@ -2766,3 +2766,30 @@ html[data-theme="dark"] .acx-date-field input[type="date"] {
   .acx-editorial-level-chip > span:last-child { grid-column: 2; }
   .acx-overview-directory { grid-template-columns: minmax(0, 1fr); }
 }
+
+.acx-page :is(.acx-editorial-caps-grid, .acx-project-caps-grid) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.acx-page .acx-cap-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  color: var(--md-muted);
+  background: var(--md-neutral-soft);
+  white-space: nowrap;
+}
+.acx-page .acx-cap-chip.is-granted { color: var(--md-green); background: var(--md-green-soft); }
+.acx-page .acx-table-overflow-note {
+  margin: 0;
+  padding: 6px 10px;
+  color: var(--md-muted);
+  font-size: 11px;
+  background: var(--md-surface-muted);
+  border-bottom: 1px solid var(--md-border);
+}
+.acx-page .acx-table-scroll:focus-visible { outline: 2px solid var(--md-accent); outline-offset: -2px; }
+html[data-theme="dark"] .acx-page .acx-date-field input[type="date"] { background: transparent !important; }

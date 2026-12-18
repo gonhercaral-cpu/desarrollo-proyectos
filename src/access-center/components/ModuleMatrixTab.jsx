@@ -265,7 +265,7 @@ export default function ModuleMatrixTab({
               onClick={() => handleSelectModuleClick(module.id)}
             >
               <span className="md-icon"><AccessCenterIcon name={getAccessModuleIcon(module.id)} size={17} /></span>
-              <span><strong>{module.label}</strong><small>{module.permissions.length} permisos</small></span>
+              <span><strong>{module.label}</strong><small>{module.permissions.length} {module.permissions.length === 1 ? "permiso" : "permisos"}</small></span>
               <AccessCenterIcon name="arrowRight" size={14} />
             </button>
           ))}
@@ -543,7 +543,8 @@ export default function ModuleMatrixTab({
             </div>
           ) : (
             <div className="acx-table-shell">
-              <div className="acx-table-scroll">
+              <p className="acx-table-overflow-note">Desplaza horizontalmente para ver todas las columnas.</p>
+              <div className="acx-table-scroll" tabIndex={0} role="region" aria-label="Matriz de permisos desplazable">
                 <table className="acx-matrix-table">
                   <thead>
                     <tr className="acx-head-groups">
