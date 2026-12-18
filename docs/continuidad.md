@@ -112,3 +112,39 @@ Ocho casos aprobados en la integración inicial. Los tests usan repositorios tem
 | 6 | Claude identificó la regla de inicio de AGENTS.md en la prueba aislada. El repositorio sintético omitía la guía y el remoto. |
 | 8 | Cada principal usó la CLI local por separado. No se requiere una llamada a un proveedor para consultar o actualizar fichas. |
 | 10 | Revisión del diff limitada a instrucciones, guía, script y pruebas. Sin validación integral de aplicaciones ni producción. |
+
+## Supervisor de cuota
+
+Antes de empezar, completa la ficha con el alcance autorizado, los archivos y el
+siguiente paso. Solo admite ramas de trabajo. Desde la raíz de ese árbol ejecuta
+`python3 scripts/relevo.py ID`. La ficha depurada se entrega al proveedor elegido.
+No uses este modo si contiene datos privados o si el alcance no permite compartir
+el trabajo entre los tres proveedores. Antigravity recibe el contrato por argumento
+local visible a procesos con acceso a la línea de comandos.
+
+Usa el menor porcentaje restante informado por las ventanas del proveedor.
+Codex usa account/rateLimits/read. Claude requiere una consulta mínima de modelo
+que consume cuota para recibir rate_limit_event. Antigravity usa agy usage --json
+y la familia Gemini. Las cifras no son equivalentes entre proveedores.
+Reserva 15 puntos por defecto más el mayor descenso observado entre etapas
+del mismo agente durante la ejecución. El primer paso solo usa la reserva.
+Para trabajo grande aumenta --reserva 30. No predice con certeza el coste.
+
+Orden de preferencia por titular:
+- Codex → Claude → Antigravity
+- Claude → Codex → Antigravity
+- Antigravity → Codex → Claude
+
+Omite cuotas desconocidas. Una vez descartado un agente, no vuelve en esa ejecución.
+Espera a que termine cada proceso. Guarda estado y huella tras cada etapa.
+Una señal de agotamiento permite reintentar con otro agente. Los permisos denegados,
+conflictos y respuestas ambiguas requieren revisión. El máximo son seis etapas
+(configurable con --etapas hasta doce). HECHO requiere revisión humana o del principal
+antes de cerrar. Para reanudar revisa Git, actualiza la ficha y vuelve a ejecutar.
+No ejecutes dos supervisores ni escritores sobre un árbol. Tras una interrupción
+comprueba que no queda una CLI activa antes de volver a iniciar.
+
+El supervisor solo controla los procesos que inicia. No sustituye una conversación
+abierta ni permanece como servicio tras cerrar Terminal. Antigravity utiliza sandbox
+y accept-edits. Puede requerir permisos adicionales que el supervisor no concede.
+Las consultas auxiliares del protocolo anterior siguen siendo independientes.
