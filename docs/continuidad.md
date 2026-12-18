@@ -148,3 +148,41 @@ El supervisor solo controla los procesos que inicia. No sustituye una conversaci
 abierta ni permanece como servicio tras cerrar Terminal. Antigravity utiliza sandbox
 y accept-edits. Puede requerir permisos adicionales que el supervisor no concede.
 Las consultas auxiliares del protocolo anterior siguen siendo independientes.
+
+## Sesión interactiva
+
+El principal registra la tarea y usa el primer guardado para delegar. Ejemplo
+de argumentos del agente tras preparar un árbol aislado y comprobar autorizaciones:
+
+```sh
+python3 scripts/ai.py guardar tema codex interactiva=si 'solicitud=Corregir filtro' \
+ 'restricciones=Solo filtro local y pruebas' 'siguiente=Reproducir el fallo'
+```
+
+El agente espera en primer plano mientras el supervisor corre en una sesión
+de proceso independiente. Si se corta la interfaz, el proceso puede continuar
+mientras macOS y el entorno anfitrión lo permitan. Consulta estado y ver antes
+de retomar. Solo se comparte la ficha local autorizada. El supervisor deja
+su registro privado en continuidad/ID.log bajo el directorio Git común.
+Puede incluir resultados de pruebas, por lo que tampoco debe publicarse.
+
+Para diferir la entrega al final de un turno, el agente usa interactiva=turno
+en vez de interactiva=si. Requiere que la sesión esté en ese worktree y que el
+diario identifique una única sesión activa del titular. El hook Stop consume
+la orden una sola vez. StopFailure de Claude con rate_limit y Stop de Antigravity
+con error de cuota y sin trabajo pendiente excluyen al titular en esa ejecución.
+Codex no ofrece StopFailure. Por eso se prefiere el arranque inmediato.
+Un nuevo pedido, fallo distinto o cancelación no autorizan un relevo por cuota.
+La modalidad diferida depende de que el anfitrión emita el evento.
+
+Los hooks no convierten mensajes arbitrarios en órdenes de edición. Sin ficha
+autorizada, antes del primer guardado, con un árbol cambiado o con permisos
+insuficientes, no se garantiza continuidad autónoma. No cambian el proveedor
+dentro de la ventana original. El bloqueo cubre el supervisor y las operaciones
+de ficha de este clon, no editores externos ni otros clones. Un proceso lanzado
+puede seguir trabajando aunque se cierre el chat. Verifica su estado antes de
+retomar. Las sesiones supervisadas no vuelven a disparar la delegación.
+
+Referencias de eventos [Codex](https://developers.openai.com/codex/hooks/),
+[Claude Code](https://code.claude.com/docs/en/hooks) y
+[Antigravity](https://antigravity.google/docs/hooks/).
