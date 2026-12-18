@@ -111,17 +111,17 @@ html[data-theme="dark"] .module-dashboard {
   padding-inline: 0;
 }
 
-.main-content:has(.printshop-home) {
+.main-content:has(:is(.printshop-home, .acx-page)) {
   padding-top: 0;
   background: #f0f5fd;
 }
 
-html[data-theme="dark"] .main-content:has(.printshop-home) {
+html[data-theme="dark"] .main-content:has(:is(.printshop-home, .acx-page)) {
   background: var(--bg);
 }
 
 @media (min-width: 1051px) {
-  .main-content:has(.printshop-home) .top-profile-bar {
+  .main-content:has(:is(.printshop-home, .acx-page)) .top-profile-bar {
     min-height: 55px;
     grid-template-columns: minmax(148px, 1fr) minmax(200px, 475px) auto;
     gap: clamp(10px, 1.6vw, 26px);
@@ -130,17 +130,17 @@ html[data-theme="dark"] .main-content:has(.printshop-home) {
     border-bottom-color: var(--border);
   }
 
-  .main-content:has(.printshop-home) .topbar-title-area strong {
+  .main-content:has(:is(.printshop-home, .acx-page)) .topbar-title-area strong {
     font-size: 1.125rem;
     line-height: 1.1;
   }
 
-  .main-content:has(.printshop-home) .topbar-search {
+  .main-content:has(:is(.printshop-home, .acx-page)) .topbar-search {
     height: 39px;
     min-height: 39px;
   }
 
-  .main-content:has(.printshop-home) :is(.notification-bell-button, .profile-chip-avatar) {
+  .main-content:has(:is(.printshop-home, .acx-page)) :is(.notification-bell-button, .profile-chip-avatar) {
     width: 38px;
     height: 38px;
   }
