@@ -545,7 +545,7 @@ export default function ModuleMatrixTab({
             <div className="acx-table-shell">
               <p className="acx-table-overflow-note">Desplaza horizontalmente para ver todas las columnas.</p>
               <div className="acx-table-scroll" tabIndex={0} role="region" aria-label="Matriz de permisos desplazable">
-                <table className="acx-matrix-table">
+                <table className="acx-matrix-table acx-permission-matrix">
                   <thead>
                     <tr className="acx-head-groups">
                       <th
@@ -628,7 +628,7 @@ export default function ModuleMatrixTab({
                                     className="acx-th-badge is-req"
                                     title={`Requiere ${permissionLabelMap.get(perm.requires) || perm.requires}`}
                                   >
-                                    Req: {permissionLabelMap.get(perm.requires) || perm.requires}
+                                    Requisito
                                   </span>
                                 )}
                               </span>
