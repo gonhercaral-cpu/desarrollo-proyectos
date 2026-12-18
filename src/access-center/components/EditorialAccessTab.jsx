@@ -873,7 +873,7 @@ export default function EditorialAccessTab({
                 <div className="acx-callout-grow">
                   <p>
                     <strong>Heredado</strong> equivale a <strong>Editor de contenido</strong> para colaboradores activos.
-                    Aquí se editan niveles individuales de miembros del proyecto. El propietario y los administradores están protegidos.
+                    Aquí se editan niveles individuales. La membresía, los niveles por departamento y los perfiles protegidos se gestionan en sus herramientas correspondientes.
                   </p>
                 </div>
               </div>

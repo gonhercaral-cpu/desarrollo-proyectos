@@ -2641,7 +2641,11 @@ html[data-theme="dark"] .acx-date-field input[type="date"] {
 .acx-page .acx-search-field { min-width: 0; min-height: 34px; height: 34px; padding: 0 10px; }
 .acx-page .acx-search-field input { min-width: 0; height: auto; padding: 0; line-height: 1.4; }
 .acx-page .acx-collab-sidebar .acx-search-field { flex: 0 0 34px; }
-.acx-page .acx-search-field:focus-within { border-color: var(--md-accent); }
+.acx-page :is(.acx-search-field, .acx-date-field):focus-within { border-color: var(--md-accent); }
+.acx-page :is(.acx-module-disclosure, .acx-module-pill, .acx-directory-tile, .acx-subnav-tab):focus-visible {
+  outline: 2px solid var(--md-accent);
+  outline-offset: -2px;
+}
 .acx-page .acx-filters-bar { gap: 8px; border-color: var(--md-border); background: var(--md-surface-muted); }
 .acx-page .acx-table-scroll { scrollbar-color: var(--md-border-strong) var(--md-surface-muted); }
 
