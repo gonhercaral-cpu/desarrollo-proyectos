@@ -33,12 +33,25 @@ python3 scripts/ai.py guardar tema codex 'pruebas=Lint ejecutado, ver resultados
 python3 scripts/ai.py pasar tema codex claude
 ```
 
-4. Detén al emisor. El receptor abre el mismo worktree y vuelve al paso 1.
-   Para regresar usa `pasar tema claude codex`. Si hay corte antes del pase,
-   confirma que el anterior está detenido y que el usuario encarga el relevo.
-   Documenta la recuperación en nombre del titular, completa datos desconocidos
-   como pendientes de comprobar y ejecuta el pase explícito antes de editar.
-   Al terminar guarda el resultado y usa `cerrar tema claude` con el titular real.
+4. El pase manual es opcional. Para «continúa», aplica AGENTS.md. Comprueba
+   la sesión anterior y la actividad del árbol. Si hay indicios de escritura
+   concurrente, detente y aclara. El comando recuperar permite ficha incompleta
+   y conserva la huella anterior para detectar diferencias. Guarda después de
+   reconciliar. Al terminar usa cerrar con el titular real.
+
+## Guardado automático
+
+.codex/hooks.json y .claude/settings.json llaman a scripts/ai_auto.py al recibir
+el pedido, tras herramientas y al terminar. Revisa y confía en los hooks de
+Codex con /hooks y abre una sesión nueva. En Claude verifica /hooks.
+El diario mantiene unas 50 sesiones en continuidad/automatico. Guarda extractos
+de hasta 1000 caracteres del primer y último pedido y respuesta final, nombres
+de herramientas y estado Git local. No incluye salidas, comandos ni diffs.
+El filtro de secretos es parcial. Evita incluir información sensible en el chat.
+Al continuar se muestran hasta tres sesiones y las tareas abiertas al receptor.
+Si iniciaste en main y trabajaste en otro árbol, prioriza la ficha de ese árbol.
+El diario no detecta límites ni procesos vivos y no certifica pruebas.
+Para diagnóstico ejecuta python3 scripts/ai_auto.py ver y python3 tests/test_ai_auto.py.
 
 Las fichas viven en continuidad bajo `git rev-parse --git-common-dir`, fuera del
 índice, compartidas solo en este clon. Conserva el worktree hasta integrar.
