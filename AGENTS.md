@@ -40,3 +40,10 @@ Do not commit Firebase credentials, service account files, local emulator data, 
 ## Centro de Accesos y Permisos
 
 Al añadir un módulo o una operación protegida, registrar su catálogo y su fuente de autorización siguiendo [la guía de adaptadores](docs/centro-accesos/adaptadores.md). Probar que cambios de permiso y dependencias se aplican a llamadas directas y que introducir el adaptador conserva los accesos efectivos de perfiles existentes.
+
+## Continuidad obligatoria al iniciar y durante el desarrollo
+
+Antes de editar, ejecuta `python3 scripts/ai.py estado` y lee [el protocolo](docs/continuidad.md).
+Para continuar, selecciona la tarea por solicitud y responsable, consulta su ficha y verifica
+el worktree incluso si hay cambios sin confirmar. Si hay ambigüedad pregunta por el ID.
+Respeta el relevo explícito y guarda avances después de cada hito, error, prueba o commit.
